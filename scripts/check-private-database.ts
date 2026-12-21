@@ -22,8 +22,32 @@ const allowed = new Map<string, string[]>([
   ["src/agent/tools/write/noteWrite.ts", ["DB:executeTransaction"]],
 ]);
 
-/** Identify a database property access, including indexed and destructured forms. */
-function databaseProperty(node: ts.Node): string | undefined {
+// A native item or storage operation can write the main DB without using SQL
+const syncMutations = new Set([
+  "save",
+  "saveTx",
+  "erase",
+  "eraseTx",
+  "trash",
+  "trashTx",
+  "importFromFile",
+  "importFromURL",
+  "linkFromFile",
+  "linkFromURL",
+  "importFromSnapshotContent",
+  "attachmentSyncState",
+  "setSyncState",
+  "setSyncedHash",
+  "setSyncedModificationTime",
+  "setAttachmentState",
+  "Runner",
+  "downloadFile",
+  "uploadFile",
+  "queueItem",
+]);
+
+/** Read property names from dot access, literal subscripts and destructuring. */
+function propertyName(node: ts.Node): string | undefined {
   let name: string | undefined;
   if (ts.isPropertyAccessExpression(node)) name = node.name.text;
   if (
@@ -33,7 +57,7 @@ function databaseProperty(node: ts.Node): string | undefined {
     name = node.argumentExpression.text;
   if (ts.isBindingElement(node))
     name = (node.propertyName || node.name).getText().replace(/['"]/g, "");
-  return name === "DB" || name === "DBConnection" ? name : undefined;
+  return name;
 }
 
 /** Classify reviewed uses by syntax. Dynamic SQL or an alias requires review. */
@@ -82,8 +106,12 @@ export function checkPrivateDatabase(root: string): void {
       }
       if (!/\.[cm]?[jt]sx?$/.test(entry.name)) continue;
       const source = readFileSync(path, "utf8");
-      if (!/\bDB(?:Connection)?\b/.test(source)) continue;
       const file = relative(root, path).split(sep).join("/");
+      const sync =
+        file.startsWith("src/services/sync/") ||
+        /^src\/services\/mineru\/(sync|mineruWebDav)\.ts$/.test(file) ||
+        file === "src/modules/preferences/syncPanel.ts";
+      if (!sync && !/\bDB(?:Connection)?\b/.test(source)) continue;
       const ast = ts.createSourceFile(
         file,
         source,
@@ -92,8 +120,19 @@ export function checkPrivateDatabase(root: string): void {
       );
       /** Check each executable reference once, ignoring comments and types. */
       function visit(node: ts.Node): void {
-        const property = databaseProperty(node);
-        if (property) {
+        const property = propertyName(node);
+        if (
+          sync &&
+          property &&
+          (syncMutations.has(property) ||
+            (ts.isNewExpression(node.parent) &&
+              ["Item", "Collection", "Search"].includes(property)))
+        ) {
+          errors.push(
+            `${file}:${ast.getLineAndCharacterOfPosition(node.getStart()).line + 1} native sync write risk ${property}`,
+          );
+        }
+        if (property === "DB" || property === "DBConnection") {
           const key = property + ":" + operation(node);
           const entries = pending.get(file);
           const index = entries?.indexOf(key) ?? -1;
