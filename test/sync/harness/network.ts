@@ -18,8 +18,11 @@ import type { LibraryObjectMeta } from "./zoteroStandIn";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const COMPUTER = path.join(here, "computerEntry.mjs");
 
+type RemoteMeta =
+  | LibraryObjectMeta
+  | { kind: "dav"; key: string; deleted: boolean; title: string };
 type ServerObject = {
-  meta: LibraryObjectMeta;
+  meta: RemoteMeta;
   version: number;
   /** Which computer last wrote the object. */
   from: string;
@@ -126,15 +129,12 @@ export class Computer {
   /** Quits (if still running) and starts again from what is on disk. */
   async restart(): Promise<void> {
     if (this.running) await this.worker.terminate();
+    this.seenVersion = 0;
     await this.launch();
   }
 
+  /** Complete the pending test request with the worker's result or failure. */
   private onMessage(message: any): void {
-    if (message.event === "fetch") {
-      const file = this.network.fileFor(message.key);
-      void this.call("fetched", { key: message.key, file });
-      return;
-    }
     const waiter = this.pending.get(message.id);
     if (!waiter) return;
     this.pending.delete(message.id);
@@ -248,7 +248,7 @@ export class Network {
     let items = 0;
     let trashedBytes = 0;
     for (const object of this.objects.values()) {
-      if (object.meta.kind !== "item") continue;
+      if (object.meta.kind !== "dav") continue;
       if (object.meta.deleted) {
         trashedBytes += object.file?.bytes.length || 0;
         continue;
@@ -261,7 +261,7 @@ export class Network {
     return { bytes, files, items, trashedBytes };
   }
 
-  /** The server's items whose title starts with this, with their state. */
+  /** Simulated remote resources under a Lite folder. */
   itemsTitled(prefix: string): {
     key: string;
     title: string;
@@ -273,12 +273,12 @@ export class Network {
     return [...this.objects.values()]
       .filter(
         (o) =>
-          o.meta.kind === "item" &&
+          o.meta.kind === "dav" &&
           (o.meta as { title: string }).title.startsWith(prefix),
       )
       .map((o) => {
-        const meta = o.meta as LibraryObjectMeta & {
-          kind: "item";
+        const meta = o.meta as RemoteMeta & {
+          kind: "dav";
           title: string;
           deleted: boolean;
           parentKey?: string;
@@ -296,7 +296,7 @@ export class Network {
   get serverVersion(): number {
     return this.version;
   }
-  /** The current file of each sync attachment on the server, by key. */
+  /** The current WebDAV objects by account-relative key. */
   serverFiles(): {
     key: string;
     from: string;
@@ -304,7 +304,7 @@ export class Network {
     bytes: Uint8Array;
   }[] {
     return [...this.objects.values()]
-      .filter((o) => o.file && o.meta.kind === "item")
+      .filter((o) => o.file && o.meta.kind === "dav" && !o.meta.deleted)
       .map((o) => ({
         key: o.meta.key,
         from: o.from,
@@ -332,10 +332,10 @@ export class Network {
     return computer;
   }
 
-  /** Zotero uploads what the computer changed in its library. */
+  /** Advance visibility of simulated device uploads and separate library papers. */
   async upload(computer: Computer): Promise<void> {
     const changes = await computer.call<{
-      objects: LibraryObjectMeta[];
+      objects: RemoteMeta[];
       files: { key: string; bytes: Uint8Array; mtime: number }[];
     }>("exportLibraryChanges");
     for (const meta of changes.objects) {
@@ -386,7 +386,7 @@ export class Network {
     const withFiles =
       options.withFiles ?? computer.downloadMode !== "on-demand";
     const partial = Boolean(options.from || options.except?.length);
-    const objects: LibraryObjectMeta[] = [];
+    const objects: RemoteMeta[] = [];
     const files: {
       key: string;
       version: number;
@@ -404,7 +404,10 @@ export class Network {
         files.push({
           key: object.meta.key,
           version: object.file.version,
-          bytes: withFiles ? object.file.bytes : undefined,
+          bytes:
+            object.meta.kind === "dav" || withFiles
+              ? object.file.bytes
+              : undefined,
           mtime: object.file.mtime,
         });
       }
@@ -502,7 +505,12 @@ export class Network {
   ): Promise<void> {
     const { unzipSync, zipSync, strFromU8, strToU8 } = await import("fflate");
     for (const object of this.objects.values()) {
-      if (!object.file || object.from !== computer.name) continue;
+      if (
+        !object.file ||
+        object.from !== computer.name ||
+        !object.meta.key.includes("/devices/")
+      )
+        continue;
       const entries = unzipSync(object.file.bytes);
       const header = JSON.parse(strFromU8(entries["header.json"]));
       edit(header);
@@ -532,17 +540,6 @@ export class Network {
     const version = ++this.version;
     object.version = version;
     object.file = { version, bytes, mtime: object.file.mtime + 1000 };
-  }
-
-  fileFor(key: string) {
-    const object = this.objects.get(key);
-    return object?.file
-      ? {
-          version: object.file.version,
-          bytes: object.file.bytes,
-          mtime: object.file.mtime,
-        }
-      : null;
   }
 
   async stop(): Promise<void> {

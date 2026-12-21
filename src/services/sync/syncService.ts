@@ -1,11 +1,7 @@
 /**
  * When sync cycles run.
  *
- * - After each Zotero sync finishes, and when Zotero downloads one of the
- *   other computers' files or a chat picture: read and merge at once. The
- *   download event alone proves nothing (Zotero fires it for this
- *   computer's own upload too, test T11); the cycle compares checksums, so
- *   nothing new means no work.
+ * - Periodically check Lite's private WebDAV directory for remote changes.
  * - After a local change (a setting, a memory file): wait a couple of
  *   minutes, so a burst of changes becomes one write.
  * - Every ten minutes, for changes nothing announces (skill files edited on
@@ -15,7 +11,6 @@ import { config } from "../../../package.json";
 import { subscribeConversationCatalogChanges } from "../../core/conversations/conversationCatalogEvents";
 import { appLogger } from "../../core/logging";
 import { onMemoryChanged } from "../../utils/memoryFiles";
-import { zoteroChangeDispatcher } from "../zoteroChangeDispatcher";
 import { RUNTIME_CONVERSATION_SYSTEM_DESCRIPTORS } from "../../core/conversations/conversationSystems";
 import { PREF_SYNC_CLASSES } from "./prefClassification";
 import {
@@ -26,10 +21,7 @@ import {
   scheduleSync,
 } from "./syncEngine";
 import { stopSyncWorker } from "./syncWorkerClient";
-import {
-  hashFromChatPictureTitle,
-  isSyncAttachmentTitle,
-} from "./zoteroSyncFiles";
+import { cancelWebDavRequests } from "./webdav";
 
 const LOCAL_CHANGE_DELAY_MS = 2 * 60 * 1000;
 const PERIODIC_MS = 10 * 60 * 1000;
@@ -50,35 +42,28 @@ declare const Services: {
 
 /** Starts watching; returns the function that stops it. */
 export function startSyncService(): () => void {
-  const stops: Array<() => void> = [stopSyncWorker];
+  const stops: Array<() => void> = [stopSyncWorker, cancelWebDavRequests];
 
-  const syncObserverId = Zotero.Notifier.registerObserver(
-    {
-      notify: (event: string) => {
-        if (event === "finish") scheduleSync("Zotero sync finished", 1000);
-      },
+  // Changing the destination invalidates active sessions immediately.
+  const webdavObserver = {
+    /** Abort only for credentials, account or server changes. */
+    observe(_subject: unknown, _topic: string, key: string) {
+      if (
+        /^extensions\.zotero\.sync\.(storage\.(url|username|scheme|enabled|protocol)|server\.username)$/.test(
+          key,
+        )
+      ) {
+        cancelWebDavRequests();
+        scheduleSync("WebDAV settings changed", 1000);
+      }
     },
-    ["sync"],
-    "llm-for-zotero-sync",
-  );
-  stops.push(() => Zotero.Notifier.unregisterObserver(syncObserverId));
-
-  stops.push(
-    zoteroChangeDispatcher.subscribe("llm-for-zotero-sync-files", (change) => {
-      if (change.type !== "file" || change.event !== "download") return;
-      const hit = change.ids.some((id) => {
-        const item = Zotero.Items.get(Number(id));
-        const title = String(item?.getField("title") || "");
-        return (
-          item?.isAttachment() &&
-          (isSyncAttachmentTitle(title) || hashFromChatPictureTitle(title))
-        );
-      });
-      if (hit) scheduleSync("a sync file arrived", 1000);
-    }),
-  );
+  };
+  const serverBranch = "extensions.zotero.sync.";
+  Services.prefs.addObserver(serverBranch, webdavObserver);
+  stops.push(() => Services.prefs.removeObserver(serverBranch, webdavObserver));
 
   const prefObserver = {
+    /** Schedule one cycle for changes that the user may share. */
     observe(_subject: unknown, _topic: string, data: string) {
       const name = data.slice(config.prefsPrefix.length + 1);
       const cls = PREF_SYNC_CLASSES[name];

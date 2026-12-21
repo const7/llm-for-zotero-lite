@@ -1,7 +1,7 @@
 /**
  * Storage use of chat pictures (picture-storage-design.md): three computers
  * share a picture history, one picture per turn, each synced before the
- * next. Prints what was uploaded and what Zotero's server holds, so the
+ * next. Prints what was uploaded and what Lite's WebDAV folder holds, so the
  * layout's cost shows next to the pictures' own size.
  */
 import assert from "node:assert/strict";
@@ -9,7 +9,7 @@ import { World } from "./harness/world";
 
 const PICTURES = Number(process.env.SYNC_STORAGE_PICTURES || 30);
 const PICTURE_BYTES = 150 * 1024;
-const PICTURE_TITLE = "[LLM for Zotero] Chat file ";
+const PICTURE_TITLE = "blobs/";
 
 describe("sync storage", function () {
   this.timeout(30 * 60_000);

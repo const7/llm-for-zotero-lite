@@ -131,8 +131,10 @@ export function threadCpuMs(): number {
   return (used.user + used.system) / 1000;
 }
 
+/** Run the simulated host read-only. Only the plugin connection may mutate tables. */
 function makeDb(file: string) {
   const db = new DatabaseSync(file);
+  const host = path.basename(file) === "zotero.sqlite";
   let depth = 0;
   const inside = new AsyncLocalStorage<boolean>();
   // Zotero runs one transaction at a time; a second waits for the first.
@@ -146,6 +148,7 @@ function makeDb(file: string) {
     { stmt: ReturnType<DatabaseSync["prepare"]>; rows: boolean }
   >();
   const prepared = (sql: string) => {
+    if (host && !/^\s*SELECT\b/i.test(sql)) forbidHostWrite();
     let known = statements.get(sql);
     if (!known) {
       const stmt = db.prepare(sql);
@@ -295,7 +298,12 @@ class FakeCollection {
   constructor(init: { libraryID?: number; name: string }) {
     this.name = init.name;
   }
+  /** Refuse even updates of pre-existing items and collections. */
   async saveTx(): Promise<void> {
+    forbidHostWrite();
+  }
+  /** Only explicit fixture setup can add a bibliographic record. */
+  async saveFixture(): Promise<void> {
     if (!this.id) {
       this.id = library.nextId++;
       this.key ||= newKey();
@@ -378,7 +386,12 @@ class FakeItem {
     const file = this.getFilePath();
     return file && fs.existsSync(file) ? file : false;
   }
+  /** Refuse even updates of pre-existing items and collections. */
   async saveTx(): Promise<void> {
+    forbidHostWrite();
+  }
+  /** Only explicit fixture setup can add a bibliographic record. */
+  async saveFixture(): Promise<void> {
     if (!this.id) {
       this.id = library.nextId++;
       this.key ||= newKey();
@@ -516,8 +529,29 @@ export async function addPaper(title: string, key?: string): Promise<number> {
   const item = new FakeItem("journalArticle");
   item.key = key || newKey();
   item.setField("title", title);
-  await item.saveTx();
+  await item.saveFixture();
   return item.id;
+}
+
+/** Add a PDF as explicit fixture setup, keeping the host import API forbidden to sync. */
+export async function addPaperPdf(
+  parent: number,
+  file: string,
+): Promise<{ id: number; key: string }> {
+  const item = new FakeItem("attachment");
+  item.key = newKey();
+  item.setField("title", "Full Text PDF");
+  item.fileName = "paper.pdf";
+  item.attachmentContentType = "application/pdf";
+  item.parentID = parent;
+  await item.saveFixture();
+  const target = item.getFilePath() as string;
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.copyFileSync(file, target);
+  stampWithClock(target);
+  item.attachmentSyncState = SYNC_STATE.TO_UPLOAD;
+  saveState();
+  return { id: item.id, key: item.key };
 }
 
 export function paperKeyOf(id: number): string {
@@ -642,16 +676,6 @@ function writeDownloaded(
   item.fileVersion = version;
   item.attachmentSyncState = SYNC_STATE.IN_SYNC;
   saveState();
-}
-
-/** Files waiting for download, for "download as needed" mode. */
-let fetchFile:
-  | ((
-      key: string,
-    ) => Promise<{ version: number; bytes: Uint8Array; mtime: number } | null>)
-  | null = null;
-export function setFileFetcher(fetcher: typeof fetchFile): void {
-  fetchFile = fetcher;
 }
 
 // ---------------------------------------------------------------------------
@@ -890,6 +914,12 @@ export function heldTimerCount(): number {
 
 const prefs = new Map<string, unknown>();
 export const logs: LogEntry[] = [];
+export let hostWriteAttempts = 0;
+/** Fail and count forbidden access even if the calling service swallows the error. */
+function forbidHostWrite(): never {
+  hostWriteAttempts++;
+  throw new Error("Native Zotero writes are forbidden in Lite sync");
+}
 
 /** Install the simulated Zotero host and return Lite's separate database. */
 export function installZoteroStandIn(options: StandInOptions) {
@@ -906,7 +936,8 @@ export function installZoteroStandIn(options: StandInOptions) {
     version: 0,
   };
   // On disk, so a computer that stops dead keeps what it committed.
-  const { DB } = makeDb(path.join(options.root, "zotero.sqlite"));
+  const { DB, db: host } = makeDb(path.join(options.root, "zotero.sqlite"));
+  host.exec("PRAGMA query_only=ON");
   const pluginRoot = path.join(options.root, "llm-for-zotero-lite");
   fs.mkdirSync(pluginRoot, { recursive: true });
   const { DB: pluginDB } = makeDb(path.join(pluginRoot, "full.sqlite"));
@@ -991,8 +1022,6 @@ export function installZoteroStandIn(options: StandInOptions) {
       getIDFromLibraryAndKey: (_lib: number, key: string) =>
         itemByKey(key)?.id || false,
     },
-    Item: FakeItem,
-    Collection: FakeCollection,
     Collections: {
       get: (id: number) => library.collections.get(id) || false,
       getByLibrary: () => [...library.collections.values()],
@@ -1030,45 +1059,6 @@ export function installZoteroStandIn(options: StandInOptions) {
           .map((item) => item.id);
       }
     },
-    Attachments: {
-      async importFromFile(options: {
-        file: string;
-        collections?: number[];
-        parentItemID?: number;
-        title: string;
-        fileBaseName: string;
-        contentType?: string;
-        moveFile?: boolean;
-      }) {
-        if (options.parentItemID && options.collections) {
-          throw new Error(
-            "parentItemID and collections cannot both be provided",
-          );
-        }
-        const item = new FakeItem("attachment");
-        item.key = newKey();
-        item.setField("title", options.title);
-        // As Zotero: the base name with the source file's extension.
-        item.fileName = `${options.fileBaseName}${path.extname(options.file)}`;
-        item.attachmentContentType = options.contentType || "";
-        if (options.parentItemID) item.parentID = options.parentItemID;
-        for (const id of options.collections || []) {
-          const collection = library.collections.get(id);
-          if (collection) item.collectionKeys.add(collection.key);
-        }
-        await item.saveTx();
-        const target = item.getFilePath() as string;
-        fs.mkdirSync(path.dirname(target), { recursive: true });
-        if (options.moveFile) fs.renameSync(options.file, target);
-        else {
-          fs.copyFileSync(options.file, target);
-          stampWithClock(target);
-        }
-        item.attachmentSyncState = SYNC_STATE.TO_UPLOAD;
-        saveState();
-        return item;
-      },
-    },
     Sync: {
       Storage: {
         Local: {
@@ -1080,19 +1070,7 @@ export function installZoteroStandIn(options: StandInOptions) {
           SYNC_STATE_IN_CONFLICT: SYNC_STATE.IN_CONFLICT,
         },
       },
-      Runner: {
-        async downloadFile(item: FakeItem) {
-          const fetched = fetchFile ? await fetchFile(item.key) : null;
-          if (fetched) {
-            writeDownloaded(
-              item,
-              fetched.bytes,
-              fetched.mtime,
-              fetched.version,
-            );
-          }
-        },
-      },
+      Runner: {},
     },
     Notifier: {
       registerObserver: () => "observer",
@@ -1105,6 +1083,25 @@ export function installZoteroStandIn(options: StandInOptions) {
   };
 
   const g = globalThis as Record<string, unknown>;
+  // Native mutations fail even if a regression catches their error.
+  const forbidden = forbidHostWrite;
+  Object.assign(Zotero, {
+    Item: class {
+      constructor() {
+        forbidden();
+      }
+    },
+    Collection: class {
+      constructor() {
+        forbidden();
+      }
+    },
+    Attachments: { importFromFile: forbidden, linkFromFile: forbidden },
+  });
+  Object.assign((Zotero.Sync as any).Runner, {
+    sync: forbidden,
+    downloadFile: forbidden,
+  });
   g.Zotero = Zotero;
   g.IOUtils = IOUtils;
   g.PathUtils = PathUtils;

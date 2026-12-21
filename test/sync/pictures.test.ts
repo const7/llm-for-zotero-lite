@@ -1,14 +1,9 @@
-/**
- * Chat pictures travel once each, as their own attachments
- * (tmp/sync-design/picture-storage-design.md): no duplicates, "download
- * files as needed" mode, clean-up after a deletion, and the cases where a
- * picture must stay (an offline computer, a restore, Keep).
- */
+/** Content-addressed DAV blobs, late arrivals, cleanup and backup restoration. */
 import assert from "node:assert/strict";
 import { scenario } from "./harness/scenario";
 import type { World } from "./harness/world";
 
-const PICTURE_TITLE = "[LLM for Zotero] Chat file ";
+const PICTURE_TITLE = "blobs/";
 const DAY = 24 * 60;
 
 function pictureItems(world: World) {
@@ -101,31 +96,24 @@ describe("sync pictures", function () {
           bytes: 25_000,
         });
       }
-      // Both publish before either Zotero sync brings the other's.
+      // Each worker sees an independent offline view until the next round.
       await A.cycle();
       await B.cycle();
       await world.net.upload(A);
       await world.net.upload(B);
-      assert.equal(livePictureItems(world).length, 2);
+      assert.equal(livePictureItems(world).length, 1);
       await world.settle();
       await world.assertConverged();
       await world.assertPicturesEverywhere();
       const items = pictureItems(world);
-      assert.equal(items.length, 2);
-      const live = items.filter((item) => !item.deleted);
-      assert.equal(live.length, 1, "a duplicate stayed");
-      assert.equal(
-        live[0].key,
-        [...items].sort((a, b) => (a.key < b.key ? -1 : 1))[0].key,
-        "the copy with the lowest key stays",
-      );
+      assert.equal(items.length, 1, "both writers addressed the same blob");
       // Each computer uploaded its copy once.
       assert.equal(world.net.uploadsByTitle.get(items[0].title), 2);
     },
   );
 
   scenario(
-    "P3. a deleted turn's picture is trashed after a week, and restoring a backup takes it back out of the trash without a new upload",
+    "P3. a deleted turn's blob is removed after a week and republished on backup restore",
     { computers: ["A", "B"] },
     async (world) => {
       const { A, B } = world.computers;
@@ -148,7 +136,7 @@ describe("sync pictures", function () {
       await world.later(6 * DAY);
       await world.settle();
       assert.equal(livePictureItems(world).length, 1);
-      // After it, its computer moves it to the trash.
+      // After the grace period the private blob can be removed.
       await world.later(2 * DAY);
       await world.settle();
       assert.equal(livePictureItems(world).length, 0);
@@ -166,7 +154,7 @@ describe("sync pictures", function () {
       assert.equal(pictures.fig?.length, 1);
       assert.equal(livePictureItems(world).length, 1);
       assert.equal(pictureItems(world).length, 1, "a second item was made");
-      assert.equal(world.net.uploadsByTitle.get(item.title), 1);
+      assert.equal(world.net.uploadsByTitle.get(item.title), 2);
     },
   );
 
@@ -215,31 +203,33 @@ describe("sync pictures", function () {
   );
 
   scenario(
-    "P5. this computer's old pictures file goes to the trash once its pictures are items",
-    { computers: ["A", "B"] },
+    "P5. legacy attachment keys and opt-ins never authorize WebDAV or modify Zotero",
+    { computers: ["A"], syncOff: true },
     async (world) => {
       const { A } = world.computers;
-      const key = await world.newChat(A, [["q0", "a0"]]);
-      await A.call("sendPicture", {
-        key,
-        question: "fig",
-        answer: "chart",
-        at: await world.later(),
-        bytes: 10_000,
-      });
-      await world.settle();
-      const legacy = await A.call<string>("makeLegacyFilesItem");
-      await world.settle();
-      const old = world.net
-        .itemsTitled("[LLM for Zotero] Sync files – ")
-        .find((item) => item.key === legacy);
-      assert.ok(old?.deleted, "the old pictures file is still in the library");
-      await world.assertPicturesEverywhere();
+      for (const [name, value] of Object.entries({
+        syncEnabled: true,
+        mineruSyncEnabled: true,
+        syncOwnFilesFile: JSON.stringify({ itemKey: "OLDKEY01" }),
+      }))
+        await A.call("setPref", { name, value });
+      assert.equal(await A.call("legacySync"), false);
+      assert.equal((await A.cycle()).state, "off");
+      assert.deepEqual(
+        (await A.call<{ requests: string[] }>("davStatus")).requests,
+        [],
+      );
+      assert.equal(
+        await A.call("pref", {
+          name: "extensions.zotero.llmforzoterolite.syncOwnFilesFile",
+        }),
+        "",
+      );
     },
   );
 
   scenario(
-    "P6. a damaged picture on the server holds back only that picture",
+    "P6. a corrupt WebDAV blob stops the merge until verified bytes return",
     { computers: ["A", "B"] },
     async (world) => {
       const { A, B } = world.computers;
@@ -255,48 +245,34 @@ describe("sync pictures", function () {
       });
       await world.settle();
       world.net.corruptFile(livePictureItems(world)[0].key);
-      // B's Zotero brings the damaged file before B's sync starts.
       await world.net.download(B);
-      await B.turnSyncOn();
-      await world.send(A, key, "q2", "a2");
+      const failed = await B.turnSyncOn();
+      assert.equal(failed.state, "problem");
+      assert.match(failed.message || "", /SHA-256/);
+      assert.equal(await B.chatWith("fig"), undefined);
+      // Undo the test bit flip and retry the unchanged device package.
+      world.net.corruptFile(livePictureItems(world)[0].key);
       await world.settle();
-      // The chat's words arrive; the picture waits, and nothing fails.
       await world.assertEverywhere("chart");
-      await world.assertEverywhere("a2");
-      const pictures = await B.call<Record<string, string[]>>("pictures");
-      assert.notDeepEqual(
-        pictures.fig,
-        (await A.call<Record<string, string[]>>("pictures")).fig,
-      );
+      await world.assertPicturesEverywhere();
     },
   );
 
   scenario(
-    "P7. after the user trashes a computer's pictures parent, it publishes nothing and undoes nothing",
+    "P7. a removed device pauses and can resume without touching library items",
     { computers: ["A", "B"] },
     async (world) => {
-      const { A } = world.computers;
-      const key = await world.newChat(A, [["q0", "a0"]]);
-      await A.call("sendPicture", {
-        key,
-        question: "fig",
-        answer: "chart",
-        at: await world.later(),
-        bytes: 10_000,
-      });
+      const { A, B } = world.computers;
       await world.settle();
-      await A.call("trashOwnPicturesParent");
-      await A.call("sendPicture", {
-        key,
-        question: "fig 2",
-        answer: "chart 2",
-        at: await world.later(),
-        bytes: 10_000,
-      });
-      // settle() fails if anything keeps changing.
+      const id = await A.call<string>("computerId");
+      const markers = await B.call<string[]>("removeComputer", { id });
+      assert.equal(markers.length, 1);
+      await world.net.upload(B);
+      await world.net.download(A);
+      assert.deepEqual(await A.cycle(), { state: "paused", reason: "trashed" });
+      await A.call("resumeComputer");
       await world.settle();
-      assert.equal(pictureItems(world).length, 1);
-      await world.assertEverywhere("chart 2");
+      assert.equal((await A.cycle()).state, "synced");
     },
   );
 

@@ -2184,6 +2184,38 @@ const zhCN: Record<string, string> = {
   "Keep your chats, skills, memory and settings the same on all your computers, using Zotero's own sync.":
     "借助 Zotero 自带的同步，让你所有电脑上的对话、技能、记忆和设置保持一致。",
   "Sync across computers": "跨电脑同步",
+  "The Zotero account or WebDAV destination changed. Confirm before syncing with this account.":
+    "Zotero 账户或 WebDAV 目标已变化。请确认是否切换到当前账户同步。",
+  "Includes chats about group-library papers. Anyone with access to this WebDAV folder can read them.":
+    "包括群组文库论文的对话。有权访问此 WebDAV 文件夹的人都能读取这些数据。",
+  "Lite WebDAV sync is not ready": "Lite WebDAV 同步尚未就绪",
+  "Waiting for Lite WebDAV transfer": "正在等待 Lite WebDAV 传输",
+  "Keep your chats, skills, memory and settings on your computers through Lite's separate WebDAV folder.":
+    "通过 Lite 独立的 WebDAV 文件夹，在多台电脑间同步对话、技能、记忆和设置。",
+  "Sign in to Zotero and configure HTTPS WebDAV file sync in Zotero settings. Lite uses those credentials in its own WebDAV folder.":
+    "请登录 Zotero，并在 Zotero 设置中配置 HTTPS WebDAV 文件同步。Lite 会使用该账户配置，在独立的 WebDAV 文件夹中同步。",
+  "Configure HTTPS WebDAV file sync in Zotero settings. Lite uses those credentials in its own WebDAV folder.":
+    "请在 Zotero 设置中配置 HTTPS WebDAV 文件同步。Lite 会使用该账户配置，在独立的 WebDAV 文件夹中同步。",
+  "Lite sync requires the same Zotero account and WebDAV server on each computer. It does not create Zotero library items.":
+    "各电脑需使用同一个 Zotero 账户和 WebDAV 服务器。Lite 同步不会创建 Zotero 文库条目。",
+  "Turn on to sync Lite data through a separate folder on your configured WebDAV server. Your Zotero library stays untouched.":
+    "开启后，Lite 数据会通过已配置 WebDAV 服务器上的独立文件夹同步，不修改 Zotero 文库。",
+  "Full text and figures in Lite's separate WebDAV folder.":
+    "全文和图片保存在 Lite 独立的 WebDAV 文件夹中。",
+  "Keys are stored in Lite's WebDAV folder. Anyone who can read that folder can read them. Turning this off stops future copies; keys already copied remain until you change them at the provider.":
+    "密钥保存在 Lite 的 WebDAV 文件夹中。能读取该文件夹的人也能读取密钥。关闭此项会停止后续复制；已复制的密钥需在服务商处更换。",
+  "Synced MinerU packages are stored in Lite's separate WebDAV folder. MinerU sync will be turned off after those remote packages are deleted. Local MinerU results are kept.":
+    "已同步的 MinerU 包保存在 Lite 独立的 WebDAV 文件夹中。删除这些远端包后会关闭 MinerU 同步，本机结果保留。",
+  "This computer was marked removed in Lite's WebDAV folder, so sync is paused. Your local chats are intact.":
+    "本机已在 Lite 的 WebDAV 文件夹中标记为移除，因此同步暂停。本地对话仍然保留。",
+  "Mark sync data for": "将同步数据标记为移除，电脑为",
+  "removed in Lite's WebDAV folder? If that computer is still in use, it will pause and offer to restore its data.":
+    "，位置是 Lite 的 WebDAV 文件夹？如果该电脑仍在使用，同步会暂停并提供恢复选项。",
+  "Mark removed": "标记移除",
+  "was marked removed in Lite's WebDAV folder.":
+    "已在 Lite 的 WebDAV 文件夹中标记为移除。",
+  "Enable Lite sync and MinerU sync before deleting remote MinerU packages.":
+    "请先启用 Lite 同步和 MinerU 同步，才能删除远端 MinerU 包。",
   "Sync uses Zotero's own sync. Sign in to Zotero sync and tick":
     "同步使用 Zotero 自带的同步。请登录 Zotero 同步并勾选",
   "Sync attachment files in My Library": "同步“我的文库”中的附件文件",

@@ -429,13 +429,8 @@ export async function addPdf(args: {
   fs.mkdirSync(folder, { recursive: true });
   const file = `${folder}/${args.seed}.pdf`;
   fs.writeFileSync(file, bytes);
-  const item = await Zotero.Attachments.importFromFile({
-    file,
-    parentItemID: args.parentItemID,
-    title: "Full Text PDF",
-    fileBaseName: "paper",
-    contentType: "application/pdf",
-  });
+  const { addPaperPdf } = await import("./zoteroStandIn");
+  const item = await addPaperPdf(args.parentItemID, file);
   return { id: item.id, key: item.key, hash: await sha256Of(bytes) };
 }
 
