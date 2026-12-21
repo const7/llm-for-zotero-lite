@@ -1,3 +1,5 @@
+> **LLM for Zotero Lite** · 这是采用独立 SQLite 存储的完整功能 fork。安装前请阅读 [Lite 安装、1.2 历史转换与上游同步](LITE.md)。下方为原版说明，其中的发行包链接指向原版。
+
 <p align="center">
   <img src="./assets/label.png" alt="LLM for Zotero logo: a brain icon merged with the Zotero shield" width="512" />
 </p>
