@@ -67,6 +67,14 @@ export function zoteroAttachmentForItem(
   sha256?: string,
 ): ZoteroAttachmentRef {
   checkAttachment(item);
+  return zoteroAttachmentIdentity(item, sha256);
+}
+
+/** Identify a source by library and key, including a deleted item during cache cleanup. */
+export function zoteroAttachmentIdentity(
+  item: Pick<Zotero.Item, "libraryID" | "key">,
+  sha256?: string,
+): ZoteroAttachmentRef {
   return normalizeZoteroAttachment({
     library: libraryRef(item.libraryID),
     key: item.key,
