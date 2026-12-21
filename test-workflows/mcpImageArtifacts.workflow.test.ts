@@ -36,7 +36,7 @@ async function writePng(
  */
 describe("workflow: MCP image artifacts", function () {
   this.timeout(60000);
-  const addonApi = () => (Zotero as any).LLMForZotero.api;
+  const addonApi = () => (Zotero as any).LLMForZoteroLite.api;
   let dir = "";
   let crop = { path: "", base64: "" };
   let original: any;

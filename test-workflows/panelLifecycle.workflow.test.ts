@@ -1,10 +1,12 @@
+import "./hostSurfaceBootstrap";
+import { getTestPluginDb } from "./helpers/pluginDatabase";
 import { assert } from "chai";
 import type {
   WorkflowTestApi,
   WorkflowTestFixture,
 } from "../src/modules/contextPanel/workflowTestTypes";
 
-const PREF_PREFIX = "extensions.zotero.llmforzotero";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite";
 const WEBCHAT_MODEL_ENTRY_ID = "workflow-webchat-model";
 const WEBCHAT_MODEL_GROUPS = JSON.stringify([
   {
@@ -48,7 +50,7 @@ async function withPrefs<T>(
 }
 
 function getWorkflowTestApi(): WorkflowTestApi {
-  const api = (Zotero as any).LLMForZotero?.api?.workflowTest;
+  const api = (Zotero as any).LLMForZoteroLite?.api?.workflowTest;
   assert.isOk(api, "workflow test API should be installed");
   return api as WorkflowTestApi;
 }
@@ -95,13 +97,13 @@ describe("workflow: panel lifecycle", function () {
           await freshPaper.saveTx({ skipSelect: true });
           const paperID = freshPaper.id;
           const countChats = () =>
-            Zotero.DB.valueQueryAsync<number>(
+            getTestPluginDb().valueQueryAsync<number>(
               "SELECT COUNT(*) FROM llm_for_zotero_paper_conversations WHERE paper_item_id = ?",
               [paperID],
             );
           assert.equal(await countChats(), 0);
 
-          const db = Zotero.DB as any;
+          const db = getTestPluginDb() as any;
           const executeTransaction = db.executeTransaction;
           const failures: string[] = [];
           db.executeTransaction = async function (...args: any[]) {
@@ -129,7 +131,7 @@ describe("workflow: panel lifecycle", function () {
               "first-open initialization must not recover from rejected writes",
             );
             assert.equal(await countChats(), 1);
-            const rows = await Zotero.DB.queryAsync(
+            const rows = await getTestPluginDb().queryAsync(
               `SELECT p.conversation_instance_id AS paperInstance,
                       r.instance_id AS registryInstance,
                       l.instance_id AS ledgerInstance,

@@ -1,6 +1,7 @@
+import { getTestPluginDb } from "../../test-workflows/helpers/pluginDatabase";
 // Real-Zotero check for the batch job fix: the loaded plugin deletes a chat
 // through its shared delete step (the one a finished panel delete runs), and
-// the check reads Zotero's own database for what is left. No model calls.
+// the check reads the plugin's private database for what is left. No model calls.
 import { assert } from "chai";
 import type { WorkflowTestApi } from "../../src/modules/contextPanel/workflowTestTypes";
 
@@ -15,17 +16,18 @@ const ITEMS = "llm_for_zotero_agent_batch_items";
 const SYSTEMS = ["upstream", "claude_code", "codex", "antigravity"] as const;
 
 async function count(table: string, column: string, value: unknown) {
-  const rows = await Zotero.DB.queryAsync(
-    `SELECT COUNT(*) AS n FROM ${table} WHERE ${column} = ?`,
-    [value],
-  );
+  const rows =
+    (await getTestPluginDb().queryAsync(
+      `SELECT COUNT(*) AS n FROM ${table} WHERE ${column} = ?`,
+      [value],
+    )) || [];
   return Number(rows[0].n);
 }
 
 async function plantBatch(conversationKey: number) {
   const jobId = `probe-job-${conversationKey}`;
   const now = Date.now();
-  await Zotero.DB.queryAsync(
+  await getTestPluginDb().queryAsync(
     `INSERT INTO ${JOBS}
      (job_id, conversation_key, action, input_json, plan_json, cursor,
       applied_count, total_count, status, created_at, updated_at)
@@ -33,7 +35,7 @@ async function plantBatch(conversationKey: number) {
     [jobId, conversationKey, now, now],
   );
   for (const [position, itemKey] of ["a", "b"].entries()) {
-    await Zotero.DB.queryAsync(
+    await getTestPluginDb().queryAsync(
       `INSERT INTO ${ITEMS}
        (batch_id, item_key, position, status, created_at, updated_at)
        VALUES (?, ?, ?, 'pending', ?, ?)`,
@@ -52,12 +54,12 @@ describe("probe: deleting a conversation removes its batch jobs", function () {
     this.timeout(120_000);
     for (
       let waited = 0;
-      waited < 100 && !Zotero.LLMForZotero?.api?.workflowTest;
+      waited < 100 && !Zotero.LLMForZoteroLite?.api?.workflowTest;
       waited++
     ) {
       await new Promise((resolve) => setTimeout(resolve, 200));
     }
-    const api = Zotero.LLMForZotero.api.workflowTest as WorkflowTestApi;
+    const api = Zotero.LLMForZoteroLite.api.workflowTest as WorkflowTestApi;
     const results: unknown[] = [];
     for (const system of SYSTEMS) {
       const seed = () =>

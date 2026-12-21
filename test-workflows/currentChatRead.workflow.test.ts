@@ -25,7 +25,7 @@ describe("workflow: past_chat_read on the current conversation", function () {
   let fixture: WorkflowTestFixture | null = null;
 
   beforeEach(async function () {
-    api = (Zotero as any).LLMForZotero.api.workflowTest as WorkflowTestApi;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest as WorkflowTestApi;
     await api.reset();
   });
 

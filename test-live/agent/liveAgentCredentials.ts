@@ -1,6 +1,6 @@
 declare const Zotero: any;
 
-const PREF_PREFIX = "extensions.zotero.llmforzotero";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite";
 
 export type LiveAgentCredentials = {
   model: string;

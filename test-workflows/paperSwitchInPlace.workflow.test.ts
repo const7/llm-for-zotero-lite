@@ -9,7 +9,7 @@ describe("workflow: switching papers keeps the mounted library panel", function 
   let api: WorkflowTestApi;
   let win: any;
   const fixtures: WorkflowTestFixture[] = [];
-  const layoutPref = "extensions.zotero.llmforzotero.sidebarLayout";
+  const layoutPref = "extensions.zotero.llmforzoterolite.sidebarLayout";
   let originalLayout: unknown;
 
   async function until(check: () => boolean, message: string) {
@@ -115,7 +115,7 @@ describe("workflow: switching papers keeps the mounted library panel", function 
 
   before(async function () {
     assert.include(Zotero.DataDirectory.dir, ".scaffold/test/data");
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     originalLayout = Zotero.Prefs.get(layoutPref, true);
     Zotero.Prefs.set(layoutPref, "independent", true);

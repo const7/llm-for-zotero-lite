@@ -1,3 +1,4 @@
+import { getTestPluginDb } from "../../test-workflows/helpers/pluginDatabase";
 /**
  * Real profile copy: this build starts on a copy of a user's Zotero DB (see
  * `scripts/run-db-upgrade-tests.mjs --real-profile`). Read-only checks, no
@@ -119,7 +120,7 @@ describe("real profile copy on this build", function () {
     let newConversations = 0;
     for (const system of Object.keys(CATALOG_TABLES) as LiveSystem[]) {
       for (const table of CATALOG_TABLES[system]) {
-        const rows = (await Zotero.DB.queryAsync(
+        const rows = (await getTestPluginDb().queryAsync(
           `SELECT conversation_key AS k FROM ${table}`,
         )) as any[];
         for (const row of rows || [])
@@ -201,7 +202,7 @@ describe("real profile copy on this build", function () {
         "profile probe",
       );
       for (const table of CATALOG_TABLES.upstream) {
-        const rows = (await Zotero.DB.queryAsync(
+        const rows = (await getTestPluginDb().queryAsync(
           `SELECT conversation_id AS id FROM ${table} WHERE conversation_key = ?`,
           [probe.conversationKey],
         )) as any[];
@@ -235,7 +236,7 @@ describe("real profile copy on this build", function () {
         const paperColumn = table.includes("_global_")
           ? "0 AS paperItemID"
           : "paper_item_id AS paperItemID";
-        const rows = (await Zotero.DB.queryAsync(
+        const rows = (await getTestPluginDb().queryAsync(
           `SELECT ${kindColumn}, library_id AS libraryID, ${paperColumn}, conversation_id AS conversationID FROM ${table} WHERE conversation_key = ?`,
           [before.key],
         )) as any[];

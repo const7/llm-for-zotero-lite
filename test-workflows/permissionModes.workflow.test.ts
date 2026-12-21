@@ -5,7 +5,7 @@ import type {
   WorkflowTestPermissionSurfaceDiagnostics,
 } from "../src/modules/contextPanel/workflowTestTypes";
 
-const PREF_PREFIX = "extensions.zotero.llmforzotero";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite";
 const CODEX_ASK_STATE = JSON.stringify({
   boundary: { kind: "profile", profileId: ":workspace" },
   approvalOverride: { policy: "on-request", reviewer: "user" },
@@ -43,7 +43,7 @@ async function withPrefs<T>(
 }
 
 function getWorkflowTestApi(): WorkflowTestApi {
-  const api = (Zotero as any).LLMForZotero?.api?.workflowTest;
+  const api = (Zotero as any).LLMForZoteroLite?.api?.workflowTest;
   assert.isOk(api, "workflow test API should be installed");
   return api as WorkflowTestApi;
 }

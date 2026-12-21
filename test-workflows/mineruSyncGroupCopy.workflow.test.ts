@@ -119,9 +119,10 @@ describe("workflow: MinerU sync package copied to another library", function () 
   this.timeout(120000);
 
   // Same background-index pause as the stranded-package workflow.
-  const indexPref = "extensions.zotero.llmforzotero.libraryTextIndexEnabled";
-  const syncPref = "extensions.zotero.llmforzotero.mineruSyncEnabled";
-  const syncOnPref = "extensions.zotero.llmforzotero.syncEnabled";
+  const indexPref =
+    "extensions.zotero.llmforzoterolite.libraryTextIndexEnabled";
+  const syncPref = "extensions.zotero.llmforzoterolite.mineruSyncEnabled";
+  const syncOnPref = "extensions.zotero.llmforzoterolite.syncEnabled";
   let oldIndex: unknown;
   let oldSync: unknown;
   let oldSyncOn: unknown;
@@ -135,7 +136,9 @@ describe("workflow: MinerU sync package copied to another library", function () 
     oldSyncOn = Zotero.Prefs.get(syncOnPref, true);
     Zotero.Prefs.set(syncOnPref, true, true);
     originalToolkit = (globalThis as any).ztoolkit;
-    (globalThis as any).ztoolkit = (Zotero as any).LLMForZotero.data.ztoolkit;
+    (globalThis as any).ztoolkit = (
+      Zotero as any
+    ).LLMForZoteroLite.data.ztoolkit;
     restoreInvalidator = composeRetrievalCandidateInvalidation();
   });
   after(function () {

@@ -73,7 +73,7 @@ describe("workflow: MCP tool list states each rule once", function () {
   }
 
   before(async function () {
-    api = Zotero.LLMForZotero.api.workflowTest;
+    api = Zotero.LLMForZoteroLite.api.workflowTest;
     await api.reset();
     fixture = await api.createPaperWithPdfFixture({ title: "Tool catalog" });
   });

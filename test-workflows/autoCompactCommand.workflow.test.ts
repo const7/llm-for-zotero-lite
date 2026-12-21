@@ -11,7 +11,7 @@ import type {
  * typed; Claude Code keeps it in its own auto-compact preferences; Codex
  * and Antigravity compact on their own, so they have nothing to set.
  */
-const PREF_PREFIX = "extensions.zotero.llmforzotero";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite";
 const PREFS = {
   enableAgentMode: true,
   enableClaudeCodeMode: true,
@@ -49,7 +49,7 @@ describe("workflow: /autocompact", function () {
   let fixture: WorkflowTestFixture | null = null;
 
   before(async function () {
-    api = (Zotero as any).LLMForZotero.api.workflowTest as WorkflowTestApi;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest as WorkflowTestApi;
     await api.reset();
   });
 

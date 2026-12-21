@@ -53,7 +53,7 @@ describe("workflow: an approval card withdrawn by a mode change", function () {
   };
 
   const rowTexts = (records: AgentRunEventRecord[]): string[] => {
-    const api = (Zotero as any).LLMForZotero.api
+    const api = (Zotero as any).LLMForZoteroLite.api
       .workflowTest as WorkflowTestApi;
     const message: Message = {
       role: "assistant",

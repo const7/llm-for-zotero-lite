@@ -8,7 +8,7 @@
  */
 declare const Zotero: any;
 
-const AGENT_MODE_PREF = "extensions.zotero.llmforzotero.enableAgentMode";
+const AGENT_MODE_PREF = "extensions.zotero.llmforzoterolite.enableAgentMode";
 
 export function usePlainChatMode(): void {
   let saved: unknown;

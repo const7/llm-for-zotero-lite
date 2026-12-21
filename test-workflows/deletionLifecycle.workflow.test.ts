@@ -1,9 +1,11 @@
+import "./hostSurfaceBootstrap";
+import { getTestPluginDb } from "./helpers/pluginDatabase";
 import { assert } from "chai";
 import type { WorkflowTestApi } from "../src/modules/contextPanel/workflowTestTypes";
 import { createAgentRun } from "../src/agent/store/traceStore";
 import { usePlainChatMode } from "./helpers/plainChatMode";
 
-const PREF_PREFIX = "extensions.zotero.llmforzotero";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite";
 
 async function withPrefs<T>(
   prefs: Record<string, unknown>,
@@ -28,7 +30,7 @@ async function withPrefs<T>(
 declare const Zotero: any;
 
 function getWorkflowTestApi(): WorkflowTestApi {
-  const api = (Zotero as any).LLMForZotero?.api?.workflowTest;
+  const api = (Zotero as any).LLMForZoteroLite?.api?.workflowTest;
   assert.isOk(api, "workflow test API should be installed");
   return api as WorkflowTestApi;
 }
@@ -95,18 +97,18 @@ describe("deletion lifecycle", function () {
             });
             await api.deletePanelHistoryConversation(panel.panelId, doomedKey);
             await api.sweepPendingDeletionsAsRestart();
-            const rows = await Zotero.DB.queryAsync(
+            const rows = await getTestPluginDb().queryAsync(
               "SELECT status, final_text FROM llm_for_zotero_agent_runs WHERE run_id = ?",
               [runId],
             );
             assert.equal(
-              rows[0]?.status,
+              rows?.[0]?.status,
               "running",
               "deleting another conversation must not perform startup recovery on a live run",
             );
-            assert.isNull(rows[0]?.final_text);
+            assert.isNull(rows?.[0]?.final_text);
           } finally {
-            await Zotero.DB.queryAsync(
+            await getTestPluginDb().queryAsync(
               "DELETE FROM llm_for_zotero_agent_runs WHERE run_id = ?",
               [runId],
             );

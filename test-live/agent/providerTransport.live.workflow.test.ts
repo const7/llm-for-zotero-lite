@@ -19,7 +19,7 @@ describe("live provider transport acceptance", function () {
     );
     // The harness passes only 'Say OK', empty history, and no tools to the
     // adapters. It does not run the agent context builder or retrieve library data.
-    const api = Zotero.LLMForZotero.api.workflowTest as WorkflowTestApi;
+    const api = Zotero.LLMForZoteroLite.api.workflowTest as WorkflowTestApi;
     const result = await api.checkProviderConversationTransport({
       ...credentials!,
       providerProtocol: credentials!.providerProtocol as

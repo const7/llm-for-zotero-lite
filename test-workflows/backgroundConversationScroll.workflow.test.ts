@@ -38,7 +38,7 @@ describe("workflow: conversation scroll isolation", function () {
   }
 
   beforeEach(async function () {
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     paper = await api.createPaperWithPdfFixture({
       title: "Reading paper B",
@@ -62,7 +62,7 @@ describe("workflow: conversation scroll isolation", function () {
         ).join("\n\n"),
       },
     ]);
-    win = (Zotero as any).LLMForZotero.data.standaloneWindow;
+    win = (Zotero as any).LLMForZoteroLite.data.standaloneWindow;
     box = win.document.querySelector<HTMLDivElement>("#llm-chat-box")!;
     assert.isAbove(box.scrollHeight - box.clientHeight, 1000);
     sourcePanel = await api.renderPanelForItem(source.parentItemId);

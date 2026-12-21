@@ -1,3 +1,10 @@
+import { reopenedPdfContext, storedPdfContext } from "./zoteroAttachment";
+import {
+  storeMessageMedia,
+  type StoredMediaColumns,
+  messageMediaReader,
+} from "./messageMedia";
+import { getPluginDb } from "../core/zoteroDb";
 import type {
   CollectionContextRef,
   NoteContextRef,
@@ -8,6 +15,7 @@ import type {
   TagContextRef,
   AttachedConversationRef,
   GeneratedChatImage,
+  ZoteroAttachmentRef,
   ConversationCatalogOrder,
   GlobalConversationSummary,
   PaperConversationSummary,
@@ -16,7 +24,6 @@ import {
   normalizeAnswerFigureRecipes,
   type AnswerFigureRecipe,
 } from "../shared/answerFigureRecipes";
-import { normalizeGeneratedChatImages } from "../shared/generatedImages";
 import {
   GLOBAL_CONVERSATION_KEY_BASE,
   PAPER_CONVERSATION_KEY_BASE,
@@ -199,6 +206,7 @@ export type StoredChatAttachment = {
   textContent?: string;
   storedPath?: string;
   contentHash?: string;
+  zoteroAttachment?: ZoteroAttachmentRef;
 };
 
 export type StoredChatMessage = {
@@ -306,11 +314,9 @@ const PAPER_CONVERSATIONS_ID_INDEX =
 const LEGACY_CHAT_MESSAGES_TABLE = "zoterollm_chat_messages";
 const LEGACY_CHAT_MESSAGES_INDEX = "zoterollm_chat_messages_conversation_idx";
 
+/** Run all writes for one chat change in the private transaction. */
 async function runChatStoreTransaction<T>(task: () => Promise<T>): Promise<T> {
-  const db = Zotero?.DB;
-  return typeof db?.executeTransaction === "function"
-    ? db.executeTransaction(task)
-    : task();
+  return getPluginDb().executeTransaction(task);
 }
 const CHAT_MESSAGE_SELECT_COLUMNS_SQL = `id,
             role,
@@ -355,7 +361,7 @@ const CHAT_MESSAGE_SELECT_COLUMNS_SQL = `id,
             ${MESSAGE_SYNC_SELECT_SQL}`;
 
 async function tableExists(tableName: string): Promise<boolean> {
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
     [tableName],
   )) as Array<{ name?: unknown }> | undefined;
@@ -363,7 +369,7 @@ async function tableExists(tableName: string): Promise<boolean> {
 }
 
 async function countRows(tableName: string): Promise<number> {
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     `SELECT COUNT(*) AS count FROM ${tableName}`,
   )) as Array<{ count?: unknown }> | undefined;
   const count = Number(rows?.[0]?.count);
@@ -376,14 +382,14 @@ async function migrateLegacyChatStore(): Promise<void> {
 
   const hasCurrentTable = await tableExists(CHAT_MESSAGES_TABLE);
   if (!hasCurrentTable) {
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `ALTER TABLE ${LEGACY_CHAT_MESSAGES_TABLE}
        RENAME TO ${CHAT_MESSAGES_TABLE}`,
     );
   } else {
     const currentRows = await countRows(CHAT_MESSAGES_TABLE);
     if (currentRows === 0) {
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `INSERT INTO ${CHAT_MESSAGES_TABLE}
           (conversation_key, role, text, timestamp, selected_text, screenshot_images, model_name, reasoning_summary, reasoning_details)
          SELECT
@@ -401,7 +407,7 @@ async function migrateLegacyChatStore(): Promise<void> {
     }
   }
 
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `DROP INDEX IF EXISTS ${LEGACY_CHAT_MESSAGES_INDEX}`,
   );
 }
@@ -458,6 +464,7 @@ function normalizeStoredAttachments(
     : [];
 }
 
+/** Validate chat attachments and retain file references until hydration. */
 function parseStoredAttachmentsJson(
   value: unknown,
   options: { preserveEmpty?: boolean } = {},
@@ -497,10 +504,23 @@ function parseStoredAttachmentsJson(
         mimeType,
         sizeBytes: Number.isFinite(sizeBytes) ? Math.max(0, sizeBytes) : 0,
         category,
+        ...(typed.zoteroAttachment !== undefined
+          ? { zoteroAttachment: typed.zoteroAttachment as ZoteroAttachmentRef }
+          : {}),
         imageDataUrl:
           typeof typed.imageDataUrl === "string" && typed.imageDataUrl.trim()
             ? typed.imageDataUrl
             : undefined,
+        ...(typeof typed.textBlobHash === "string"
+          ? { textBlobHash: typed.textBlobHash }
+          : {}),
+        ...(typeof typed.imageBlobHash === "string" &&
+        typeof typed.imageBlobMimeType === "string"
+          ? {
+              imageBlobHash: typed.imageBlobHash,
+              imageBlobMimeType: typed.imageBlobMimeType,
+            }
+          : {}),
         textContent:
           typeof typed.textContent === "string" && typed.textContent
             ? typed.textContent
@@ -632,7 +652,7 @@ async function assertUpstreamForkSourceLive(params: {
   const table = isUpstreamPaperConversationKey(key)
     ? PAPER_CONVERSATIONS_TABLE
     : GLOBAL_CONVERSATIONS_TABLE;
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     `SELECT conversation_id AS conversationID
      FROM ${table}
      WHERE conversation_key = ?
@@ -754,7 +774,7 @@ async function repairRecoverableUpstreamCatalogMessageConversationIDs(
   repaired: number;
   refused: number;
 }> {
-  const queryAsync = Zotero.DB.queryAsync.bind(Zotero.DB);
+  const queryAsync = getPluginDb().queryAsync.bind(getPluginDb());
   const normalizedKey =
     conversationKey === undefined
       ? null
@@ -807,7 +827,7 @@ async function refreshUpstreamCatalogSummaryTable(
   if (conversationKey !== undefined && !normalizedKey) return;
   const whereSql = normalizedKey ? "WHERE conversation_key = ?" : "";
   const params = normalizedKey ? [normalizedKey] : [];
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `UPDATE ${tableName}
      SET first_user_title = (
            SELECT m0.text
@@ -853,7 +873,7 @@ async function refreshUpstreamConversationCatalogSummary(
 }
 
 async function getTableColumns(tableName: string): Promise<Set<string>> {
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     `PRAGMA table_info(${tableName})`,
   )) as Array<{ name?: unknown }> | undefined;
   return new Set(
@@ -870,7 +890,7 @@ async function ensureColumn(
   definition: string,
 ): Promise<void> {
   if (columns.has(columnName)) return;
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `ALTER TABLE ${tableName}
      ADD COLUMN ${definition}`,
   );
@@ -914,7 +934,7 @@ const UPSTREAM_LOCAL_ROW_STORE: ConversationLocalRowStore = {
 };
 
 async function purgeInvalidGlobalConversationCatalog(): Promise<void> {
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `DELETE FROM ${GLOBAL_CONVERSATIONS_TABLE}
      WHERE conversation_key < ?
         OR conversation_key >= ?`,
@@ -925,7 +945,7 @@ async function purgeInvalidGlobalConversationCatalog(): Promise<void> {
 async function reconcileGlobalConversationCatalog(): Promise<void> {
   if (isConversationKeyLedgerStoreInitialized()) return;
   const libraryID = resolveUserLibraryID();
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     `SELECT m.conversation_key AS conversationKey,
             MIN(m.timestamp) AS createdAt,
             (
@@ -955,7 +975,7 @@ async function reconcileGlobalConversationCatalog(): Promise<void> {
       typeof row.title === "string" && row.title.trim()
         ? normalizeConversationTitleSeed(row.title)
         : "";
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `INSERT OR IGNORE INTO ${GLOBAL_CONVERSATIONS_TABLE}
         (conversation_id, conversation_key, library_id, created_at, title)
        VALUES (?, ?, ?, ?, ?)`,
@@ -976,7 +996,7 @@ async function reconcileGlobalConversationCatalog(): Promise<void> {
 
 async function reconcileLegacyPaperV1ConversationCatalog(): Promise<void> {
   if (isConversationKeyLedgerStoreInitialized()) return;
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     `SELECT m.conversation_key AS conversationKey,
             MIN(m.timestamp) AS createdAt,
             (
@@ -1010,7 +1030,7 @@ async function reconcileLegacyPaperV1ConversationCatalog(): Promise<void> {
       typeof row.title === "string" && row.title.trim()
         ? normalizeConversationTitleSeed(row.title)
         : "";
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `INSERT OR IGNORE INTO ${PAPER_CONVERSATIONS_TABLE}
         (conversation_id, conversation_key, library_id, paper_item_id, session_version, created_at, title)
        VALUES (?, ?, ?, ?, 1, ?, ?)`,
@@ -1040,7 +1060,7 @@ export async function reconcileConversationCatalogs(): Promise<void> {
 async function getGlobalConversationKeyInUse(
   conversationKey: number,
 ): Promise<boolean> {
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     `SELECT conversation_key AS conversationKey
      FROM ${GLOBAL_CONVERSATIONS_TABLE}
      WHERE conversation_key = ?
@@ -1065,7 +1085,7 @@ async function getNextAvailableGlobalConversationKey(
   ) {
     return normalizedPreferred;
   }
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     `SELECT MAX(conversation_key) AS maxConversationKey
      FROM ${GLOBAL_CONVERSATIONS_TABLE}
      WHERE conversation_key >= ?
@@ -1099,7 +1119,7 @@ async function migrateSharedGlobalDefaultConversationKey(): Promise<
   ConversationKeyRemap[]
 > {
   const remaps: ConversationKeyRemap[] = [];
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     `SELECT conversation_key AS conversationKey,
             library_id AS libraryID
      FROM ${GLOBAL_CONVERSATIONS_TABLE}
@@ -1123,14 +1143,14 @@ async function migrateSharedGlobalDefaultConversationKey(): Promise<
     GLOBAL_CONVERSATION_KEY_BASE,
   );
   if (targetKey === GLOBAL_CONVERSATION_KEY_BASE) return remaps;
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `UPDATE ${GLOBAL_CONVERSATIONS_TABLE}
        SET conversation_key = ?
        WHERE conversation_key = ?`,
     [targetKey, GLOBAL_CONVERSATION_KEY_BASE],
   );
   if (!legacyKeyWasRetired) {
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `UPDATE ${CHAT_MESSAGES_TABLE}
          SET conversation_key = ?
          WHERE conversation_key = ?`,
@@ -1146,7 +1166,7 @@ async function migrateSharedGlobalDefaultConversationKey(): Promise<
 }
 
 async function backfillUpstreamConversationIDs(): Promise<void> {
-  const globalRows = (await Zotero.DB.queryAsync(
+  const globalRows = (await getPluginDb().queryAsync(
     `SELECT conversation_key AS conversationKey,
             library_id AS libraryID
      FROM ${GLOBAL_CONVERSATIONS_TABLE}`,
@@ -1162,14 +1182,14 @@ async function backfillUpstreamConversationIDs(): Promise<void> {
       kind: "global",
       libraryID,
     });
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `UPDATE ${GLOBAL_CONVERSATIONS_TABLE}
        SET conversation_id = ?
        WHERE conversation_key = ?
          AND (conversation_id IS NULL OR TRIM(conversation_id) = '')`,
       [conversationID, conversationKey],
     );
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `UPDATE ${CHAT_MESSAGES_TABLE}
        SET conversation_id = ?
        WHERE conversation_key = ?
@@ -1178,7 +1198,7 @@ async function backfillUpstreamConversationIDs(): Promise<void> {
     );
   }
 
-  const paperRows = (await Zotero.DB.queryAsync(
+  const paperRows = (await getPluginDb().queryAsync(
     `SELECT conversation_key AS conversationKey,
             library_id AS libraryID,
             paper_item_id AS paperItemID
@@ -1203,14 +1223,14 @@ async function backfillUpstreamConversationIDs(): Promise<void> {
       libraryID,
       paperItemID,
     });
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `UPDATE ${PAPER_CONVERSATIONS_TABLE}
        SET conversation_id = ?
        WHERE conversation_key = ?
          AND (conversation_id IS NULL OR TRIM(conversation_id) = '')`,
       [conversationID, conversationKey],
     );
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `UPDATE ${CHAT_MESSAGES_TABLE}
        SET conversation_id = ?
        WHERE conversation_key = ?
@@ -1223,7 +1243,7 @@ async function backfillUpstreamConversationIDs(): Promise<void> {
 async function backfillUpstreamConversationRegistry(
   options: { inTransaction?: boolean } = {},
 ): Promise<void> {
-  const globalRows = (await Zotero.DB.queryAsync(
+  const globalRows = (await getPluginDb().queryAsync(
     `SELECT conversation_id AS conversationID,
             conversation_key AS conversationKey,
             library_id AS libraryID,
@@ -1263,7 +1283,7 @@ async function backfillUpstreamConversationRegistry(
     );
   }
 
-  const paperRows = (await Zotero.DB.queryAsync(
+  const paperRows = (await getPluginDb().queryAsync(
     `SELECT conversation_id AS conversationID,
             conversation_key AS conversationKey,
             library_id AS libraryID,
@@ -1313,7 +1333,7 @@ async function backfillUpstreamConversationInstanceIDs(): Promise<void> {
     // Prefer an already-registered identity when a legacy catalog row has no
     // instance column yet. This binds the two witnesses to the same existing
     // instance instead of minting a second identity during migration.
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `UPDATE ${table}
        SET conversation_instance_id = (
          SELECT r.instance_id
@@ -1333,7 +1353,7 @@ async function backfillUpstreamConversationInstanceIDs(): Promise<void> {
              AND TRIM(r.instance_id) <> ''
          )`,
     );
-    const rows = (await Zotero.DB.queryAsync(
+    const rows = (await getPluginDb().queryAsync(
       `SELECT conversation_key AS conversationKey
        FROM ${table}
        WHERE conversation_instance_id IS NULL
@@ -1344,7 +1364,7 @@ async function backfillUpstreamConversationInstanceIDs(): Promise<void> {
         Number(row.conversationKey),
       );
       if (!conversationKey) continue;
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `UPDATE ${table}
          SET conversation_instance_id = ?
          WHERE conversation_key = ?
@@ -1384,7 +1404,7 @@ export async function initChatStore(): Promise<void> {
     await initConversationRegistryStore();
     await migrateLegacyChatStore();
 
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `CREATE TABLE IF NOT EXISTS ${CHAT_MESSAGES_TABLE} (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         conversation_id TEXT,
@@ -1432,7 +1452,7 @@ export async function initChatStore(): Promise<void> {
       )`,
     );
 
-    const columns = (await Zotero.DB.queryAsync(
+    const columns = (await getPluginDb().queryAsync(
       `PRAGMA table_info(${CHAT_MESSAGES_TABLE})`,
     )) as Array<{ name?: unknown }> | undefined;
     const messageColumns = new Set<string>(
@@ -1476,7 +1496,7 @@ export async function initChatStore(): Promise<void> {
       columns?.some((column) => column?.name === "model_name"),
     );
     if (!hasModelNameColumn) {
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `ALTER TABLE ${CHAT_MESSAGES_TABLE}
          ADD COLUMN model_name TEXT`,
       );
@@ -1485,7 +1505,7 @@ export async function initChatStore(): Promise<void> {
       columns?.some((column) => column?.name === "model_entry_id"),
     );
     if (!hasModelEntryIdColumn) {
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `ALTER TABLE ${CHAT_MESSAGES_TABLE}
          ADD COLUMN model_entry_id TEXT`,
       );
@@ -1494,7 +1514,7 @@ export async function initChatStore(): Promise<void> {
       columns?.some((column) => column?.name === "model_provider_label"),
     );
     if (!hasModelProviderLabelColumn) {
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `ALTER TABLE ${CHAT_MESSAGES_TABLE}
          ADD COLUMN model_provider_label TEXT`,
       );
@@ -1503,7 +1523,7 @@ export async function initChatStore(): Promise<void> {
       columns?.some((column) => column?.name === "webchat_run_state"),
     );
     if (!hasWebchatRunStateColumn) {
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `ALTER TABLE ${CHAT_MESSAGES_TABLE}
          ADD COLUMN webchat_run_state TEXT`,
       );
@@ -1512,7 +1532,7 @@ export async function initChatStore(): Promise<void> {
       columns?.some((column) => column?.name === "webchat_completion_reason"),
     );
     if (!hasWebchatCompletionReasonColumn) {
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `ALTER TABLE ${CHAT_MESSAGES_TABLE}
          ADD COLUMN webchat_completion_reason TEXT`,
       );
@@ -1539,7 +1559,7 @@ export async function initChatStore(): Promise<void> {
       columns?.some((column) => column?.name === "context_tokens"),
     );
     if (!hasContextTokensColumn) {
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `ALTER TABLE ${CHAT_MESSAGES_TABLE}
          ADD COLUMN context_tokens INTEGER`,
       );
@@ -1548,7 +1568,7 @@ export async function initChatStore(): Promise<void> {
       columns?.some((column) => column?.name === "context_window"),
     );
     if (!hasContextWindowColumn) {
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `ALTER TABLE ${CHAT_MESSAGES_TABLE}
          ADD COLUMN context_window INTEGER`,
       );
@@ -1559,7 +1579,7 @@ export async function initChatStore(): Promise<void> {
       columns?.some((column) => column?.name === "run_mode"),
     );
     if (!hasRunModeColumn) {
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `ALTER TABLE ${CHAT_MESSAGES_TABLE}
          ADD COLUMN run_mode TEXT`,
       );
@@ -1568,7 +1588,7 @@ export async function initChatStore(): Promise<void> {
       columns?.some((column) => column?.name === "agent_run_id"),
     );
     if (!hasAgentRunIdColumn) {
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `ALTER TABLE ${CHAT_MESSAGES_TABLE}
          ADD COLUMN agent_run_id TEXT`,
       );
@@ -1583,7 +1603,7 @@ export async function initChatStore(): Promise<void> {
       columns?.some((column) => column?.name === "selected_text"),
     );
     if (!hasSelectedTextColumn) {
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `ALTER TABLE ${CHAT_MESSAGES_TABLE}
          ADD COLUMN selected_text TEXT`,
       );
@@ -1592,7 +1612,7 @@ export async function initChatStore(): Promise<void> {
       columns?.some((column) => column?.name === "selected_text_contexts_json"),
     );
     if (!hasSelectedTextContextsJsonColumn) {
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `ALTER TABLE ${CHAT_MESSAGES_TABLE}
          ADD COLUMN selected_text_contexts_json TEXT`,
       );
@@ -1601,7 +1621,7 @@ export async function initChatStore(): Promise<void> {
       columns?.some((column) => column?.name === "selected_texts_json"),
     );
     if (!hasSelectedTextsJsonColumn) {
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `ALTER TABLE ${CHAT_MESSAGES_TABLE}
          ADD COLUMN selected_texts_json TEXT`,
       );
@@ -1610,7 +1630,7 @@ export async function initChatStore(): Promise<void> {
       columns?.some((column) => column?.name === "selected_text_sources_json"),
     );
     if (!hasSelectedTextSourcesJsonColumn) {
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `ALTER TABLE ${CHAT_MESSAGES_TABLE}
          ADD COLUMN selected_text_sources_json TEXT`,
       );
@@ -1621,7 +1641,7 @@ export async function initChatStore(): Promise<void> {
       ),
     );
     if (!hasSelectedTextPaperContextsJsonColumn) {
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `ALTER TABLE ${CHAT_MESSAGES_TABLE}
          ADD COLUMN selected_text_paper_contexts_json TEXT`,
       );
@@ -1632,7 +1652,7 @@ export async function initChatStore(): Promise<void> {
       ),
     );
     if (!hasSelectedTextNoteContextsJsonColumn) {
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `ALTER TABLE ${CHAT_MESSAGES_TABLE}
          ADD COLUMN selected_text_note_contexts_json TEXT`,
       );
@@ -1653,7 +1673,7 @@ export async function initChatStore(): Promise<void> {
       "pdf_paper_contexts_json TEXT",
     );
     if (!hasPaperContextsJsonColumn) {
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `ALTER TABLE ${CHAT_MESSAGES_TABLE}
          ADD COLUMN paper_contexts_json TEXT`,
       );
@@ -1664,7 +1684,7 @@ export async function initChatStore(): Promise<void> {
       ),
     );
     if (!hasFullTextPaperContextsJsonColumn) {
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `ALTER TABLE ${CHAT_MESSAGES_TABLE}
          ADD COLUMN full_text_paper_contexts_json TEXT`,
       );
@@ -1675,7 +1695,7 @@ export async function initChatStore(): Promise<void> {
       ),
     );
     if (!hasCitationPaperContextsJsonColumn) {
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `ALTER TABLE ${CHAT_MESSAGES_TABLE}
          ADD COLUMN citation_paper_contexts_json TEXT`,
       );
@@ -1687,13 +1707,13 @@ export async function initChatStore(): Promise<void> {
       columns?.some((column) => column?.name === "quote_citations_json"),
     );
     if (!hasQuoteCitationsJsonColumn) {
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `ALTER TABLE ${CHAT_MESSAGES_TABLE}
          ADD COLUMN quote_citations_json TEXT`,
       );
     }
     if (!hasCollectionContextsJsonColumn) {
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `ALTER TABLE ${CHAT_MESSAGES_TABLE}
          ADD COLUMN collection_contexts_json TEXT`,
       );
@@ -1714,7 +1734,7 @@ export async function initChatStore(): Promise<void> {
       columns?.some((column) => column?.name === "screenshot_images"),
     );
     if (!hasScreenshotImagesColumn) {
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `ALTER TABLE ${CHAT_MESSAGES_TABLE}
          ADD COLUMN screenshot_images TEXT`,
       );
@@ -1723,7 +1743,7 @@ export async function initChatStore(): Promise<void> {
       columns?.some((column) => column?.name === "attachments_json"),
     );
     if (!hasAttachmentsJsonColumn) {
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `ALTER TABLE ${CHAT_MESSAGES_TABLE}
          ADD COLUMN attachments_json TEXT`,
       );
@@ -1732,22 +1752,22 @@ export async function initChatStore(): Promise<void> {
       columns?.some((column) => column?.name === "model_attachments_json"),
     );
     if (!hasModelAttachmentsJsonColumn) {
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `ALTER TABLE ${CHAT_MESSAGES_TABLE}
          ADD COLUMN model_attachments_json TEXT`,
       );
     }
 
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `CREATE INDEX IF NOT EXISTS ${CHAT_MESSAGES_INDEX}
        ON ${CHAT_MESSAGES_TABLE} (conversation_key, timestamp, id)`,
     );
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `CREATE INDEX IF NOT EXISTS ${CHAT_MESSAGES_ID_INDEX}
        ON ${CHAT_MESSAGES_TABLE} (conversation_id, timestamp, id)`,
     );
 
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `CREATE TABLE IF NOT EXISTS ${GLOBAL_CONVERSATIONS_TABLE} (
         conversation_id TEXT,
         conversation_instance_id TEXT,
@@ -1762,7 +1782,7 @@ export async function initChatStore(): Promise<void> {
       )`,
     );
 
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `CREATE INDEX IF NOT EXISTS ${GLOBAL_CONVERSATIONS_LIBRARY_INDEX}
        ON ${GLOBAL_CONVERSATIONS_TABLE} (library_id, created_at DESC, conversation_key DESC)`,
     );
@@ -1810,16 +1830,16 @@ export async function initChatStore(): Promise<void> {
       TITLE_AT_DEFINITION,
     );
     await ensureCatalogRevisionTrigger(GLOBAL_CONVERSATIONS_TABLE);
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `CREATE INDEX IF NOT EXISTS ${GLOBAL_CONVERSATIONS_ACTIVITY_INDEX}
        ON ${GLOBAL_CONVERSATIONS_TABLE} (library_id, last_activity_at DESC, conversation_key DESC)`,
     );
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `CREATE UNIQUE INDEX IF NOT EXISTS ${GLOBAL_CONVERSATIONS_ID_INDEX}
        ON ${GLOBAL_CONVERSATIONS_TABLE} (conversation_id)`,
     );
 
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `CREATE TABLE IF NOT EXISTS ${PAPER_CONVERSATIONS_TABLE} (
         conversation_id TEXT,
         conversation_instance_id TEXT,
@@ -1837,24 +1857,24 @@ export async function initChatStore(): Promise<void> {
       )`,
     );
 
-    const paperColumns = (await Zotero.DB.queryAsync(
+    const paperColumns = (await getPluginDb().queryAsync(
       `PRAGMA table_info(${PAPER_CONVERSATIONS_TABLE})`,
     )) as Array<{ name?: unknown }> | undefined;
     const hasPaperTitleColumn = Boolean(
       paperColumns?.some((column) => column?.name === "title"),
     );
     if (!hasPaperTitleColumn) {
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `ALTER TABLE ${PAPER_CONVERSATIONS_TABLE}
          ADD COLUMN title TEXT`,
       );
     }
 
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `CREATE INDEX IF NOT EXISTS ${PAPER_CONVERSATIONS_PAPER_INDEX}
        ON ${PAPER_CONVERSATIONS_TABLE} (paper_item_id, library_id, session_version, created_at DESC, conversation_key DESC)`,
     );
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `CREATE INDEX IF NOT EXISTS ${PAPER_CONVERSATIONS_CONVERSATION_INDEX}
        ON ${PAPER_CONVERSATIONS_TABLE} (conversation_key, paper_item_id, session_version)`,
     );
@@ -1902,15 +1922,15 @@ export async function initChatStore(): Promise<void> {
       TITLE_AT_DEFINITION,
     );
     await ensureCatalogRevisionTrigger(PAPER_CONVERSATIONS_TABLE);
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `CREATE INDEX IF NOT EXISTS ${PAPER_CONVERSATIONS_PAPER_ACTIVITY_INDEX}
        ON ${PAPER_CONVERSATIONS_TABLE} (library_id, paper_item_id, last_activity_at DESC, conversation_key DESC)`,
     );
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `CREATE INDEX IF NOT EXISTS ${PAPER_CONVERSATIONS_LIBRARY_ACTIVITY_INDEX}
        ON ${PAPER_CONVERSATIONS_TABLE} (library_id, last_activity_at DESC, conversation_key DESC)`,
     );
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `CREATE UNIQUE INDEX IF NOT EXISTS ${PAPER_CONVERSATIONS_ID_INDEX}
        ON ${PAPER_CONVERSATIONS_TABLE} (conversation_id)`,
     );
@@ -2054,17 +2074,17 @@ export async function initChatStore(): Promise<void> {
       NOTE_CHAT_MIGRATION_DESCRIPTION,
       migrateUpstreamNoteChatsInTransaction,
     );
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `CREATE INDEX IF NOT EXISTS llm_for_zotero_chat_messages_blank_inst_idx
        ON ${CHAT_MESSAGES_TABLE} (conversation_key)
        WHERE conversation_instance_id IS NULL OR TRIM(conversation_instance_id) = ''`,
     );
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `CREATE INDEX IF NOT EXISTS llm_for_zotero_chat_messages_blank_cid_idx
        ON ${CHAT_MESSAGES_TABLE} (conversation_key)
        WHERE conversation_id IS NULL OR TRIM(conversation_id) = ''`,
     );
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `UPDATE ${CHAT_MESSAGES_TABLE}
        SET conversation_instance_id = COALESCE(
          (SELECT g.conversation_instance_id
@@ -2123,7 +2143,7 @@ async function cleanupLeakedWebchatGhostTitlesOnce(): Promise<void> {
                FROM ${CHAT_MESSAGES_TABLE} m0
                WHERE ${messageJoinCondition("m0", tableName)}
              )`;
-          const rows = (await Zotero.DB.queryAsync(
+          const rows = (await getPluginDb().queryAsync(
             `SELECT conversation_key AS conversationKey,
                     title
              FROM ${tableName}
@@ -2141,7 +2161,7 @@ async function cleanupLeakedWebchatGhostTitlesOnce(): Promise<void> {
             });
           }
           if (!cleared.length) continue;
-          await Zotero.DB.queryAsync(
+          await getPluginDb().queryAsync(
             `UPDATE ${tableName}
              SET title = NULL
              WHERE ${ghostWhereSql}`,
@@ -2178,7 +2198,7 @@ async function cleanupLeakedWebchatGhostTitlesOnce(): Promise<void> {
  */
 async function sweepWebchatSessionConversations(): Promise<void> {
   const sweepTable = async (tableName: string, kind: "global" | "paper") => {
-    const rows = (await Zotero.DB.queryAsync(
+    const rows = (await getPluginDb().queryAsync(
       `SELECT conversation_key AS conversationKey,
               conversation_id AS conversationID,
               conversation_instance_id AS instanceID,
@@ -2203,7 +2223,7 @@ async function sweepWebchatSessionConversations(): Promise<void> {
       );
       if (!conversationKey) continue;
       if (Number(row.hasMessages)) {
-        await Zotero.DB.queryAsync(
+        await getPluginDb().queryAsync(
           `UPDATE ${tableName}
            SET webchat_session = 0
            WHERE conversation_key = ?`,
@@ -2260,7 +2280,7 @@ export async function loadConversationTexts(
   const selector =
     await resolveRepairingMessageConversationSelector(normalizedKey);
   const before = beforeTimestamp !== undefined;
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     buildStoredMessageTextsQuery({
       tableName: CHAT_MESSAGES_TABLE,
       whereSql: selector.whereSql,
@@ -2281,8 +2301,9 @@ export async function loadConversationFilesJson(
     return [];
   const selector =
     await resolveRepairingMessageConversationSelector(normalizedKey);
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     buildStoredMessageFilesQuery({
+      includeModelAttachments: true,
       tableName: CHAT_MESSAGES_TABLE,
       whereSql: selector.whereSql,
     }),
@@ -2321,7 +2342,7 @@ async function loadUpstreamMessageRows(
   limit: number,
   page?: StoredMessagePage,
 ): Promise<StoredChatMessage[]> {
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     buildLatestStoredMessagesQuery({
       tableName: CHAT_MESSAGES_TABLE,
       selectColumnsSql: CHAT_MESSAGE_SELECT_COLUMNS_SQL,
@@ -2508,10 +2529,7 @@ async function loadUpstreamMessageRows(
       try {
         const normalized = normalizePaperContextRefs(
           JSON.parse(row.pdfPaperContextsJson) as unknown,
-        ).map((context) => ({
-          ...context,
-          contentSourceMode: "pdf" as const,
-        }));
+        ).map(reopenedPdfContext);
         if (normalized.length) pdfPaperContexts = normalized;
       } catch (_err) {
         pdfPaperContexts = undefined;
@@ -2603,42 +2621,17 @@ async function loadUpstreamMessageRows(
         attachedConversations = undefined;
       }
     }
-    let screenshotImages: string[] | undefined;
-    if (typeof row.screenshotImages === "string" && row.screenshotImages) {
-      try {
-        const parsed = JSON.parse(row.screenshotImages) as unknown;
-        if (Array.isArray(parsed)) {
-          const normalized = parsed.filter(
-            (entry): entry is string =>
-              typeof entry === "string" && Boolean(entry.trim()),
-          );
-          if (normalized.length) {
-            screenshotImages = normalized;
-          }
-        }
-      } catch (_err) {
-        screenshotImages = undefined;
-      }
-    }
-    let attachments = parseStoredAttachmentsJson(row.attachmentsJson);
-    const modelAttachments = parseStoredAttachmentsJson(
-      row.modelAttachmentsJson,
-      { preserveEmpty: true },
+    const reader = messageMediaReader();
+    const screenshotImages = await reader.screenshots(row.screenshotImages);
+    let attachments = await reader.attachments(
+      parseStoredAttachmentsJson(row.attachmentsJson),
     );
-    let generatedImages: GeneratedChatImage[] | undefined;
-    if (
-      typeof row.generatedImagesJson === "string" &&
-      row.generatedImagesJson
-    ) {
-      try {
-        const normalized = normalizeGeneratedChatImages(
-          JSON.parse(row.generatedImagesJson) as unknown,
-        );
-        if (normalized.length) generatedImages = normalized;
-      } catch (_err) {
-        generatedImages = undefined;
-      }
-    }
+    const modelAttachments = await reader.attachments(
+      parseStoredAttachmentsJson(row.modelAttachmentsJson, {
+        preserveEmpty: true,
+      }),
+    );
+    const generatedImages = reader.generated(row.generatedImagesJson);
     let figureRecipes: AnswerFigureRecipe[] | undefined;
     if (typeof row.figureRecipesJson === "string" && row.figureRecipesJson) {
       try {
@@ -2811,6 +2804,7 @@ async function insertUpstreamMessageRowInTransaction(
   message: StoredChatMessage,
   appendIdentity: UpstreamAppendIdentity,
   fields: MessageSyncFields,
+  media: StoredMediaColumns,
 ): Promise<void> {
   const timestamp = Number(message.timestamp);
   const selectedTextContexts = synthesizeSelectedTextContexts({
@@ -2834,7 +2828,7 @@ async function insertUpstreamMessageRowInTransaction(
   const paperContexts = normalizePaperContextRefs(message.paperContexts);
   const pdfPaperContexts = normalizePaperContextRefs(
     message.pdfPaperContexts,
-  ).map((context) => ({ ...context, contentSourceMode: "pdf" as const }));
+  ).map(storedPdfContext);
   const fullTextPaperContexts = normalizePaperContextRefs(
     message.fullTextPaperContexts,
   );
@@ -2851,23 +2845,13 @@ async function insertUpstreamMessageRowInTransaction(
   const attachedConversations = normalizeAttachedConversationRefs(
     message.attachedConversations,
   );
-  const screenshotImages = Array.isArray(message.screenshotImages)
-    ? message.screenshotImages.filter((entry) => Boolean(entry))
-    : [];
-  const attachments = normalizeStoredAttachments(message.attachments);
-  const hasExplicitModelAttachments = Object.prototype.hasOwnProperty.call(
-    message,
-    "modelAttachments",
-  );
-  const modelAttachments = normalizeStoredAttachments(message.modelAttachments);
-  const generatedImages = normalizeGeneratedChatImages(message.generatedImages);
   const figureRecipes = normalizeAnswerFigureRecipes(message.figureRecipes);
   const conversationID = appendIdentity.conversationID;
   if (appendIdentity.ledgerAvailable) {
     const catalogTable = isUpstreamPaperConversationKey(normalizedKey)
       ? PAPER_CONVERSATIONS_TABLE
       : GLOBAL_CONVERSATIONS_TABLE;
-    const catalogRows = (await Zotero.DB.queryAsync(
+    const catalogRows = (await getPluginDb().queryAsync(
       `SELECT conversation_id AS conversationID
          FROM ${catalogTable}
          WHERE conversation_key = ?
@@ -2886,7 +2870,7 @@ async function insertUpstreamMessageRowInTransaction(
     appendIdentity.ledgerAvailable || Boolean(appendIdentity.instanceID);
   const identityColumn = identityAvailable ? ", conversation_instance_id" : "";
   const identityPlaceholder = identityAvailable ? ", ?" : "";
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `INSERT INTO ${CHAT_MESSAGES_TABLE}
         (conversation_id, conversation_key, role, text, timestamp, run_mode, agent_run_id, selected_text, selected_text_contexts_json, selected_texts_json, selected_text_sources_json, selected_text_paper_contexts_json, selected_text_note_contexts_json, forced_skill_ids_json, paper_contexts_json, pdf_paper_contexts_json, full_text_paper_contexts_json, citation_paper_contexts_json, quote_citations_json, collection_contexts_json, tag_contexts_json, attached_conversations_json, screenshot_images, attachments_json, model_attachments_json, generated_images_json, figure_recipes_json, model_name, model_entry_id, model_provider_label, interrupted, completion_status, completion_reason, webchat_run_state, webchat_completion_reason, reasoning_summary, reasoning_details, compact_marker, context_tokens, context_window, document_id, sync_id, parent_sync_id, order_at, edit_stamp, answer_highlights_json${identityColumn})
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${identityPlaceholder})`,
@@ -2927,10 +2911,10 @@ async function insertUpstreamMessageRowInTransaction(
       attachedConversations.length
         ? JSON.stringify(attachedConversations)
         : null,
-      screenshotImages.length ? JSON.stringify(screenshotImages) : null,
-      attachments.length ? JSON.stringify(attachments) : null,
-      hasExplicitModelAttachments ? JSON.stringify(modelAttachments) : null,
-      generatedImages.length ? JSON.stringify(generatedImages) : null,
+      media.screenshots,
+      media.attachments,
+      media.modelAttachments,
+      media.generated,
       figureRecipes.length ? JSON.stringify(figureRecipes) : null,
       message.modelName || null,
       message.modelEntryId || null,
@@ -2969,7 +2953,7 @@ async function finishUpstreamMessageWriteInTransaction(
   // Adoption: once a real message is persisted into a webchat-flagged row
   // (the user exited webchat mode and kept chatting in the draft), the row
   // is a normal conversation and must become visible in history again.
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `UPDATE ${
       isUpstreamPaperConversationKey(normalizedKey)
         ? PAPER_CONVERSATIONS_TABLE
@@ -3004,11 +2988,12 @@ export async function appendMessage(
     await resolveRepairingMessageConversationSelector(normalizedKey);
   // The database fence is the authority on retirement; translate its abort so
   // callers keep the typed error the removed pre-check used to raise.
+  const media = await storeMessageMedia(message, normalizeStoredAttachments);
   await withRetiredKeyErrorMapping(
     normalizedKey,
     appendIdentity.instanceID || "",
     () =>
-      Zotero.DB.executeTransaction(async () => {
+      getPluginDb().executeTransaction(async () => {
         const fields = await messageSyncFieldsForAppend({
           tableName: CHAT_MESSAGES_TABLE,
           selector,
@@ -3021,6 +3006,7 @@ export async function appendMessage(
           message,
           appendIdentity,
           fields,
+          media,
         );
         await finishUpstreamMessageWriteInTransaction(normalizedKey);
       }),
@@ -3056,11 +3042,14 @@ export async function writeSyncedMessages(
     normalizedKey,
     { destructive: true },
   );
+  const media: StoredMediaColumns[] = [];
+  for (const { message } of params.messages)
+    media.push(await storeMessageMedia(message, normalizeStoredAttachments));
   await withRetiredKeyErrorMapping(
     normalizedKey,
     appendIdentity.instanceID || "",
     () =>
-      Zotero.DB.executeTransaction(async () => {
+      getPluginDb().executeTransaction(async () => {
         await deleteMessagesBySyncIdInTransaction(
           CHAT_MESSAGES_TABLE,
           selector,
@@ -3076,12 +3065,13 @@ export async function writeSyncedMessages(
           normalizedKey,
           params,
         );
-        for (const { message, fields } of params.messages) {
+        for (const [index, { message, fields }] of params.messages.entries()) {
           await insertUpstreamMessageRowInTransaction(
             normalizedKey,
             message,
             appendIdentity,
             fields,
+            media[index],
           );
         }
         await finishUpstreamMessageWriteInTransaction(normalizedKey);
@@ -3163,7 +3153,7 @@ export async function updateLatestUserMessage(
   const paperContexts = normalizePaperContextRefs(message.paperContexts);
   const pdfPaperContexts = normalizePaperContextRefs(
     message.pdfPaperContexts,
-  ).map((context) => ({ ...context, contentSourceMode: "pdf" as const }));
+  ).map(storedPdfContext);
   const fullTextPaperContexts = normalizePaperContextRefs(
     message.fullTextPaperContexts,
   );
@@ -3179,23 +3169,14 @@ export async function updateLatestUserMessage(
   const attachedConversations = normalizeAttachedConversationRefs(
     message.attachedConversations,
   );
-  const screenshotImages = Array.isArray(message.screenshotImages)
-    ? message.screenshotImages.filter((entry) => Boolean(entry))
-    : [];
-  const attachments = normalizeStoredAttachments(message.attachments);
-  const hasExplicitModelAttachments = Object.prototype.hasOwnProperty.call(
-    message,
-    "modelAttachments",
-  );
-  const modelAttachments = normalizeStoredAttachments(message.modelAttachments);
-  const generatedImages = normalizeGeneratedChatImages(message.generatedImages);
+  const media = await storeMessageMedia(message, normalizeStoredAttachments);
   const selector =
     await resolveRepairingMessageConversationSelector(normalizedKey);
 
   let matched = true;
-  await Zotero.DB.executeTransaction(async () => {
+  await getPluginDb().executeTransaction(async () => {
     if (userRowFilter.exact) {
-      const rows = (await Zotero.DB.queryAsync(
+      const rows = (await getPluginDb().queryAsync(
         buildUserRowExistsQuery({
           tableName: CHAT_MESSAGES_TABLE,
           whereSql: selector.whereSql,
@@ -3206,7 +3187,7 @@ export async function updateLatestUserMessage(
       matched = Boolean(rows?.length);
       if (!matched) return;
     }
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `UPDATE ${CHAT_MESSAGES_TABLE}
        SET ${EDIT_STAMP_SET_SQL},
            text = ?,
@@ -3275,10 +3256,10 @@ export async function updateLatestUserMessage(
         attachedConversations.length
           ? JSON.stringify(attachedConversations)
           : null,
-        screenshotImages.length ? JSON.stringify(screenshotImages) : null,
-        attachments.length ? JSON.stringify(attachments) : null,
-        hasExplicitModelAttachments ? JSON.stringify(modelAttachments) : null,
-        generatedImages.length ? JSON.stringify(generatedImages) : null,
+        media.screenshots,
+        media.attachments,
+        media.modelAttachments,
+        media.generated,
         message.modelName || null,
         message.modelEntryId || null,
         message.modelProviderLabel || null,
@@ -3336,14 +3317,16 @@ export async function updateLatestAssistantMessage(
 
   const timestamp = Number(message.timestamp);
   const quoteCitations = normalizeQuoteCitations(message.quoteCitations);
-  const generatedImages = normalizeGeneratedChatImages(message.generatedImages);
+  const media = await storeMessageMedia({
+    generatedImages: message.generatedImages,
+  });
   const figureRecipes = normalizeAnswerFigureRecipes(message.figureRecipes);
   const selector =
     await resolveRepairingMessageConversationSelector(normalizedKey);
   let matched = true;
-  await Zotero.DB.executeTransaction(async () => {
+  await getPluginDb().executeTransaction(async () => {
     if (rowFilter.exact) {
-      const rows = (await Zotero.DB.queryAsync(
+      const rows = (await getPluginDb().queryAsync(
         buildUserRowExistsQuery({
           tableName: CHAT_MESSAGES_TABLE,
           whereSql: selector.whereSql,
@@ -3355,7 +3338,7 @@ export async function updateLatestAssistantMessage(
       matched = Boolean(rows?.length);
       if (!matched) return;
     }
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `UPDATE ${CHAT_MESSAGES_TABLE}
        SET ${EDIT_STAMP_SET_SQL},
            answer_highlights_json = CASE WHEN text = ? THEN answer_highlights_json END,
@@ -3407,7 +3390,7 @@ export async function updateLatestAssistantMessage(
         message.reasoningDetails || null,
         message.compactMarker ? 1 : 0,
         quoteCitations.length ? JSON.stringify(quoteCitations) : null,
-        generatedImages.length ? JSON.stringify(generatedImages) : null,
+        media.generated,
         figureRecipes.length ? JSON.stringify(figureRecipes) : null,
         Number.isFinite(Number(message.contextTokens))
           ? Math.floor(Number(message.contextTokens))
@@ -3450,8 +3433,8 @@ export async function updateAssistantMessageQuoteLocations(
   const selector =
     await resolveRepairingMessageConversationSelector(normalizedKey);
   let written = false;
-  await Zotero.DB.executeTransaction(async () => {
-    const rows = (await Zotero.DB.queryAsync(
+  await getPluginDb().executeTransaction(async () => {
+    const rows = (await getPluginDb().queryAsync(
       `SELECT id, quote_citations_json AS quoteCitationsJson
        FROM ${CHAT_MESSAGES_TABLE}
        WHERE ${selector.whereSql} AND role = 'assistant' AND timestamp = ?${
@@ -3471,7 +3454,7 @@ export async function updateAssistantMessageQuoteLocations(
       writes,
     );
     if (nextJson === null) return;
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `UPDATE ${CHAT_MESSAGES_TABLE} SET quote_citations_json = ? WHERE id = ?`,
       [nextJson, rows[0].id],
     );
@@ -3619,7 +3602,7 @@ export async function ensurePaperV1Conversation(
   const normalizedPaperItemID = normalizePaperItemID(paperItemID);
   if (!normalizedLibraryID || !normalizedPaperItemID) return null;
   await initConversationKeyLedgerStore();
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     `SELECT conversation_key AS conversationKey
      FROM ${PAPER_CONVERSATIONS_TABLE}
      WHERE library_id = ?
@@ -3734,7 +3717,7 @@ export async function createPaperConversation(
         conversationID,
       });
     }
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `INSERT INTO ${PAPER_CONVERSATIONS_TABLE}
         (conversation_id, conversation_instance_id, conversation_key, library_id, paper_item_id, session_version, created_at, last_activity_at, user_turn_count, first_user_title, title, webchat_session)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, ?)`,
@@ -3786,7 +3769,7 @@ export async function listPaperConversations(
   const params: unknown[] = [normalizedLibraryID, normalizedPaperItemID];
   if (normalizedLimit) params.push(normalizedLimit);
 
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     `SELECT pc.conversation_id AS conversationID,
             pc.conversation_key AS conversationKey,
             pc.library_id AS libraryID,
@@ -3826,7 +3809,7 @@ export async function countPaperConversations(
   const normalizedLibraryID = normalizeLibraryID(libraryID);
   const normalizedPaperItemID = normalizePaperItemID(paperItemID);
   if (!normalizedLibraryID || !normalizedPaperItemID) return 0;
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     `SELECT COUNT(*) AS total
      FROM ${PAPER_CONVERSATIONS_TABLE} pc
      WHERE pc.library_id = ?
@@ -3847,7 +3830,7 @@ export async function countAllPaperConversationsByLibrary(
 ): Promise<number> {
   const normalizedLibraryID = normalizeLibraryID(libraryID);
   if (!normalizedLibraryID) return 0;
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     `SELECT COUNT(*) AS total
      FROM ${PAPER_CONVERSATIONS_TABLE} pc
      WHERE pc.library_id = ?
@@ -3872,7 +3855,7 @@ export async function listAllPaperConversationsByLibrary(
   const params: unknown[] = [normalizedLibraryID];
   if (normalizedLimit) params.push(normalizedLimit);
 
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     `SELECT pc.conversation_id AS conversationID,
             pc.conversation_key AS conversationKey,
             pc.library_id AS libraryID,
@@ -3908,7 +3891,7 @@ export async function getPaperConversation(
   const normalizedKey = normalizeConversationKey(conversationKey);
   if (!normalizedKey || !isUpstreamPaperConversationKey(normalizedKey))
     return null;
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     `SELECT pc.conversation_id AS conversationID,
             pc.conversation_key AS conversationKey,
             pc.library_id AS libraryID,
@@ -3940,7 +3923,7 @@ export async function findWebchatSessionPaperConversationKey(
   const normalizedLibraryID = normalizeLibraryID(libraryID);
   const normalizedPaperItemID = normalizePaperItemID(paperItemID);
   if (!normalizedLibraryID || !normalizedPaperItemID) return null;
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     `SELECT conversation_key AS conversationKey
      FROM ${PAPER_CONVERSATIONS_TABLE}
      WHERE library_id = ?
@@ -3959,7 +3942,7 @@ export async function deletePaperConversation(
 ): Promise<void> {
   const normalizedKey = normalizeConversationKey(conversationKey);
   if (!normalizedKey || !isUpstreamPaperConversationKey(normalizedKey)) return;
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `DELETE FROM ${PAPER_CONVERSATIONS_TABLE}
      WHERE conversation_key = ?`,
     [normalizedKey],
@@ -3986,7 +3969,7 @@ export async function touchEmptyPaperConversation(
       destructive: true,
     },
   );
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `UPDATE ${PAPER_CONVERSATIONS_TABLE}
      SET created_at = ?,
          last_activity_at = ?
@@ -4117,7 +4100,7 @@ export async function createGlobalConversation(
         conversationID,
       });
     }
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `INSERT INTO ${GLOBAL_CONVERSATIONS_TABLE}
         (conversation_id, conversation_instance_id, conversation_key, library_id, created_at, last_activity_at, user_turn_count, first_user_title, title, webchat_session)
        VALUES (?, ?, ?, ?, ?, ?, 0, NULL, NULL, ?)`,
@@ -4166,7 +4149,7 @@ export async function listGlobalConversations(
   ];
   if (normalizedLimit) params.push(normalizedLimit);
 
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     `SELECT gc.conversation_id AS conversationID,
             gc.conversation_key AS conversationKey,
             gc.library_id AS libraryID,
@@ -4203,7 +4186,7 @@ export async function countGlobalConversations(
 ): Promise<number> {
   const normalizedLibraryID = normalizeLibraryID(libraryID);
   if (!normalizedLibraryID) return 0;
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     `SELECT COUNT(*) AS total
      FROM ${GLOBAL_CONVERSATIONS_TABLE} gc
      WHERE gc.library_id = ?
@@ -4235,7 +4218,7 @@ export async function touchEmptyGlobalConversation(
       destructive: true,
     },
   );
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `UPDATE ${GLOBAL_CONVERSATIONS_TABLE}
      SET created_at = ?,
          last_activity_at = ?
@@ -4263,7 +4246,7 @@ export async function getGlobalConversation(
   const normalizedKey = normalizeConversationKey(conversationKey);
   if (!normalizedKey || !isUpstreamGlobalConversationKey(normalizedKey))
     return null;
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     `SELECT gc.conversation_id AS conversationID,
             gc.conversation_key AS conversationKey,
             gc.library_id AS libraryID,
@@ -4300,7 +4283,7 @@ export async function touchGlobalConversationTitle(
         ))
     )
       return;
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `UPDATE ${GLOBAL_CONVERSATIONS_TABLE}
      SET title = ?, ${AUTO_TITLE_AT_SQL}
      WHERE conversation_key = ?
@@ -4327,7 +4310,7 @@ export async function setGlobalConversationTitle(
   const title = normalizeConversationTitleSeed(titleSeed);
   if (!title) return;
   const stamp = titleAtAssignment(titleAt);
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `UPDATE ${GLOBAL_CONVERSATIONS_TABLE}
      SET title = ?, ${stamp.sql}
      WHERE conversation_key = ?
@@ -4357,7 +4340,7 @@ export async function touchPaperConversationTitle(
         ))
     )
       return;
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `UPDATE ${PAPER_CONVERSATIONS_TABLE}
      SET title = ?, ${AUTO_TITLE_AT_SQL}
      WHERE conversation_key = ?
@@ -4381,7 +4364,7 @@ export async function setPaperConversationTitle(
   const title = normalizeConversationTitleSeed(titleSeed);
   if (!title) return;
   const stamp = titleAtAssignment(titleAt);
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `UPDATE ${PAPER_CONVERSATIONS_TABLE}
      SET title = ?, ${stamp.sql}
      WHERE conversation_key = ?
@@ -4406,7 +4389,7 @@ export async function hasStoredConversationTitle(
   const catalogTable = isUpstreamPaperConversationKey(normalizedKey)
     ? PAPER_CONVERSATIONS_TABLE
     : GLOBAL_CONVERSATIONS_TABLE;
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     `SELECT 1 AS found
      FROM ${catalogTable}
      WHERE conversation_key = ?
@@ -4441,7 +4424,7 @@ export async function clearConversationTitle(
   const identityParams = identity?.instanceID ? [identity.instanceID] : [];
   const stamp = titleAtAssignment(identity?.titleAt);
   const clearTitle = async () => {
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `UPDATE ${catalogTable}
        SET title = NULL, ${stamp.sql}
        WHERE conversation_key = ?
@@ -4452,7 +4435,7 @@ export async function clearConversationTitle(
   if (identity?.inTransaction) {
     await clearTitle();
   } else {
-    await Zotero.DB.executeTransaction(clearTitle);
+    await getPluginDb().executeTransaction(clearTitle);
   }
   if (!identity?.inTransaction) {
     await refreshUpstreamConversationSearchIndex(normalizedKey);
@@ -4481,7 +4464,7 @@ export async function deleteGlobalConversation(
 ): Promise<void> {
   const normalizedKey = normalizeConversationKey(conversationKey);
   if (!normalizedKey || !isUpstreamGlobalConversationKey(normalizedKey)) return;
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `DELETE FROM ${GLOBAL_CONVERSATIONS_TABLE}
      WHERE conversation_key = ?`,
     [normalizedKey],

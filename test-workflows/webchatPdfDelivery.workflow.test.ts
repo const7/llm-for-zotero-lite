@@ -5,7 +5,7 @@ import type {
   WorkflowTestWebChatPdfToggleDiagnostics,
 } from "../src/modules/contextPanel/workflowTestTypes";
 
-const PREF_PREFIX = "extensions.zotero.llmforzotero";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite";
 const WEBCHAT_MODEL_ENTRY_ID = "workflow-webchat-pdf-delivery";
 const WEBCHAT_MODEL_GROUPS = JSON.stringify([
   {
@@ -49,7 +49,7 @@ async function withPrefs<T>(
 }
 
 function getWorkflowTestApi(): WorkflowTestApi {
-  const api = (Zotero as any).LLMForZotero?.api?.workflowTest;
+  const api = (Zotero as any).LLMForZoteroLite?.api?.workflowTest;
   assert.isOk(api, "workflow test API should be installed");
   return api as WorkflowTestApi;
 }

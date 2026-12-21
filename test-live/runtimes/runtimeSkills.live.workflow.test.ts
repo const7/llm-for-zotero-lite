@@ -1,3 +1,4 @@
+import { getTestPluginDb } from "../../test-workflows/helpers/pluginDatabase";
 /**
  * Live: skills on Claude Code and Antigravity.
  *
@@ -46,7 +47,7 @@ const enabled = !selectedTests || selectedTests.split(",").includes("skills");
 async function mcpToolCalls(
   conversationKey: number,
 ): Promise<Array<{ toolName: string; args: unknown }>> {
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getTestPluginDb().queryAsync(
     `SELECT e.payload_json AS payload
      FROM llm_for_zotero_agent_run_events e
      JOIN llm_for_zotero_agent_runs r ON r.run_id = e.run_id

@@ -13,7 +13,7 @@ import { sendTurn } from "../test/helpers/panelTurnActions";
  * plugin used to save "gpt-5.4" as everyone's pick, which Codex later
  * stopped offering to ChatGPT sign-ins, so every Codex turn failed.
  */
-const PREFIX = "extensions.zotero.llmforzotero.";
+const PREFIX = "extensions.zotero.llmforzoterolite.";
 
 function entry(
   model: string,
@@ -52,7 +52,7 @@ describe("workflow: Codex runs its catalog default when no model is picked", fun
   };
 
   beforeEach(async function () {
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     api.configurePermissionCatalogs();
     previous = new Map(

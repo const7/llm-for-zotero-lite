@@ -14,7 +14,7 @@ describe("workflow: agent stop rules", function () {
   this.timeout(180000);
 
   const api = () =>
-    (Zotero as any).LLMForZotero.api.workflowTest as WorkflowTestApi;
+    (Zotero as any).LLMForZoteroLite.api.workflowTest as WorkflowTestApi;
 
   /** A fresh paper and its panel for one scenario, removed afterwards. */
   async function withPanel<T>(

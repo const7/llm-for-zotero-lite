@@ -28,7 +28,7 @@ import {
 
 declare const Zotero: any;
 
-const PREF_PREFIX = "extensions.zotero.llmforzotero.";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite.";
 const API_BASE = "https://workflow-web-search-provider.invalid/v1";
 const DEEPSEEK_ORIGIN = "https://api.deepseek.com";
 const CHAT_GROUP_ID = "workflow-web-search-chat-group";
@@ -60,7 +60,7 @@ type OfferedTool = {
 };
 
 function getWorkflowTestApi(): WorkflowTestApi {
-  const api = (Zotero as any).LLMForZotero?.api?.workflowTest;
+  const api = (Zotero as any).LLMForZoteroLite?.api?.workflowTest;
   assert.isOk(api, "workflow test API should be installed");
   return api as WorkflowTestApi;
 }

@@ -1,3 +1,5 @@
+import "./hostSurfaceBootstrap";
+import { getTestPluginDb } from "./helpers/pluginDatabase";
 import { assert } from "chai";
 import { getClaudeAllocatedConversationKeyRange } from "../src/claudeCode/constants";
 import { getClaudeProfileSignature } from "../src/claudeCode/projectSkills";
@@ -68,7 +70,7 @@ describe("workflow: note chat migration", function () {
   let controlPaperID = 0;
 
   async function rows(sql: string, params: unknown[] = []): Promise<any[]> {
-    return (await Zotero.DB.queryAsync(sql, params)) || [];
+    return (await getTestPluginDb().queryAsync(sql, params)) || [];
   }
 
   /** Zotero rows are proxies; copy the named columns into a plain object. */
@@ -139,7 +141,7 @@ describe("workflow: note chat migration", function () {
     title: string,
   ): Promise<number> {
     const createdAt = Date.now();
-    const key = await Zotero.DB.executeTransaction(async () => {
+    const key = await getTestPluginDb().executeTransaction(async () => {
       const allocated = await allocateConversationKeyInTransaction({
         range: {
           system: "upstream",
@@ -163,7 +165,7 @@ describe("workflow: note chat migration", function () {
         instanceID: allocated.instanceID,
         conversationID,
       });
-      await Zotero.DB.queryAsync(
+      await getTestPluginDb().queryAsync(
         `INSERT INTO ${UPSTREAM.catalogTables.paper}
           (conversation_id, conversation_instance_id, conversation_key, library_id, paper_item_id, session_version, created_at, last_activity_at, user_turn_count, first_user_title, title, webchat_session)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 0)`,
@@ -198,7 +200,7 @@ describe("workflow: note chat migration", function () {
         ["user", `${title} question`, 0],
         ["assistant", `${title} answer`, 1],
       ] as const) {
-        await Zotero.DB.queryAsync(
+        await getTestPluginDb().queryAsync(
           `INSERT INTO ${UPSTREAM.messageTable}
             (conversation_id, conversation_instance_id, conversation_key, role, text, timestamp)
            VALUES (?, ?, ?, ?, ?, ?)`,
@@ -229,7 +231,7 @@ describe("workflow: note chat migration", function () {
     const createdAt = Date.now();
     const profile = getClaudeProfileSignature();
     const range = getClaudeAllocatedConversationKeyRange("paper");
-    const key = await Zotero.DB.executeTransaction(async () => {
+    const key = await getTestPluginDb().executeTransaction(async () => {
       const allocated = await allocateConversationKeyInTransaction({
         range: {
           system: "claude_code",
@@ -255,7 +257,7 @@ describe("workflow: note chat migration", function () {
         instanceID: allocated.instanceID,
         conversationID,
       });
-      await Zotero.DB.queryAsync(
+      await getTestPluginDb().queryAsync(
         `INSERT INTO ${CLAUDE.catalogTables.paper}
           (conversation_id, conversation_instance_id, conversation_key, library_id, kind, paper_item_id, created_at, updated_at, last_activity_at, user_turn_count, title, provider_session_id, scoped_conversation_key, scope_type, scope_id, scope_label, model_name)
          VALUES (?, ?, ?, ?, 'paper', ?, ?, ?, ?, 1, ?, ?, ?, 'paper', ?, 'Note', 'test-model')`,
@@ -292,7 +294,7 @@ describe("workflow: note chat migration", function () {
         ["user", `${title} question`, 0],
         ["assistant", `${title} answer`, 1],
       ] as const) {
-        await Zotero.DB.queryAsync(
+        await getTestPluginDb().queryAsync(
           `INSERT INTO ${CLAUDE.messageTable}
             (conversation_id, conversation_instance_id, conversation_key, role, text, timestamp)
            VALUES (?, ?, ?, ?, ?, ?)`,
@@ -328,7 +330,7 @@ describe("workflow: note chat migration", function () {
   }
 
   async function forgetMigration(id: string): Promise<void> {
-    await Zotero.DB.queryAsync(
+    await getTestPluginDb().queryAsync(
       `DELETE FROM ${CONVERSATION_SCHEMA_MIGRATIONS_TABLE} WHERE id = ?`,
       [id],
     );
@@ -339,7 +341,7 @@ describe("workflow: note chat migration", function () {
     id: string,
     body: () => Promise<unknown>,
   ): Promise<boolean> {
-    return Zotero.DB.executeTransaction(() =>
+    return getTestPluginDb().executeTransaction(() =>
       runConversationSchemaMigrationOnce(
         id,
         NOTE_CHAT_MIGRATION_DESCRIPTION,
@@ -476,7 +478,7 @@ describe("workflow: note chat migration", function () {
       `control ${suffix}`,
     );
     // A row the conversation key owns outside the store's own tables.
-    await Zotero.DB.queryAsync(
+    await getTestPluginDb().queryAsync(
       `INSERT INTO ${ATTACHMENT_REFS_TABLE}
         (owner_type, owner_id, blob_hash, updated_at)
        VALUES ('conversation', ?, ?, ?)`,
@@ -561,7 +563,7 @@ describe("workflow: note chat migration", function () {
           `DELETE FROM ${ATTACHMENT_REFS_TABLE} WHERE owner_type = 'conversation' AND owner_id = ?`,
         ]) {
           try {
-            await Zotero.DB.queryAsync(sql, [key]);
+            await getTestPluginDb().queryAsync(sql, [key]);
           } catch {
             // Best effort: an optional table may not exist.
           }
@@ -831,7 +833,7 @@ describe("workflow: note chat migration", function () {
       "the ledger skips the Claude Code migration",
     );
     // Even past the ledger, the bodies find no note-owned rows left.
-    await Zotero.DB.executeTransaction(async () => {
+    await getTestPluginDb().executeTransaction(async () => {
       await migrateUpstreamNoteChatsInTransaction();
       await runClaudeMigration();
     });
@@ -845,7 +847,7 @@ describe("workflow: note chat migration", function () {
     const title = `deferred ${suffix}`;
     const key = await seedUpstreamPaperChat(noteID, title);
     const pendingID = `note-chat-migration-test-${suffix}`;
-    await Zotero.DB.queryAsync(
+    await getTestPluginDb().queryAsync(
       `INSERT INTO llm_for_zotero_pending_deletions
          (id, kind, conversation_key, system, payload, queued_at, expires_at)
        VALUES (?, 'turn', ?, 'upstream', '{}', ?, ?)`,
@@ -873,7 +875,7 @@ describe("workflow: note chat migration", function () {
         "the chat waits under its note",
       );
     } finally {
-      await Zotero.DB.queryAsync(
+      await getTestPluginDb().queryAsync(
         `DELETE FROM llm_for_zotero_pending_deletions WHERE id = ?`,
         [pendingID],
       );

@@ -47,3 +47,7 @@ docs/
 doc/
 superpowers/
 .superpowers/
+
+# Local Python tools
+__pycache__/
+.pytest_cache/

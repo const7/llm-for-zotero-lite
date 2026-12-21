@@ -1,3 +1,5 @@
+import "./hostSurfaceBootstrap";
+import { getTestPluginDb } from "./helpers/pluginDatabase";
 import { assert } from "chai";
 import type { WorkflowTestApi } from "../src/modules/contextPanel/workflowTestTypes";
 import { preparePaperPromptContext } from "../src/agent/context/paperPromptContext";
@@ -12,7 +14,7 @@ describe("workflow: per-sentence citation marks", function () {
 
   it("reads full native PDFs, marks each cited sentence in place, reopens stored evidence and jumps to its passage", async function () {
     assert.isTrue(Zotero.DataDirectory.dir.endsWith("/.scaffold/test/data"));
-    const api = (Zotero as any).LLMForZotero.api
+    const api = (Zotero as any).LLMForZoteroLite.api
       .workflowTest as WorkflowTestApi;
     await api.reset();
     const methods =
@@ -69,13 +71,14 @@ describe("workflow: per-sentence citation marks", function () {
         { role: "user", text: "Explain the experimental evidence" },
         { role: "assistant", text },
       ]);
-      await Zotero.DB.queryAsync(
+      await getTestPluginDb().queryAsync(
         "UPDATE llm_for_zotero_chat_messages SET quote_citations_json = ? WHERE conversation_key = ? AND role = 'assistant'",
         [JSON.stringify(context.quoteCitations), seeded.conversationKey!],
       );
       await api.reset();
       await api.openStandaloneForItem(item.id);
-      const win = (Zotero as any).LLMForZotero.data.standaloneWindow as Window;
+      const win = (Zotero as any).LLMForZoteroLite.data
+        .standaloneWindow as Window;
       const doc = win.document;
       let chip: HTMLElement | null = null;
       const deadline = Date.now() + 15000;

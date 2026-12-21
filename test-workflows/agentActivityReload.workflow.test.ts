@@ -79,7 +79,7 @@ describe("workflow: activity disclosure after history reload", function () {
   };
 
   beforeEach(function () {
-    api = (Zotero as any).LLMForZotero.api.workflowTest as WorkflowTestApi;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest as WorkflowTestApi;
   });
 
   afterEach(function () {

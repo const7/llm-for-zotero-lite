@@ -9,7 +9,7 @@ import type {
   WorkflowTestFixture,
 } from "../src/modules/contextPanel/workflowTestTypes";
 
-const PREFIX = "extensions.zotero.llmforzotero.";
+const PREFIX = "extensions.zotero.llmforzoterolite.";
 
 const catalog: AntigravityModelCatalog = {
   models: [
@@ -71,7 +71,7 @@ describe("workflow: Antigravity model picker", function () {
   };
 
   beforeEach(async function () {
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     previous = new Map(
       Object.keys(settings).map((key) => [

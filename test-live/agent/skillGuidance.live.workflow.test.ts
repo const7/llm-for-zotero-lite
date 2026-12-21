@@ -19,7 +19,7 @@ describe("live: concise skill guidance", function () {
       credentials,
       "This opt-in acceptance needs a configured provider",
     );
-    const api = Zotero.LLMForZotero.api;
+    const api = Zotero.LLMForZoteroLite.api;
     const workflow = api.workflowTest;
     const mode = getOriginalAgentPermissionMode();
     const fixtures: any[] = [];

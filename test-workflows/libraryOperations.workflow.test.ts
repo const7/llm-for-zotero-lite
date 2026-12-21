@@ -118,7 +118,7 @@ describe("library operations against real Zotero", function () {
     paper.addToCollection(collection.id);
     await paper.saveTx();
     const tool =
-      Zotero.LLMForZotero.api.agent.getToolDefinition("library_search");
+      Zotero.LLMForZoteroLite.api.agent.getToolDefinition("library_search");
     const parsed = tool.validate({
       entity: "collections",
       mode: "list",
@@ -164,7 +164,7 @@ describe("library operations against real Zotero", function () {
     // Use the installed query owner and its subscribed native index. A second
     // bundled gateway would cache this early fixture without the app's events.
     const tool =
-      Zotero.LLMForZotero.api.agent.getToolDefinition("library_search");
+      Zotero.LLMForZoteroLite.api.agent.getToolDefinition("library_search");
     const context = {
       request: {
         conversationKey: parent.id,
@@ -471,7 +471,7 @@ describe("library operations against real Zotero", function () {
       // collections; the refusal used to make the receipt "unverified", which
       // blocked the run. Here the installed library_update runs against a real
       // paper, a real PDF and a real highlight on it.
-      const api = Zotero.LLMForZotero.api;
+      const api = Zotero.LLMForZoteroLite.api;
       const workflow = api.workflowTest as WorkflowTestApi;
       const originalMode = getOriginalAgentPermissionMode();
       const destination = await makeCollection("Annotated-Dest");
@@ -850,7 +850,9 @@ describe("library operations against real Zotero", function () {
     )}`;
 
     function searchTool() {
-      return Zotero.LLMForZotero.api.agent.getToolDefinition("library_search");
+      return Zotero.LLMForZoteroLite.api.agent.getToolDefinition(
+        "library_search",
+      );
     }
 
     async function runSearch(args: Record<string, unknown>) {
@@ -1380,7 +1382,7 @@ describe("library operations against real Zotero", function () {
           new ActionContractService(gateway()),
         );
         registry.register(
-          Zotero.LLMForZotero.api.agent.getToolDefinition("library_update"),
+          Zotero.LLMForZoteroLite.api.agent.getToolDefinition("library_update"),
         );
         return await body(registry);
       } finally {
@@ -1589,7 +1591,8 @@ describe("library operations against real Zotero", function () {
       book.setField("edition", "1");
       book.setField("series", `Old Series-${SUFFIX}`);
       await book.saveTx();
-      const workflow = Zotero.LLMForZotero.api.workflowTest as WorkflowTestApi;
+      const workflow = Zotero.LLMForZoteroLite.api
+        .workflowTest as WorkflowTestApi;
       const doc: Document = Zotero.getMainWindow().document;
       const newSeries = `New Series-${SUFFIX}`;
 
@@ -1688,7 +1691,9 @@ describe("library operations against real Zotero", function () {
         }),
       } as AgentToolContext;
       const search =
-        Zotero.LLMForZotero.api.agent.getToolDefinition("literature_search");
+        Zotero.LLMForZoteroLite.api.agent.getToolDefinition(
+          "literature_search",
+        );
       const input = { workflow: "review", mode: "metadata", itemId: paperB.id };
       // A translator result for B, as the network lookup would return it.
       const searchResult: AgentToolResult = {
@@ -1819,7 +1824,7 @@ describe("library operations against real Zotero", function () {
           new ActionContractService(gateway()),
         );
         registry.register(
-          Zotero.LLMForZotero.api.agent.getToolDefinition("library_delete"),
+          Zotero.LLMForZoteroLite.api.agent.getToolDefinition("library_delete"),
         );
         return await body(registry);
       } finally {
@@ -1885,7 +1890,8 @@ describe("library operations against real Zotero", function () {
       const attachment = await addAttachment(groups[0].others[1].id);
       const secondNote = await addNote(groups[1].others[0].id);
       const secondAttachment = await addAttachment(groups[2].others[0].id);
-      const workflow = Zotero.LLMForZotero.api.workflowTest as WorkflowTestApi;
+      const workflow = Zotero.LLMForZoteroLite.api
+        .workflowTest as WorkflowTestApi;
       const doc: Document = Zotero.getMainWindow().document;
 
       try {
@@ -1983,7 +1989,8 @@ describe("library operations against real Zotero", function () {
       const first = await makeGroup("MergeUncheckOne", 2);
       const second = await makeGroup("MergeUncheckTwo", 1);
       const kept = first.others[1];
-      const workflow = Zotero.LLMForZotero.api.workflowTest as WorkflowTestApi;
+      const workflow = Zotero.LLMForZoteroLite.api
+        .workflowTest as WorkflowTestApi;
       const doc: Document = Zotero.getMainWindow().document;
 
       try {

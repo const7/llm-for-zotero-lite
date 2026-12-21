@@ -1,3 +1,4 @@
+import { getTestPluginDb } from "../../../test-workflows/helpers/pluginDatabase";
 // Perf probe: how long the panel's history search takes as the number of
 // stored chats grows, in real Zotero. No model calls. Chats are seeded
 // through the plugin's own stores. Gated: LLM_FOR_ZOTERO_HISTORY_SEARCH_BENCH=1
@@ -62,7 +63,7 @@ describe("perf: history search as stored chats grow", function () {
       return;
     }
     this.timeout(40 * 60_000);
-    const api = Zotero.LLMForZotero.api.workflowTest as WorkflowTestApi;
+    const api = Zotero.LLMForZoteroLite.api.workflowTest as WorkflowTestApi;
     await api.reset();
     const paper: WorkflowTestFixture = await api.createPaperWithPdfFixture({
       title: "History Search Bench",
@@ -102,11 +103,12 @@ describe("perf: history search as stored chats grow", function () {
           (await api.searchPanelHistory(panel.panelId, "zebrafish")).entries,
           "a new query drops the previous matches",
         );
-        // Zotero.DB.queryAsync returns rows only for SELECT, so the plan is
+        // getTestPluginDb().queryAsync returns rows only for SELECT, so the plan is
         // read through the connection underneath it.
         let plan: string[] = [];
         try {
-          const connection = await Zotero.DB._getConnectionAsync();
+          const connection =
+            (await getTestPluginDb()._getConnectionAsync()) as any;
           const rows = await connection.execute(
             `EXPLAIN QUERY PLAN ${COVERAGE_SQL}`,
             [libraryID, "upstream"],
@@ -126,10 +128,10 @@ describe("perf: history search as stored chats grow", function () {
             api.searchPanelHistory(panel.panelId, "protein"),
           ),
           coverageCheckMs: await median(() =>
-            Zotero.DB.queryAsync(COVERAGE_SQL, [libraryID, "upstream"]),
+            getTestPluginDb().queryAsync(COVERAGE_SQL, [libraryID, "upstream"]),
           ),
           coverageCheckOldFormMs: await median(() =>
-            Zotero.DB.queryAsync(COVERAGE_SQL_OLD_FORM, [
+            getTestPluginDb().queryAsync(COVERAGE_SQL_OLD_FORM, [
               libraryID,
               "upstream",
             ]),

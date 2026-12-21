@@ -27,7 +27,7 @@ import {
 
 declare const Zotero: any;
 
-const PREF_PREFIX = "extensions.zotero.llmforzotero.";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite.";
 const API_BASE_A = "https://workflow-inline-ask-a.invalid/v1";
 const API_BASE_B = "https://workflow-inline-ask-b.invalid/v1";
 const ENTRY_A = "workflow-inline-ask-model-a";
@@ -65,7 +65,7 @@ const CLAUDE_CODE_NOTE =
   "Claude Code runs only in the sidebar. Inline Ask uses an API model from this list.";
 
 function getWorkflowTestApi(): WorkflowTestApi {
-  const api = (Zotero as any).LLMForZotero?.api?.workflowTest;
+  const api = (Zotero as any).LLMForZoteroLite?.api?.workflowTest;
   assert.isOk(api, "workflow test API should be installed");
   return api as WorkflowTestApi;
 }

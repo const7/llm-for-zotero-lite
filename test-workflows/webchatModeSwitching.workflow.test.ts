@@ -1,10 +1,12 @@
+import "./hostSurfaceBootstrap";
+import { getTestPluginDb } from "./helpers/pluginDatabase";
 import { assert } from "chai";
 import type {
   WorkflowTestApi,
   WorkflowTestFixture,
 } from "../src/modules/contextPanel/workflowTestTypes";
 
-const PREF_PREFIX = "extensions.zotero.llmforzotero";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite";
 const API_MODEL_ENTRY_ID = "workflow-switch-api-model";
 const WEBCHAT_MODEL_ENTRY_ID = "workflow-switch-webchat-model";
 const MODEL_GROUPS = JSON.stringify([
@@ -75,7 +77,7 @@ async function withPrefs<T>(
 }
 
 function getWorkflowTestApi(): WorkflowTestApi {
-  const api = (Zotero as any).LLMForZotero?.api?.workflowTest;
+  const api = (Zotero as any).LLMForZoteroLite?.api?.workflowTest;
   assert.isOk(api, "workflow test API should be installed");
   return api as WorkflowTestApi;
 }
@@ -321,7 +323,7 @@ describe("workflow: webchat mode switching", function () {
       });
       const panel = await api.renderPanelForItem(fixture.parentItemId);
       const original = await api.getDiagnostics(panel.panelId);
-      const originalQuery = Zotero.DB.queryAsync;
+      const originalQuery = getTestPluginDb().queryAsync;
       let releaseSessionLookup!: () => void;
       const sessionLookupGate = new Promise<void>((resolve) => {
         releaseSessionLookup = resolve;
@@ -331,7 +333,10 @@ describe("workflow: webchat mode switching", function () {
       let selection: ReturnType<
         WorkflowTestApi["selectPanelModelEntry"]
       > | null = null;
-      Zotero.DB.queryAsync = async function (sql: string, ...args: unknown[]) {
+      getTestPluginDb().queryAsync = async function (
+        sql: string,
+        ...args: unknown[]
+      ) {
         if (
           sql.includes("FROM llm_for_zotero_paper_conversations") &&
           sql.includes("COALESCE(webchat_session, 0) = 1")
@@ -339,8 +344,8 @@ describe("workflow: webchat mode switching", function () {
           lookupStarted = true;
           await sessionLookupGate;
         }
-        return Reflect.apply(originalQuery, Zotero.DB, [sql, ...args]);
-      } as typeof Zotero.DB.queryAsync;
+        return Reflect.apply(originalQuery, getTestPluginDb(), [sql, ...args]);
+      } as ReturnType<typeof getTestPluginDb>["queryAsync"];
       try {
         selection = api
           .selectPanelModelEntry(panel.panelId, WEBCHAT_MODEL_ENTRY_ID)
@@ -370,7 +375,7 @@ describe("workflow: webchat mode switching", function () {
         const ready = await selection;
         assert.notEqual(ready.conversationKey, original.conversationKey);
         assert.equal(ready.panelConversationKey, ready.conversationKey);
-        const rows = (await Zotero.DB.queryAsync(
+        const rows = (await getTestPluginDb().queryAsync(
           "SELECT library_id AS libraryID, paper_item_id AS paperItemID, " +
             "webchat_session AS webchatSession " +
             "FROM llm_for_zotero_paper_conversations WHERE conversation_key = ?",
@@ -388,7 +393,7 @@ describe("workflow: webchat mode switching", function () {
           Zotero.Items.get(fixture.parentItemId).libraryID,
         );
       } finally {
-        Zotero.DB.queryAsync = originalQuery;
+        getTestPluginDb().queryAsync = originalQuery;
         releaseSessionLookup();
         await selection?.catch(() => undefined);
       }

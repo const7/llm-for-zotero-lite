@@ -32,7 +32,7 @@ describe("workflow: Plan trace presentation", function () {
         groundingIssues: [],
       },
     });
-    const api = (Zotero as any).LLMForZotero.api
+    const api = (Zotero as any).LLMForZoteroLite.api
       .workflowTest as WorkflowTestApi;
     const {
       root: trace,
@@ -99,7 +99,7 @@ describe("workflow: Plan trace presentation", function () {
   });
 
   it("gives expanded trace JSON a distinct, theme-relative code surface", async function () {
-    const api = (Zotero as any).LLMForZotero.api
+    const api = (Zotero as any).LLMForZoteroLite.api
       .workflowTest as WorkflowTestApi;
     const fixture = await api.createPaperWithPdfFixture({
       title: "Trace code surface",
@@ -186,7 +186,7 @@ describe("workflow: Plan trace presentation", function () {
   });
 
   it("reopens an old plan read-only: its steps, how it ended, and no control", async function () {
-    const api = (Zotero as any).LLMForZotero.api
+    const api = (Zotero as any).LLMForZoteroLite.api
       .workflowTest as WorkflowTestApi;
     const fixture = await api.createPaperWithPdfFixture({
       title: "Old plan fixture",

@@ -1,3 +1,5 @@
+import "./hostSurfaceBootstrap";
+import { getTestPluginDb } from "./helpers/pluginDatabase";
 import { assert } from "chai";
 import { assertStandaloneTitles } from "./helpers/standaloneTitles";
 import {
@@ -33,7 +35,7 @@ declare const IOUtils: any;
 const RUN_ID = "side-reader-document-run";
 const PLAIN = "Readouts stay stable even as single cells change their tuning.";
 const CITED_START = "Drift is common across weeks of recording";
-const SIZE_PREF = "extensions.zotero.llmforzotero.sideReaderTextSize";
+const SIZE_PREF = "extensions.zotero.llmforzoterolite.sideReaderTextSize";
 const SHOT_DIR = PathUtils.join(
   PathUtils.tempDir,
   "llm-for-zotero-side-reader-shots",
@@ -91,7 +93,7 @@ describe("workflow: a document read in the side panel", function () {
   let savedSize: unknown;
 
   before(async function () {
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     savedSize = Zotero.Prefs.get(SIZE_PREF, true);
     Zotero.Prefs.clear(SIZE_PREF, true);
@@ -100,7 +102,7 @@ describe("workflow: a document read in the side panel", function () {
   after(async function () {
     await api.closeStandalone();
     if (conversationKey)
-      await Zotero.DB.executeTransaction(() =>
+      await getTestPluginDb().executeTransaction(() =>
         clearPlanDocumentConversationRowsInTransaction(conversationKey),
       );
     if (fixture) await api.cleanupFixture(fixture);
@@ -123,7 +125,8 @@ describe("workflow: a document read in the side panel", function () {
 
     await api.openStandaloneForItem(paper.id);
     await api.resizeStandaloneWindow(1400, 900);
-    const win = (Zotero as any).LLMForZotero.data.standaloneWindow as Window;
+    const win = (Zotero as any).LLMForZoteroLite.data
+      .standaloneWindow as Window;
     const q = <T extends Element = HTMLElement>(sel: string) =>
       win.document.querySelector(sel) as T | null;
     const qa = <T extends Element = HTMLElement>(sel: string) =>

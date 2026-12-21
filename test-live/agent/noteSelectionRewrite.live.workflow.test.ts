@@ -18,7 +18,7 @@ describe("live: selected note rewrite", function () {
         requestedModel: liveModelName("deepseek-v4-flash"),
       });
       assert.isNotNull(creds, "DeepSeek acceptance must execute, not skip");
-      const api = Zotero.LLMForZotero.api;
+      const api = Zotero.LLMForZoteroLite.api;
       const fixture = await api.workflowTest.createPaperWithPdfFixture({
         title: "Semantic workflow population coding plan",
         pdfTitle: "Synthetic semantic workflow acceptance paper",

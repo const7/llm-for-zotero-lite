@@ -7,7 +7,7 @@ import { assert } from "chai";
 describe("workflow: runtime rows in Settings", function () {
   this.timeout(60000);
 
-  const PREFIX = "extensions.zotero.llmforzotero";
+  const PREFIX = "extensions.zotero.llmforzoterolite";
   const PREFS = [
     "enableCodexAppServerMode",
     "enableClaudeCodeMode",

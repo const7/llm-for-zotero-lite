@@ -11,7 +11,7 @@ describe("workflow: direct document quote publication", function () {
   this.timeout(60000);
 
   it("publishes a quote token from a real open PDF with a durable source certificate", async function () {
-    const api = (Zotero as any).LLMForZotero.api
+    const api = (Zotero as any).LLMForZoteroLite.api
       .workflowTest as WorkflowTestApi;
     const quote =
       "Stable readout can coexist with representational drift across ten recording sessions.";
@@ -61,9 +61,9 @@ describe("workflow: direct document quote publication", function () {
       };
       // Exercise the actual paper-read output and host attestation, including
       // extracted text without page locators. Do not fabricate a PDF-page receipt.
-      const readTool = (Zotero as any).LLMForZotero.api.agent.getToolDefinition(
-        "paper_read",
-      );
+      const readTool = (
+        Zotero as any
+      ).LLMForZoteroLite.api.agent.getToolDefinition("paper_read");
       const readInput = readTool.validate({
         mode: "overview",
         target: { itemId: paper.id, contextItemId: attachment.id },
@@ -115,7 +115,7 @@ describe("workflow: direct document quote publication", function () {
       };
       // Execute in the installed plugin's realm, with its real verifier and
       // Zotero services, rather than a second bundled copy with missing globals.
-      const tool = (Zotero as any).LLMForZotero.api.agent.getToolDefinition(
+      const tool = (Zotero as any).LLMForZoteroLite.api.agent.getToolDefinition(
         "submit_document",
       );
       const validated = tool.validate(input);

@@ -1,3 +1,5 @@
+import "./hostSurfaceBootstrap";
+import { getTestPluginDb } from "./helpers/pluginDatabase";
 import { assert } from "chai";
 import { buildQuoteCitation } from "../src/services/quotes/quoteCitations";
 import type { WorkflowTestApi } from "../src/modules/contextPanel/workflowTestTypes";
@@ -7,7 +9,7 @@ describe("workflow: duplicate quote rendering", function () {
 
   it("shows one card before validation and after loading the stored mixed-syntax answer", async function () {
     assert.isTrue(Zotero.DataDirectory.dir.endsWith("/.scaffold/test/data"));
-    const api = (Zotero as any).LLMForZotero.api
+    const api = (Zotero as any).LLMForZoteroLite.api
       .workflowTest as WorkflowTestApi;
     await api.reset();
     const quote =
@@ -54,13 +56,14 @@ describe("workflow: duplicate quote rendering", function () {
       const conversationKey = seeded.conversationKey!;
       // The seed helper persists plain text only. Add the original quote
       // metadata to the native fixture database before reopening the answer.
-      await Zotero.DB.queryAsync(
+      await getTestPluginDb().queryAsync(
         "UPDATE llm_for_zotero_chat_messages SET quote_citations_json = ? WHERE conversation_key = ? AND role = 'assistant'",
         [JSON.stringify([citation]), conversationKey],
       );
       await api.reset();
       await api.openStandaloneForItem(item.id);
-      const win = (Zotero as any).LLMForZotero.data.standaloneWindow as Window;
+      const win = (Zotero as any).LLMForZoteroLite.data
+        .standaloneWindow as Window;
       const cards = win.document.querySelectorAll(".llm-quote-card");
       assert.lengthOf(cards, 1, "reopened raw history contains one quote card");
       assert.include(cards[0].textContent || "", quote);
@@ -72,7 +75,7 @@ describe("workflow: duplicate quote rendering", function () {
         followingProse,
       );
       assert.deepEqual(
-        await Zotero.DB.columnQueryAsync<string>(
+        await getTestPluginDb().columnQueryAsync<string>(
           "SELECT text FROM llm_for_zotero_chat_messages WHERE conversation_key = ? AND role = 'assistant' ORDER BY id",
           [conversationKey],
         ),

@@ -10,7 +10,7 @@ describe("workflow: steering a running turn", function () {
   this.timeout(60000);
 
   it("delivers a steered message to the next model call and shows it in the turn", async function () {
-    const api = (Zotero as any).LLMForZotero.api
+    const api = (Zotero as any).LLMForZoteroLite.api
       .workflowTest as WorkflowTestApi;
     const fixture = await api.createPaperWithPdfFixture({
       title: "Steering fixture",
@@ -56,7 +56,7 @@ describe("workflow: a steer the turn cannot take", function () {
   this.timeout(60000);
 
   it("sends a message steered during the turn's only model call as the next turn", async function () {
-    const api = (Zotero as any).LLMForZotero.api
+    const api = (Zotero as any).LLMForZoteroLite.api
       .workflowTest as WorkflowTestApi;
     // Captures the panel's sends, so a send of the queued message shows.
     await api.reset();

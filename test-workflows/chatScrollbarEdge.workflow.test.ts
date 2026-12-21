@@ -9,7 +9,7 @@ declare const Services: any;
 // pointer at that edge beside the composer reaches the chat's scrollbar.
 
 function api(): WorkflowTestApi {
-  return Zotero.LLMForZotero.api.workflowTest as WorkflowTestApi;
+  return Zotero.LLMForZoteroLite.api.workflowTest as WorkflowTestApi;
 }
 
 function longTurns(count = 6) {

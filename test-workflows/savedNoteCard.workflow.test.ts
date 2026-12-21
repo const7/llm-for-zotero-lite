@@ -26,7 +26,7 @@ describe("workflow: create then show saved note", function () {
   // Auto and yolo run the note create through the same path; test one of them.
   for (const mode of ["safe", "auto"] as const) {
     it(`${mode === "safe" ? "reviews" : "creates"} in ${mode}, shows native content, and opens the exact note`, async function () {
-      const api = (Zotero as any).LLMForZotero.api
+      const api = (Zotero as any).LLMForZoteroLite.api
         .workflowTest as WorkflowTestApi;
       const originalMode = getOriginalAgentPermissionMode();
       const parent = new Zotero.Item("journalArticle");
@@ -43,7 +43,7 @@ describe("workflow: create then show saved note", function () {
         // Use the installed plugin's real tool closure, including its initialized
         // toolkit, persistence and journal, not an isolated test-bundle copy.
         registry.register(
-          (Zotero as any).LLMForZotero.api.agent.getToolDefinition(
+          (Zotero as any).LLMForZoteroLite.api.agent.getToolDefinition(
             "note_write",
           ),
         );

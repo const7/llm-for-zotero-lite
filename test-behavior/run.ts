@@ -57,8 +57,11 @@ export async function runBehaviorSuite(requestPath: string): Promise<void> {
       "lastUsedReasoningLevel",
       "lastUsedConversationModeMap",
     ].map((key) => ({
-      key: `extensions.zotero.llmforzotero.${key}`,
-      value: Zotero.Prefs.get(`extensions.zotero.llmforzotero.${key}`, true),
+      key: `extensions.zotero.llmforzoterolite.${key}`,
+      value: Zotero.Prefs.get(
+        `extensions.zotero.llmforzoterolite.${key}`,
+        true,
+      ),
     })),
   };
   let preferencesChanged = false;
@@ -126,7 +129,7 @@ export async function runBehaviorSuite(requestPath: string): Promise<void> {
     heartbeat = win.setInterval(beat, 15000);
     heartbeatWindow = win;
     const bundle = await Zotero.File.getContentsAsync(
-      `${request.root}/.scaffold/build/addon/content/scripts/llmforzotero.js`,
+      `${request.root}/.scaffold/build/addon/content/scripts/llmforzoterolite.js`,
     );
     await write("build.json", {
       commit: request.commit,
@@ -151,7 +154,7 @@ export async function runBehaviorSuite(requestPath: string): Promise<void> {
       (row) => row.model === request.model && row.apiBase === creds.apiBase,
     );
     check(entry, "Requested model is not selectable in the UI");
-    const harness = Zotero.LLMForZotero.api.workflowTest;
+    const harness = Zotero.LLMForZoteroLite.api.workflowTest;
     check(harness, "Development workflow harness is unavailable");
     preferencesChanged = true;
     setConversationSystemPref("upstream");

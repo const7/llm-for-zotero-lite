@@ -1,3 +1,4 @@
+import { getTestPluginDb } from "../../test-workflows/helpers/pluginDatabase";
 /**
  * Live: the built-in agent keeps every stated detail of a long chat through
  * a compaction. The real model writes the summary at /compact, and the
@@ -24,7 +25,7 @@ import type {
 declare const Zotero: any;
 declare const IOUtils: any;
 
-const PREF_PREFIX = "extensions.zotero.llmforzotero";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite";
 const MODEL_ENTRY_ID = "live-compaction-model";
 const ENTRIES = 9;
 
@@ -75,7 +76,7 @@ describe("live: built-in agent context compaction", function () {
       liveModelName("gpt-6.2-sol"),
     );
     assert.isOk(credentials, "the live profile has a Codex Direct provider");
-    const api = Zotero.LLMForZotero.api.workflowTest as WorkflowTestApi;
+    const api = Zotero.LLMForZoteroLite.api.workflowTest as WorkflowTestApi;
     await api.reset();
     let fixture: WorkflowTestFixture | null = null;
     const report: Record<string, unknown> = { model: credentials!.model };
@@ -142,11 +143,11 @@ describe("live: built-in agent context compaction", function () {
           );
 
           const conversationKey = Number(
-            await Zotero.DB.valueQueryAsync(
+            await getTestPluginDb().valueQueryAsync(
               "SELECT conversation_key FROM llm_for_zotero_agent_transcript ORDER BY created_at DESC LIMIT 1",
             ),
           );
-          const transcriptRows = (await Zotero.DB.columnQueryAsync(
+          const transcriptRows = (await getTestPluginDb().columnQueryAsync(
             "SELECT message_json FROM llm_for_zotero_agent_transcript WHERE conversation_key = ? ORDER BY sequence",
             [conversationKey],
           )) as string[];

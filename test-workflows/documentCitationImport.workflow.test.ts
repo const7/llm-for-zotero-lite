@@ -1,3 +1,4 @@
+import { getTestPluginDb } from "./helpers/pluginDatabase";
 import "./hostSurfaceBootstrap";
 import { assert } from "chai";
 import type { OutsidePaperRecord } from "../src/agent/context/outsidePaperRecords";
@@ -53,7 +54,7 @@ describe("workflow: later import of a document's outside papers", function () {
   let originalMode: ReturnType<typeof getOriginalAgentPermissionMode>;
 
   beforeEach(async function () {
-    api = native.LLMForZotero.api.workflowTest;
+    api = native.LLMForZoteroLite.api.workflowTest;
     await api.reset();
     originalMode = getOriginalAgentPermissionMode();
     originalSearch = native.Translate.Search;
@@ -81,7 +82,7 @@ describe("workflow: later import of a document's outside papers", function () {
     native.Translate.Search = originalSearch;
     setOriginalAgentPermissionMode(originalMode);
     await api.reset();
-    await Zotero.DB.executeTransaction(() =>
+    await getTestPluginDb().executeTransaction(() =>
       clearPlanDocumentConversationRowsInTransaction(paper.id),
     );
     for (const id of created.splice(0)) await Zotero.Items.get(id)?.eraseTx();
@@ -238,7 +239,7 @@ describe("workflow: later import of a document's outside papers", function () {
       new ActionContractService(new ZoteroGateway()),
     );
     registry.register(
-      native.LLMForZotero.api.agent.getToolDefinition("library_import"),
+      native.LLMForZoteroLite.api.agent.getToolDefinition("library_import"),
     );
     const runId = `later-import-run:${paper.key}`;
     const context: AgentToolContext = {

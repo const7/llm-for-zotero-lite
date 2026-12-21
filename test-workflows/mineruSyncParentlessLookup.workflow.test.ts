@@ -56,7 +56,8 @@ describe("workflow: MinerU sync lookup for a parentless PDF", function () {
   // The library index restores synced caches in the background through the
   // plugin's own copy of the cache module, whose write lock this bundle's
   // writes do not share. Pause it so only this test reads and writes caches.
-  const indexPref = "extensions.zotero.llmforzotero.libraryTextIndexEnabled";
+  const indexPref =
+    "extensions.zotero.llmforzoterolite.libraryTextIndexEnabled";
   let oldIndex: unknown;
   before(function () {
     oldIndex = Zotero.Prefs.get(indexPref, true);
@@ -72,10 +73,10 @@ describe("workflow: MinerU sync lookup for a parentless PDF", function () {
     const tempDir = Zotero.getTempDirectory().path;
     const stamp = Date.now();
     const originalToolkit = (globalThis as any).ztoolkit;
-    const pref = "extensions.zotero.llmforzotero.mineruSyncEnabled";
+    const pref = "extensions.zotero.llmforzoterolite.mineruSyncEnabled";
     const oldSync = Zotero.Prefs.get(pref, true);
     // MinerU results sync only while sync itself is on.
-    const syncPref = "extensions.zotero.llmforzotero.syncEnabled";
+    const syncPref = "extensions.zotero.llmforzoterolite.syncEnabled";
     const oldSyncOn = Zotero.Prefs.get(syncPref, true);
     const restoreInvalidator = composeRetrievalCandidateInvalidation();
     const createdItemIds: number[] = [];
@@ -84,7 +85,9 @@ describe("workflow: MinerU sync lookup for a parentless PDF", function () {
     const originalRead = io.read;
     let reads: string[] | null = null;
     try {
-      (globalThis as any).ztoolkit = (Zotero as any).LLMForZotero.data.ztoolkit;
+      (globalThis as any).ztoolkit = (
+        Zotero as any
+      ).LLMForZoteroLite.data.ztoolkit;
       Zotero.Prefs.set(pref, true, true);
       Zotero.Prefs.set(syncPref, true, true);
 

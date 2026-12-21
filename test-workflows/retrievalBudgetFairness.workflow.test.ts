@@ -52,7 +52,9 @@ describe("workflow: retrieval budget fairness", function () {
     args: Record<string, unknown>,
     context: AgentToolContext,
   ): Promise<{ tool: any; input: unknown; content: any }> {
-    const tool = (Zotero as any).LLMForZotero.api.agent.getToolDefinition(name);
+    const tool = (Zotero as any).LLMForZoteroLite.api.agent.getToolDefinition(
+      name,
+    );
     const validated = tool.validate(args);
     assert.isTrue(validated.ok, JSON.stringify(validated));
     const content = normalizeExecutionOutput(
@@ -63,7 +65,7 @@ describe("workflow: retrieval budget fairness", function () {
 
   before(async function () {
     assert.include(Zotero.DataDirectory.dir, ".scaffold/test/data");
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     libraryID = Zotero.Libraries.userLibraryID;
     collection = new Zotero.Collection();

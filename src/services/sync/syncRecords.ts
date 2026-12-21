@@ -1,3 +1,4 @@
+import { getPluginDb } from "../../core/zoteroDb";
 /**
  * The records multi-device sync keeps for each piece of synced data, and the
  * local table that remembers what this computer last exported.
@@ -140,8 +141,9 @@ export type LocalSyncRecord = {
 };
 
 const ensureSyncRecordsTable = oncePerDatabase(() =>
-  Zotero.DB.queryAsync(
-    `CREATE TABLE IF NOT EXISTS ${SYNC_RECORDS_TABLE} (
+  getPluginDb()
+    .queryAsync(
+      `CREATE TABLE IF NOT EXISTS ${SYNC_RECORDS_TABLE} (
       section TEXT NOT NULL,
       record_id TEXT NOT NULL,
       hash TEXT NOT NULL,
@@ -151,9 +153,9 @@ const ensureSyncRecordsTable = oncePerDatabase(() =>
       deleted INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY(section, record_id)
     )`,
-  )
+    )
     .then(() =>
-      Zotero.DB.queryAsync(
+      getPluginDb().queryAsync(
         `CREATE TABLE IF NOT EXISTS ${SYNC_QUEUED_DELETIONS_TABLE} (
           section TEXT NOT NULL,
           record_id TEXT NOT NULL,
@@ -179,7 +181,7 @@ export async function loadLocalSyncRecords(
   section: string,
 ): Promise<Map<string, LocalSyncRecord>> {
   await ensureSyncRecordsTable();
-  const rows = ((await Zotero.DB.queryAsync(
+  const rows = ((await getPluginDb().queryAsync(
     `SELECT record_id, hash, vv_json, changed_at, changed_by, deleted
      FROM ${SYNC_RECORDS_TABLE} WHERE section = ?`,
     [section],
@@ -217,9 +219,9 @@ export async function forgetLocalSyncRecords(
 ): Promise<void> {
   if (!ids.length) return;
   await ensureSyncRecordsTable();
-  await Zotero.DB.executeTransaction(async () => {
+  await getPluginDb().executeTransaction(async () => {
     for (const id of ids) {
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `DELETE FROM ${SYNC_RECORDS_TABLE} WHERE section = ? AND record_id = ?`,
         [section, id],
       );
@@ -238,7 +240,7 @@ export async function knownSyncRecordIds(
   const known: string[] = [];
   for (let start = 0; start < unique.length; start += 400) {
     const chunk = unique.slice(start, start + 400);
-    const rows = ((await Zotero.DB.queryAsync(
+    const rows = ((await getPluginDb().queryAsync(
       `SELECT record_id FROM ${SYNC_RECORDS_TABLE}
        WHERE section = ? AND deleted = 0
          AND record_id IN (${chunk.map(() => "?").join(", ")})`,
@@ -260,9 +262,9 @@ export async function queueUserDeletions(
 ): Promise<void> {
   if (!ids.length) return;
   await ensureSyncRecordsTable();
-  await Zotero.DB.executeTransaction(async () => {
+  await getPluginDb().executeTransaction(async () => {
     for (const id of new Set(ids)) {
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `INSERT OR REPLACE INTO ${SYNC_QUEUED_DELETIONS_TABLE}
          (section, record_id, deleted_at) VALUES (?, ?, ?)`,
         [section, id, at],
@@ -273,7 +275,7 @@ export async function queueUserDeletions(
 
 export async function loadQueuedUserDeletions(): Promise<QueuedDeletion[]> {
   await ensureSyncRecordsTable();
-  const rows = ((await Zotero.DB.queryAsync(
+  const rows = ((await getPluginDb().queryAsync(
     `SELECT section, record_id, deleted_at FROM ${SYNC_QUEUED_DELETIONS_TABLE}`,
   )) || []) as Array<{
     section: string;
@@ -297,16 +299,16 @@ export async function saveLocalSyncRecords(
 ): Promise<void> {
   if (!records.length && !settled.length) return;
   await ensureSyncRecordsTable();
-  await Zotero.DB.executeTransaction(async () => {
+  await getPluginDb().executeTransaction(async () => {
     for (const entry of settled) {
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `DELETE FROM ${SYNC_QUEUED_DELETIONS_TABLE}
          WHERE section = ? AND record_id = ? AND deleted_at = ?`,
         [entry.section, entry.id, entry.at],
       );
     }
     for (const record of records) {
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `INSERT OR REPLACE INTO ${SYNC_RECORDS_TABLE}
          (section, record_id, hash, vv_json, changed_at, changed_by, deleted)
          VALUES (?, ?, ?, ?, ?, ?, ?)`,

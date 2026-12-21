@@ -1,3 +1,4 @@
+import { getTestPluginDb } from "../../test-workflows/helpers/pluginDatabase";
 import { assert } from "chai";
 import { writeMineruCacheFiles } from "../../src/services/mineru/mineruCache";
 import {
@@ -20,7 +21,7 @@ async function latestAssistantCitationIds(
   system: "antigravity" | "codex",
   conversationKey: number,
 ): Promise<string[]> {
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getTestPluginDb().queryAsync(
     `SELECT quote_citations_json AS json FROM ${MESSAGE_TABLES[system]}
      WHERE conversation_key = ? AND role = 'assistant'
      ORDER BY timestamp DESC, rowid DESC LIMIT 1`,

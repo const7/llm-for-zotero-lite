@@ -32,7 +32,7 @@ describe("workflow: answer typography", function () {
 
   it("sizes and spaces the answer from its message text and the font scale", async function () {
     assert.isTrue(Zotero.DataDirectory.dir.endsWith("/.scaffold/test/data"));
-    const api = (Zotero as any).LLMForZotero.api
+    const api = (Zotero as any).LLMForZoteroLite.api
       .workflowTest as WorkflowTestApi;
     await api.reset();
     const fixture = await api.createPaperWithPdfFixture({
@@ -48,7 +48,8 @@ describe("workflow: answer typography", function () {
       // Reopen so the answer draws from stored history.
       await api.reset();
       await api.openStandaloneForItem(fixture.parentItemId);
-      const win = (Zotero as any).LLMForZotero.data.standaloneWindow as Window;
+      const win = (Zotero as any).LLMForZoteroLite.data
+        .standaloneWindow as Window;
       const doc = win.document;
       let body: HTMLElement | null = null;
       const deadline = Date.now() + 15000;

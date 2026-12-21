@@ -126,8 +126,8 @@ function sourcesFinal() {
 describe("workflow: task progress show in answer for outside sources", function () {
   this.timeout(120000);
   const prefs: Array<[string, unknown]> = [
-    ["extensions.zotero.llmforzotero.enableAgentMode", true],
-    ["extensions.zotero.llmforzotero.lastUsedRuntimeMode", "agent"],
+    ["extensions.zotero.llmforzoterolite.enableAgentMode", true],
+    ["extensions.zotero.llmforzoterolite.lastUsedRuntimeMode", "agent"],
   ];
   const saved = new Map<string, unknown>();
   let api: WorkflowTestApi;
@@ -218,7 +218,7 @@ describe("workflow: task progress show in answer for outside sources", function 
 
   before(async function () {
     assert.include(Zotero.DataDirectory.dir, ".scaffold/test/data");
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     win = Zotero.getMainWindow();
     for (const [name, value] of prefs) {

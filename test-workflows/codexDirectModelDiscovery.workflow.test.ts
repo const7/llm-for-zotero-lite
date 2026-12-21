@@ -1,7 +1,7 @@
 import { assert } from "chai";
 import type { WorkflowTestApi } from "../src/modules/contextPanel/workflowTestTypes";
 
-const prefix = "extensions.zotero.llmforzotero.";
+const prefix = "extensions.zotero.llmforzoterolite.";
 const groupId = "workflow-codex-direct-discovery";
 const newRowId = "workflow-codex-direct-new";
 const rowSelector = `[data-llm-provider-row="${groupId}"]`;
@@ -68,7 +68,7 @@ describe("workflow: Codex Direct model discovery in Preferences", function () {
   }
 
   beforeEach(async function () {
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     previous = new Map(
       Object.keys(settings).map((key) => [

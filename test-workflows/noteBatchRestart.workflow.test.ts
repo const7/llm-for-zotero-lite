@@ -1,3 +1,4 @@
+import { getTestPluginDb } from "./helpers/pluginDatabase";
 /**
  * A note batch cut short by a real end of the Zotero process, then continued
  * in a new process. Two processes: the `crash` (SIGKILL aimed at the test
@@ -208,14 +209,14 @@ describe("workflow: note batch across a Zotero restart", function () {
   const recordPath = () =>
     PathUtils.join(Zotero.DataDirectory.dir, "note-batch-restart-record.json");
   const api = () =>
-    (Zotero as any).LLMForZotero.api.workflowTest as WorkflowTestApi;
+    (Zotero as any).LLMForZoteroLite.api.workflowTest as WorkflowTestApi;
 
   async function waitForStartup(): Promise<void> {
     await Zotero.initializationPromise;
     await Zotero.uiReadyPromise;
     for (
       let waited = 0;
-      waited < 100 && !Zotero.LLMForZotero?.api?.workflowTest;
+      waited < 100 && !Zotero.LLMForZoteroLite?.api?.workflowTest;
       waited += 1
     )
       await Zotero.Promise.delay(100);
@@ -287,7 +288,7 @@ describe("workflow: note batch across a Zotero restart", function () {
       new ActionContractService(new ZoteroGateway()),
     );
     registry.register(
-      (Zotero as any).LLMForZotero.api.agent.getToolDefinition("undo"),
+      (Zotero as any).LLMForZoteroLite.api.agent.getToolDefinition("undo"),
     );
     let prepared = await registry.prepareExecution(
       {
@@ -353,7 +354,7 @@ describe("workflow: note batch across a Zotero restart", function () {
       new ActionContractService(new ZoteroGateway()),
     );
     registry.register(
-      (Zotero as any).LLMForZotero.api.agent.getToolDefinition(
+      (Zotero as any).LLMForZoteroLite.api.agent.getToolDefinition(
         "note_write_batch",
       ),
     );
@@ -392,7 +393,7 @@ describe("workflow: note batch across a Zotero restart", function () {
 
   /** The batch's rows as stored, read straight from the table. */
   async function rowsOf(batchId: string) {
-    const rows = (await Zotero.DB.queryAsync(
+    const rows = (await getTestPluginDb().queryAsync(
       `SELECT item_key, position, status, action_id, step_sequence, note_id,
               error
        FROM llm_for_zotero_agent_batch_items WHERE batch_id = ?`,
@@ -1459,19 +1460,19 @@ describe("workflow: note batch across a Zotero restart", function () {
         const forward = JSON.parse(step.forwardJson);
         if (!("batchItem" in forward)) continue;
         delete forward.batchItem;
-        await Zotero.DB.queryAsync(
+        await getTestPluginDb().queryAsync(
           `UPDATE llm_for_zotero_agent_journal_steps_v2
            SET forward_json = ? WHERE step_id = ?`,
           [JSON.stringify(forward), step.stepId],
         );
       }
-    await Zotero.DB.queryAsync(
+    await getTestPluginDb().queryAsync(
       `UPDATE llm_for_zotero_agent_batch_items
        SET action_id = NULL, step_sequence = NULL
        WHERE batch_id = ? AND status <> 'saved'`,
       [batchId],
     );
-    const [job] = (await Zotero.DB.queryAsync(
+    const [job] = (await getTestPluginDb().queryAsync(
       `SELECT input_json FROM llm_for_zotero_agent_batch_jobs WHERE job_id = ?`,
       [batchId],
     )) as any[];
@@ -1479,7 +1480,7 @@ describe("workflow: note batch across a Zotero restart", function () {
     // A batch this build opened carries the marker; the downgrade drops it.
     assert.isTrue(input.rowsLinkedInFlight, String(job.input_json));
     delete input.rowsLinkedInFlight;
-    await Zotero.DB.queryAsync(
+    await getTestPluginDb().queryAsync(
       `UPDATE llm_for_zotero_agent_batch_jobs SET input_json = ?
        WHERE job_id = ?`,
       [JSON.stringify(input), batchId],
@@ -1609,7 +1610,7 @@ describe("workflow: note batch across a Zotero restart", function () {
         // names Y. The step is moved from X to a new action Y to make that
         // shape from this crash.
         const second = `${open.actionId}-legacy-continue`;
-        await Zotero.DB.queryAsync(
+        await getTestPluginDb().queryAsync(
           `INSERT INTO llm_for_zotero_agent_journal_actions_v2
              (action_id, run_id, conversation_key, tool_name, description,
               effect, reversibility, status, affected_count, error_text,
@@ -1621,12 +1622,12 @@ describe("workflow: note batch across a Zotero restart", function () {
            FROM llm_for_zotero_agent_journal_actions_v2 WHERE action_id = ?`,
           [second, open.actionId],
         );
-        await Zotero.DB.queryAsync(
+        await getTestPluginDb().queryAsync(
           `UPDATE llm_for_zotero_agent_journal_steps_v2
            SET action_id = ?, sequence_no = 1 WHERE step_id = ?`,
           [second, open.stepId],
         );
-        await Zotero.DB.queryAsync(
+        await getTestPluginDb().queryAsync(
           `UPDATE llm_for_zotero_agent_journal_payloads_v2
            SET action_id = ? WHERE step_id = ?`,
           [second, open.stepId],
@@ -1886,7 +1887,7 @@ describe("workflow: note batch across a Zotero restart", function () {
 
   /** This conversation's note batches, oldest first. */
   async function batchJobsOf(conversationKey: number) {
-    const rows = (await Zotero.DB.queryAsync(
+    const rows = (await getTestPluginDb().queryAsync(
       `SELECT job_id, input_json FROM llm_for_zotero_agent_batch_jobs
        WHERE conversation_key = ? AND action = 'note_write_batch'
        ORDER BY created_at ASC, job_id ASC`,
@@ -1943,13 +1944,13 @@ describe("workflow: note batch across a Zotero restart", function () {
     assert.exists(landed, JSON.stringify(rows));
     assert.isNotNull(landed.noteId);
     assert.isNotNull(landed.stepSequence);
-    await Zotero.DB.queryAsync(
+    await getTestPluginDb().queryAsync(
       `UPDATE llm_for_zotero_agent_batch_items
        SET status = 'pending', note_id = NULL, step_sequence = NULL
        WHERE batch_id = ? AND item_key = ?`,
       [batchId, landed.itemKey],
     );
-    await Zotero.DB.queryAsync(
+    await getTestPluginDb().queryAsync(
       `UPDATE llm_for_zotero_agent_batch_jobs
        SET applied_count = applied_count - 1, cursor = ?
        WHERE job_id = ?`,
@@ -2180,7 +2181,7 @@ describe("workflow: note batch across a Zotero restart", function () {
           JSON.stringify(after),
         );
         oneNoteEach(againReport);
-        const [job] = (await Zotero.DB.queryAsync(
+        const [job] = (await getTestPluginDb().queryAsync(
           `SELECT status FROM llm_for_zotero_agent_batch_jobs WHERE job_id = ?`,
           [original],
         )) as any[];

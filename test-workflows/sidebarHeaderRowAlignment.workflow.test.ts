@@ -12,13 +12,13 @@ import type {
   WorkflowTestFixture,
 } from "../src/modules/contextPanel/workflowTestTypes";
 
-const LAYOUT_PREF = "extensions.zotero.llmforzotero.sidebarLayout";
+const LAYOUT_PREF = "extensions.zotero.llmforzoterolite.sidebarLayout";
 /** Half a CSS pixel either way: what a 2x screen can still show. */
 const TOLERANCE = 0.5;
 const FONT_SCALES = [1, 1.4, 1.8];
 
 function getWorkflowTestApi(): WorkflowTestApi {
-  const api = (Zotero as any).LLMForZotero?.api?.workflowTest;
+  const api = (Zotero as any).LLMForZoteroLite?.api?.workflowTest;
   assert.isOk(api, "workflow test API should be installed");
   return api as WorkflowTestApi;
 }

@@ -1,3 +1,5 @@
+import "./hostSurfaceBootstrap";
+import { getTestPluginDb } from "./helpers/pluginDatabase";
 import { assert } from "chai";
 import {
   getModelEntryById,
@@ -38,7 +40,7 @@ import {
 
 declare const Zotero: any;
 
-const PREF_PREFIX = "extensions.zotero.llmforzotero.";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite.";
 const API_BASE = "https://workflow-torn-chat-windows.invalid/v1";
 const GROUP_ID = "workflow-torn-group";
 const ENTRY_A = "workflow-torn-model-a";
@@ -73,7 +75,7 @@ type PanelState = {
 };
 
 function getWorkflowTestApi(): WorkflowTestApi {
-  const api = (Zotero as any).LLMForZotero?.api?.workflowTest;
+  const api = (Zotero as any).LLMForZoteroLite?.api?.workflowTest;
   assert.isOk(api, "workflow test API should be installed");
   return api as WorkflowTestApi;
 }
@@ -141,7 +143,7 @@ describe("workflow: torn-off chat windows keep their own paper", function () {
   // ── Windows and their panels ─────────────────────────────────────────────
 
   const standaloneWin = (): Window | null => {
-    const win = (Zotero as any).LLMForZotero?.data?.standaloneWindow as
+    const win = (Zotero as any).LLMForZoteroLite?.data?.standaloneWindow as
       | Window
       | undefined;
     return win && !win.closed ? win : null;
@@ -828,7 +830,7 @@ describe("workflow: torn-off chat windows keep their own paper", function () {
     const { a, key, standalone } = await setupTornOnA("Torn W9c");
     const torn = tornWin()!;
     assert.isTrue(
-      (Zotero as any).LLMForZotero.data.standaloneWindow === standalone,
+      (Zotero as any).LLMForZoteroLite.data.standaloneWindow === standalone,
       "the standalone window is still the session window",
     );
 
@@ -1471,7 +1473,7 @@ describe("workflow: torn-off chat windows keep their own paper", function () {
       paperItemId: a.parentItemId,
       userText: "Torn W25 paper question",
     });
-    await Zotero.DB.queryAsync(
+    await getTestPluginDb().queryAsync(
       "UPDATE llm_for_zotero_paper_conversations SET title = ? WHERE conversation_key = ?",
       ["Torn W25 paper title", paperChat.conversationKey],
     );
@@ -1480,7 +1482,7 @@ describe("workflow: torn-off chat windows keep their own paper", function () {
       kind: "global",
       userText: "Torn W25 library question",
     });
-    await Zotero.DB.queryAsync(
+    await getTestPluginDb().queryAsync(
       "UPDATE llm_for_zotero_global_conversations SET title = ? WHERE conversation_key = ?",
       ["Torn W25 library title", library.conversationKey],
     );
@@ -2614,7 +2616,7 @@ describe("workflow: torn-off chat windows keep their own paper", function () {
       kind: "global",
       userText: "Torn W32 library question",
     });
-    await Zotero.DB.queryAsync(
+    await getTestPluginDb().queryAsync(
       "UPDATE llm_for_zotero_global_conversations SET title = ? WHERE conversation_key = ?",
       ["Torn W32 library title", libraryChat.conversationKey],
     );
@@ -3156,7 +3158,7 @@ describe("workflow: torn-off chat windows keep their own paper", function () {
 
   /** Every stored Agent-runtime chat, library and paper chats. */
   async function storedChatKeys(): Promise<number[]> {
-    const rows = (await Zotero.DB.queryAsync(
+    const rows = (await getTestPluginDb().queryAsync(
       `SELECT conversation_key AS conversationKey
        FROM llm_for_zotero_global_conversations
        UNION ALL

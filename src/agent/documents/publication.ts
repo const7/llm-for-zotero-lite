@@ -1,3 +1,4 @@
+import { getPluginDb } from "../../core/zoteroDb";
 import {
   listPlanDocumentOutboxForConversation,
   loadPlanDocument,
@@ -77,7 +78,7 @@ export async function deliverPendingPlanDocumentMessage(params: {
   }
   if (outbox.status !== "pending" && outbox.status !== "delivered") return null;
   await params.beforeDelivered?.(document);
-  await Zotero.DB.executeTransaction(async () => {
+  await getPluginDb().executeTransaction(async () => {
     await markPlanDocumentDelivered({
       documentId: document.documentId,
       deliveredAt: Date.now(),

@@ -13,8 +13,8 @@ describe("workflow: model capability registry disk cache", function () {
   it("migrates real Zotero preferences and reloads the file with a full timestamp", async function () {
     const path = getModelCapabilityRegistryCachePath();
     const keys = [
-      "extensions.zotero.llmforzotero.modelCapabilitiesRegistry",
-      "extensions.zotero.llmforzotero.modelCapabilitiesRegistryFetchedAt",
+      "extensions.zotero.llmforzoterolite.modelCapabilitiesRegistry",
+      "extensions.zotero.llmforzoterolite.modelCapabilitiesRegistryFetchedAt",
     ];
     const originalPrefs = keys.map((key) => Zotero.Prefs.get(key, true));
     const originalFile = (await IOUtils.exists(path))

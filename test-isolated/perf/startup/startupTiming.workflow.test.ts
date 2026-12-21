@@ -28,7 +28,7 @@ describe("measurement: plugin startup", function () {
       const match = line.match(/LLM startup: (.+) finished in (\d+)ms/);
       if (match) phases.push({ label: match[1], ms: Number(match[2]) });
     }
-    const url = "chrome://llmforzotero/content/scripts/llmforzotero.js";
+    const url = "chrome://llmforzoterolite/content/scripts/llmforzoterolite.js";
     const compileMs: number[] = [];
     for (let i = 0; i < 5; i++) {
       const start = performance.now();

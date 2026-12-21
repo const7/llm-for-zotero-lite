@@ -6,7 +6,7 @@ import {
 
 declare const Zotero: any;
 
-const PREF_PREFIX = "extensions.zotero.llmforzotero";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite";
 const REPETITIONS = 3;
 
 type LiveRunRecord = {
@@ -68,7 +68,7 @@ describe("instruction harness live smoke", function () {
   }
 
   async function runTurn(params: Record<string, unknown>) {
-    const api = Zotero.LLMForZotero?.api?.agent;
+    const api = Zotero.LLMForZoteroLite?.api?.agent;
     assert.isOk(api, "agent API must be installed");
     const toolCalls: string[] = [];
     const receipts: unknown[] = [];

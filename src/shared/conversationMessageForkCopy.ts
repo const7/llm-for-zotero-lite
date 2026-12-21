@@ -1,4 +1,4 @@
-declare const Zotero: any;
+import { getPluginDb } from "../core/zoteroDb";
 
 import { storedMessageDisplayOrderSql } from "./conversationMessageSql";
 import {
@@ -81,7 +81,7 @@ export async function copyConversationMessagesThroughAssistantAnchor(
   if (areConversationWritesFrozen(sourceKey)) return emptyResult;
 
   const sourceSelector = await config.resolveSourceSelector(sourceKey);
-  const anchorRows = (await Zotero.DB.queryAsync(
+  const anchorRows = (await getPluginDb().queryAsync(
     `SELECT id, timestamp
      FROM ${config.tableName}
      WHERE ${sourceSelector.whereSql}
@@ -99,7 +99,7 @@ export async function copyConversationMessagesThroughAssistantAnchor(
   // Everything up to the anchor in the order the chat shows (the order key,
   // not the visible timestamp: a retried answer keeps its place before a
   // later turn another computer added).
-  const ordered = (await Zotero.DB.queryAsync(
+  const ordered = (await getPluginDb().queryAsync(
     `SELECT id AS fork_row_id, ${config.copyColumns.join(", ")}
      FROM ${config.tableName}
      WHERE ${sourceSelector.whereSql}
@@ -143,7 +143,7 @@ export async function copyConversationMessagesThroughAssistantAnchor(
   ];
   const placeholders = insertColumns.map(() => "?").join(", ");
 
-  await Zotero.DB.executeTransaction(async () => {
+  await getPluginDb().executeTransaction(async () => {
     if (
       areConversationWritesFrozen(sourceKey) ||
       !isConversationWriteGenerationCurrent(sourceKey, sourceGeneration)
@@ -158,7 +158,7 @@ export async function copyConversationMessagesThroughAssistantAnchor(
     let parentSyncId: string | null = null;
     for (const [index, row] of rows.entries()) {
       const syncId = newMessageSyncId();
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `INSERT INTO ${config.tableName}
           (${insertColumns.join(", ")})
          VALUES (${placeholders})`,

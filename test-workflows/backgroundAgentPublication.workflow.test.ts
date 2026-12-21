@@ -9,7 +9,7 @@ describe("workflow: background Agent document publication", function () {
         ? "does not resurrect the old answer after the source conversation generation changes"
         : "publishes the exact document to its original conversation after switching papers",
       async function () {
-        const api = (Zotero as any).LLMForZotero.api
+        const api = (Zotero as any).LLMForZoteroLite.api
           .workflowTest as WorkflowTestApi;
         const a = await api.createPaperWithPdfFixture({
           title: "Background paper A",

@@ -1,3 +1,4 @@
+import { getPluginDb } from "../../core/zoteroDb";
 /** Native acceptance fixture: only the model is scripted; delivery and the note write are real. */
 import { sendAgentTurn } from "./agentMode/agentEngine";
 import { buildAgentEngineDepsForTests, getConversationKey } from "./chat";
@@ -111,7 +112,7 @@ export async function exerciseAgentDeliveryReplay(
     const message = deps.chatHistory.get(key)?.at(-1);
     const runId = message?.agentRunId || "";
     const trace = await getAgentRunTrace(runId);
-    const rows = await Zotero.DB.queryAsync(
+    const rows = await getPluginDb().queryAsync(
       "SELECT text FROM llm_for_zotero_chat_messages WHERE conversation_key = ? AND role = 'assistant' ORDER BY id",
       [key],
     );

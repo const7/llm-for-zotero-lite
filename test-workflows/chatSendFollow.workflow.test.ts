@@ -26,7 +26,7 @@ import { usePlainChatMode } from "./helpers/plainChatMode";
 
 declare const Zotero: any;
 
-const PREF_PREFIX = "extensions.zotero.llmforzotero.";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite.";
 const API_BASE = "https://workflow-chat-send-follow.invalid/v1";
 const GROUP_ID = "workflow-send-follow-group";
 const ENTRY_ID = "workflow-send-follow-model";
@@ -151,7 +151,7 @@ describe("workflow: sending a message follows the new turn", function () {
 
   before(async function () {
     assert.include(Zotero.DataDirectory.dir, ".scaffold/test/data");
-    api = (Zotero as any).LLMForZotero?.api?.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite?.api?.workflowTest;
     assert.isOk(api, "workflow test API should be installed");
     for (const key of SAVED_PREF_KEYS) {
       previousPrefs.set(key, Zotero.Prefs.get(PREF_PREFIX + key, true));

@@ -7,7 +7,11 @@
  */
 
 import { appLogger, getMaintenanceQueryOptions } from "../../core/logging";
-import { joinLocalPath } from "../../utils/localPath";
+import {
+  checkDatabasePath,
+  privateConnection,
+  privateStoragePath,
+} from "../../utils/privateStorage";
 import {
   LIBRARY_TEXT_INDEX_DB_NAME,
   LIBRARY_TEXT_INDEX_SCHEMA_VERSION,
@@ -112,12 +116,9 @@ function getZotero(): ZoteroWithConnection | undefined {
   return (globalThis as { Zotero?: ZoteroWithConnection }).Zotero;
 }
 
+/** Resolve the disposable index separately from durable history. */
 export function getLibraryTextIndexDbPath(): string {
-  const dir = getZotero()?.DataDirectory?.dir;
-  if (typeof dir !== "string" || !dir.trim()) {
-    throw new Error("Cannot resolve data directory for the library text index");
-  }
-  return joinLocalPath(dir.trim(), `${LIBRARY_TEXT_INDEX_DB_NAME}.sqlite`);
+  return privateStoragePath(`${LIBRARY_TEXT_INDEX_DB_NAME}.sqlite`);
 }
 
 export async function ensureLibraryTextIndexSchema(
@@ -155,6 +156,7 @@ export function setLibraryTextIndexDbForTests(
   openPromise = null;
 }
 
+/** Open the private cache once and release failed connections before retrying. */
 export async function openLibraryTextIndexDb(): Promise<LibraryTextIndexDb | null> {
   // A connection opened mid-delete would keep writing to an unlinked file,
   // and SQLite's shared cache would make the next open of the path read-only.
@@ -175,23 +177,17 @@ export async function openLibraryTextIndexDb(): Promise<LibraryTextIndexDb | nul
       );
       return null;
     }
+    let db: LibraryTextIndexDb | undefined;
     try {
-      // An absolute path makes Zotero treat this as an external database. A
-      // bare name gets Zotero's main-database routine: after an unclean
-      // shutdown it runs an integrity check behind the pane-wide progress
-      // meter and never clears it (Zotero.locked then swallows every
-      // keystroke), and it schedules idle-time .bak backups of the file.
-      const raw = new zotero.DBConnection(getLibraryTextIndexDbPath());
-      // Call as methods: Zotero's connection reads `this._callbacks` inside
-      // executeTransaction (see the note in utils/usageHistoryBackfill.ts).
-      const db: LibraryTextIndexDb = {
-        queryAsync: (sql, params, options) =>
-          raw.queryAsync(sql, params, options),
-        executeTransaction: (fn) => raw.executeTransaction(fn),
-        closeDatabase: raw.closeDatabase
-          ? (permanent) => raw.closeDatabase!(permanent)
-          : undefined,
-      };
+      db = (await privateConnection(
+        getLibraryTextIndexDbPath(),
+      )) as unknown as LibraryTextIndexDb;
+      const tables = (await db.queryAsync(
+        "SELECT name FROM sqlite_master WHERE type = 'table'",
+      )) as { name: string }[];
+      if (tables.length && !tables.some((row) => row.name === "index_meta")) {
+        throw new Error("Unexpected library index database");
+      }
       await ensureLibraryTextIndexSchema(db);
       connection = db;
       return db;
@@ -201,6 +197,7 @@ export async function openLibraryTextIndexDb(): Promise<LibraryTextIndexDb | nul
         error,
       );
       openPromise = null;
+      await db?.closeDatabase?.(true);
       return null;
     }
   })();
@@ -277,8 +274,10 @@ export async function deleteLibraryTextIndexDatabaseFiles(): Promise<void> {
   }
 }
 
+/** Remove only verified, unlinked Lite index paths after closing the cache. */
 async function removeDatabaseFiles(): Promise<void> {
   const path = getLibraryTextIndexDbPath();
+  checkDatabasePath(path);
   const scope = globalThis as {
     IOUtils?: FileRemover;
     OS?: { File?: FileRemover };

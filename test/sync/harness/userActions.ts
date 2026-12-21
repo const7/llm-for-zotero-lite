@@ -1,3 +1,4 @@
+import { getPluginDb } from "../../../src/core/zoteroDb";
 /**
  * What a user does to built-in chats, through the same store and deletion
  * calls the plugin makes. Loaded by computer.ts after the Zotero stand-in.
@@ -803,6 +804,36 @@ export async function sendOldUpload(args: {
   } as never);
 }
 
+/** Write an attachment whose file is owned and synchronized by Zotero. */
+export async function sendZoteroAttachment(args: {
+  key: number;
+  question: string;
+  at: number;
+  storedPath: string;
+  contentHash: string;
+}): Promise<void> {
+  await chatStore.appendMessage(args.key, {
+    role: "user",
+    text: args.question,
+    timestamp: args.at,
+    attachments: [
+      {
+        id: `zotero-${args.at}`,
+        name: "notes.pdf",
+        mimeType: "application/pdf",
+        sizeBytes: 20_000,
+        category: "pdf",
+        storedPath: args.storedPath,
+        zoteroAttachment: {
+          library: `u:${Zotero.Users.getCurrentUserID()}`,
+          key: "ABCDEFGH",
+          sha256: args.contentHash,
+        },
+      },
+    ],
+  } as never);
+}
+
 /** Deletes a file, as the user or another program may. */
 export async function removeFile(args: { path: string }): Promise<void> {
   const fs = await import("node:fs");
@@ -1079,9 +1110,9 @@ export async function trimLikeOlderVersion(args: {
 }): Promise<void> {
   const messages = await storedMessages(args.key);
   const trimmed = messages.slice(0, Math.max(0, messages.length - args.keep));
-  await Zotero.DB.executeTransaction(async () => {
+  await getPluginDb().executeTransaction(async () => {
     for (const message of trimmed) {
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `INSERT INTO ${MESSAGE_REMOVALS_TABLE}
            (store, conversation_key, sync_id, kind, edit_stamp, turn_id,
             order_at, stored_json, removed_at)
@@ -1095,7 +1126,7 @@ export async function trimLikeOlderVersion(args: {
           Date.now(),
         ],
       );
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `DELETE FROM llm_for_zotero_chat_messages WHERE id = ?`,
         [message.id],
       );

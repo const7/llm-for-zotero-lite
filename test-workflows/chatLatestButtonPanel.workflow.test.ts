@@ -6,7 +6,7 @@ import type {
 
 describe("workflow: latest message button in a Codex panel", function () {
   this.timeout(60000);
-  const prefix = "extensions.zotero.llmforzotero.";
+  const prefix = "extensions.zotero.llmforzoterolite.";
   const preferences = {
     enableCodexAppServerMode: true,
     enableClaudeCodeMode: false,
@@ -23,7 +23,7 @@ describe("workflow: latest message button in a Codex panel", function () {
   const settle = () => Zotero.Promise.delay(300);
 
   beforeEach(async function () {
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     previous = new Map(
       Object.keys(preferences).map((name) => [

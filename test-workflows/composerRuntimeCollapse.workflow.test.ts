@@ -13,7 +13,7 @@ import type { WorkflowTestApi } from "../src/modules/contextPanel/workflowTestTy
 
 declare const Zotero: any;
 
-const PREFIX = "extensions.zotero.llmforzotero.";
+const PREFIX = "extensions.zotero.llmforzoterolite.";
 
 function entry(model: string): CodexAppServerModelCatalogEntry {
   return {
@@ -98,7 +98,7 @@ describe("workflow: composer model button collapses to its gauge", function () {
   }
 
   before(async function () {
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     win = Zotero.getMainWindow();
     previous = new Map(

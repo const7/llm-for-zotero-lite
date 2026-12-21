@@ -1,10 +1,12 @@
+import "./hostSurfaceBootstrap";
+import { getTestPluginDb } from "./helpers/pluginDatabase";
 import { assert } from "chai";
 import type { WorkflowTestApi } from "../src/modules/contextPanel/workflowTestTypes";
 
 const DECLINE = { action: "decline", content: null, _meta: null };
 
 async function journalActionCount(): Promise<number> {
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getTestPluginDb().queryAsync(
     "SELECT COUNT(*) AS n FROM llm_for_zotero_agent_journal_actions_v2",
   )) as Array<{ n: number }>;
   return Number(rows[0].n);
@@ -13,7 +15,7 @@ async function journalActionCount(): Promise<number> {
 describe("workflow: Codex approval bridge fails closed", function () {
   this.timeout(60000);
   it("declines a Zotero write when the card is unavailable or the panel owner is stale", async function () {
-    const api = (Zotero as any).LLMForZotero.api
+    const api = (Zotero as any).LLMForZoteroLite.api
       .workflowTest as WorkflowTestApi;
     const tag = `codex-approval-${Date.now()}`;
     const paperA = await api.createPaperWithPdfFixture({

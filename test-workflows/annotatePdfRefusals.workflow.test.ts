@@ -42,7 +42,7 @@ import {
 
 declare const Zotero: any;
 
-const PREF_PREFIX = "extensions.zotero.llmforzotero.";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite.";
 const API_BASE = "https://workflow-annotate-refusals.invalid/v1";
 const GROUP_ID = "workflow-annotate-refusals-group";
 const ENTRY_ID = "workflow-annotate-refusals-model";
@@ -68,7 +68,7 @@ const NEEDS_READER_FRAGMENT = "must be open in Zotero's reader";
 const SELECTION_FIELDS = ["selection", "rects", "sortIndex", "position"];
 
 function getWorkflowTestApi(): WorkflowTestApi {
-  const api = (Zotero as any).LLMForZotero?.api?.workflowTest;
+  const api = (Zotero as any).LLMForZoteroLite?.api?.workflowTest;
   assert.isOk(api, "workflow test API should be installed");
   return api as WorkflowTestApi;
 }
@@ -285,7 +285,7 @@ describe("workflow: annotate_pdf refusals", function () {
 
     setOriginalAgentPermissionMode("yolo");
     const tool =
-      Zotero.LLMForZotero.api.agent.getToolDefinition("annotate_pdf");
+      Zotero.LLMForZoteroLite.api.agent.getToolDefinition("annotate_pdf");
     assert.isOk(tool, "annotate_pdf is registered");
     const registry = new AgentToolRegistry(
       new ActionContractService(new ZoteroGateway()),
@@ -393,7 +393,7 @@ describe("workflow: annotate_pdf refusals", function () {
     const closed = await api.closeReaderInlineAskReaderTab();
     assert.isTrue(closed.readerClosed, JSON.stringify(closed));
     const refused =
-      await Zotero.LLMForZotero.api.agent.saveSelectionAnnotation(input);
+      await Zotero.LLMForZoteroLite.api.agent.saveSelectionAnnotation(input);
     assert.isFalse(refused.ok, JSON.stringify(refused));
     assert.include(String(refused.error), NEEDS_READER_FRAGMENT);
     assert.deepEqual(
@@ -416,7 +416,7 @@ describe("workflow: annotate_pdf refusals", function () {
     });
     assert.isTrue(reopened.mounted, JSON.stringify(reopened));
     const saved =
-      await Zotero.LLMForZotero.api.agent.saveSelectionAnnotation(input);
+      await Zotero.LLMForZoteroLite.api.agent.saveSelectionAnnotation(input);
     assert.isTrue(saved.ok, JSON.stringify(saved));
     assert.equal(saved.status, "applied");
     const rows = await annotationRows(fixture.pdfAttachmentId);

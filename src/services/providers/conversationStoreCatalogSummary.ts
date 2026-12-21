@@ -1,4 +1,4 @@
-declare const Zotero: any;
+import { getPluginDb, getZoteroDb } from "../../core/zoteroDb";
 
 import {
   AMBIGUOUS_PAPER_CONTEXT_INVALID_REASON,
@@ -77,7 +77,7 @@ export async function refreshStoreConversationCatalogSummary(
   );
   const whereSql = normalizedKey ? "WHERE conversation_key = ?" : "";
   const params = normalizedKey ? [normalizedKey] : [];
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `UPDATE ${config.catalogTable}
      SET first_user_title = (
            SELECT m0.text
@@ -150,7 +150,7 @@ export async function filterValidStoreConversationSummaries<
   const registeredByKey = await getRegisteredConversationScopesBatch(
     summaries.map((summary) => summary.conversationKey),
   );
-  const hasDb = Boolean(Zotero?.DB?.queryAsync);
+  const hasDb = Boolean(getZoteroDb()?.queryAsync);
   const profileSignature = getCurrentProfileSignature();
   const filtered: T[] = [];
   for (const summary of summaries) {
@@ -277,14 +277,14 @@ export async function validateOrRepairStoreConversationSummary<
       libraryID: summary.libraryID,
       paperItemID: inferredPaperItemID,
     });
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `UPDATE ${config.catalogTable}
        SET conversation_id = ?,
            paper_item_id = ?
        WHERE conversation_key = ?`,
       [repairedConversationID, inferredPaperItemID, summary.conversationKey],
     );
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `UPDATE ${config.messagesTable}
        SET conversation_id = ?
        WHERE conversation_key = ?`,

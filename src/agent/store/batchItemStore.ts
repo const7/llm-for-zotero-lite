@@ -16,7 +16,7 @@ import type { MaterialRef } from "../documents/materialRef";
 import { BATCH_JOBS_TABLE } from "./batchJobStore";
 import { deleteIfPresent, type AgentPurgeDb } from "./inTransactionDelete";
 import { isAgentChangeJournalAvailable } from "./changeJournal";
-import { getZoteroDb } from "../../core/zoteroDb";
+import { getPluginDb, getZoteroDb } from "../../core/zoteroDb";
 
 export const BATCH_ITEMS_TABLE = "llm_for_zotero_agent_batch_items";
 
@@ -117,8 +117,8 @@ function toRecord(row: ItemRow): BatchItemRecord {
 export async function initAgentBatchItemStore(): Promise<void> {
   const db = getZoteroDb();
   if (!db) return;
-  await Zotero.DB.executeTransaction(async () => {
-    await Zotero.DB.queryAsync(
+  await getPluginDb().executeTransaction(async () => {
+    await getPluginDb().queryAsync(
       `CREATE TABLE IF NOT EXISTS ${BATCH_ITEMS_TABLE} (
         batch_id TEXT NOT NULL,
         item_key TEXT NOT NULL,
@@ -136,11 +136,11 @@ export async function initAgentBatchItemStore(): Promise<void> {
         UNIQUE(batch_id, item_key)
       )`,
     );
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `CREATE INDEX IF NOT EXISTS ${BATCH_ITEMS_TABLE}_position_idx
        ON ${BATCH_ITEMS_TABLE} (batch_id, position)`,
     );
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `CREATE INDEX IF NOT EXISTS ${BATCH_ITEMS_TABLE}_status_idx
        ON ${BATCH_ITEMS_TABLE} (status, batch_id)`,
     );
@@ -160,9 +160,9 @@ export async function createBatchItems(
   now: number = Date.now(),
 ): Promise<void> {
   if (!isAgentChangeJournalAvailable() || !rows.length) return;
-  await Zotero.DB.executeTransaction(async () => {
+  await getPluginDb().executeTransaction(async () => {
     for (const row of rows) {
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `INSERT OR IGNORE INTO ${BATCH_ITEMS_TABLE}
          (batch_id, item_key, position, material_document_id, material_version,
           material_content_hash, action_id, step_sequence, note_id, status,
@@ -197,7 +197,7 @@ export async function markBatchItemSaved(
   },
 ): Promise<void> {
   if (!isAgentChangeJournalAvailable()) return;
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `UPDATE ${BATCH_ITEMS_TABLE}
      SET status = 'saved', action_id = ?, step_sequence = ?, note_id = ?,
          error = NULL, updated_at = ?
@@ -234,7 +234,7 @@ export async function linkBatchItemsToAction(
   now: number = Date.now(),
 ): Promise<void> {
   if (!isAgentChangeJournalAvailable() || !itemKeys.length) return;
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `UPDATE ${BATCH_ITEMS_TABLE}
      SET action_id = ?, step_sequence = NULL, updated_at = ?
      WHERE batch_id = ? AND status <> 'saved'
@@ -255,7 +255,7 @@ export async function markBatchItemFailed(
   },
 ): Promise<void> {
   if (!isAgentChangeJournalAvailable()) return;
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `UPDATE ${BATCH_ITEMS_TABLE}
      SET status = 'failed', action_id = ?, step_sequence = ?, error = ?,
          updated_at = ?
@@ -285,7 +285,7 @@ export async function markBatchItemSettled(
   params: { noteId: number; now?: number },
 ): Promise<void> {
   if (!isAgentChangeJournalAvailable()) return;
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `UPDATE ${BATCH_ITEMS_TABLE}
      SET status = 'saved', note_id = ?, error = NULL, updated_at = ?
      WHERE batch_id = ? AND item_key = ?`,
@@ -297,7 +297,7 @@ export async function listBatchItems(
   batchId: string,
 ): Promise<BatchItemRecord[]> {
   if (!isAgentChangeJournalAvailable()) return [];
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     `SELECT * FROM ${BATCH_ITEMS_TABLE}
      WHERE batch_id = ? ORDER BY position ASC`,
     [batchId],
@@ -337,7 +337,7 @@ export async function listResumableBatches(
   conversationKey: number,
 ): Promise<ResumableBatch[]> {
   if (!isAgentChangeJournalAvailable()) return [];
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     `SELECT items.batch_id AS batchId,
             jobs.conversation_key AS conversationKey,
             COUNT(*) AS total,

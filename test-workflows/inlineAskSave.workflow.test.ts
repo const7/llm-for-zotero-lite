@@ -32,7 +32,7 @@ import {
 
 declare const Zotero: any;
 
-const PREF_PREFIX = "extensions.zotero.llmforzotero.";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite.";
 const API_BASE = "https://workflow-inline-ask-save.invalid/v1";
 const GROUP_ID = "workflow-inline-ask-save-group";
 const ENTRY_ID = "workflow-inline-ask-save-model";
@@ -57,7 +57,7 @@ const SELECTED_TEXT = "INLINE_ASK_SAVE_PASSAGE";
 const HIGHLIGHT_TYPE = 1;
 
 function getWorkflowTestApi(): WorkflowTestApi {
-  const api = (Zotero as any).LLMForZotero?.api?.workflowTest;
+  const api = (Zotero as any).LLMForZoteroLite?.api?.workflowTest;
   assert.isOk(api, "workflow test API should be installed");
   return api as WorkflowTestApi;
 }

@@ -32,7 +32,7 @@ import { getReaderContextPanelForTab } from "../src/modules/contextPanel/readerP
 
 declare const Zotero: any;
 
-const PREF_PREFIX = "extensions.zotero.llmforzotero.";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite.";
 const API_BASE = "https://workflow-inline-ask-continue.invalid/v1";
 const GROUP_ID = "workflow-inline-ask-continue-group";
 const ENTRY_ID = "workflow-inline-ask-continue-model";
@@ -59,7 +59,7 @@ const EXPLAIN_PROMPT =
   "Explain this passage in plain language, using the context of the paper.";
 
 function getWorkflowTestApi(): WorkflowTestApi {
-  const api = (Zotero as any).LLMForZotero?.api?.workflowTest;
+  const api = (Zotero as any).LLMForZoteroLite?.api?.workflowTest;
   assert.isOk(api, "workflow test API should be installed");
   return api as WorkflowTestApi;
 }

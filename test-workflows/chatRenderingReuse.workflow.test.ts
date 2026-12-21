@@ -5,7 +5,7 @@ describe("workflow: ordinary Chat rendering reuse", function () {
   this.timeout(60000);
 
   it("streams readable answers without replacing their message wrapper", async function () {
-    const api = (Zotero as any).LLMForZotero.api
+    const api = (Zotero as any).LLMForZoteroLite.api
       .workflowTest as WorkflowTestApi;
     const fixture = await api.createPaperWithPdfFixture({
       title: "Chat reuse",
@@ -32,7 +32,7 @@ describe("workflow: ordinary Chat rendering reuse", function () {
   });
 
   it("preserves thinking, selection, scrolling, citations, completion and cancellation", async function () {
-    const api = (Zotero as any).LLMForZotero.api
+    const api = (Zotero as any).LLMForZoteroLite.api
       .workflowTest as WorkflowTestApi;
     const fixture = await api.createPaperWithPdfFixture({
       title: "Chat behavior",
@@ -60,7 +60,7 @@ describe("workflow: ordinary Chat rendering reuse", function () {
   });
 
   it("finishes a chat turn without rebuilding earlier turns", async function () {
-    const api = (Zotero as any).LLMForZotero.api
+    const api = (Zotero as any).LLMForZoteroLite.api
       .workflowTest as WorkflowTestApi;
     const fixture = await api.createPaperWithPdfFixture({
       title: "Chat turn end",
@@ -84,7 +84,7 @@ describe("workflow: ordinary Chat rendering reuse", function () {
   });
 
   it("releases a detached panel without losing the saved conversation", async function () {
-    const api = (Zotero as any).LLMForZotero.api
+    const api = (Zotero as any).LLMForZoteroLite.api
       .workflowTest as WorkflowTestApi;
     const fixture = await api.createPaperWithPdfFixture({
       title: "Closed chat",

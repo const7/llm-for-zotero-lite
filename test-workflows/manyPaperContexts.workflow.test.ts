@@ -21,7 +21,7 @@ const MAX_MAIN_THREAD_BLOCK_MS = 250;
 const RESPONSES_INSTRUCTIONS_MAX_CHARS = 1_048_576;
 
 function getWorkflowTestApi(): WorkflowTestApi {
-  const api = (Zotero as any).LLMForZotero?.api?.workflowTest;
+  const api = (Zotero as any).LLMForZoteroLite?.api?.workflowTest;
   assert.isOk(api, "workflow test API should be installed");
   return api as WorkflowTestApi;
 }

@@ -1,3 +1,4 @@
+import { getTestPluginDb } from "../../test-workflows/helpers/pluginDatabase";
 /**
  * Live acceptance of instruction-driven per-paper digests and agent-owned
  * selection (plan 2026-10-02, section 6).
@@ -88,7 +89,7 @@ declare const IOUtils: any;
 declare const PathUtils: any;
 declare const Services: any;
 
-const PREF_PREFIX = "extensions.zotero.llmforzotero";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite";
 const MODEL_ENTRY_ID = "live-digest-model";
 /** As the 12-paper lag test: one turn may take up to 14 minutes. */
 const TURN_TIMEOUT_MS = 840_000;
@@ -600,7 +601,7 @@ async function digestRecordsOf(
   let rows: any[] = [];
   try {
     rows =
-      (await Zotero.DB.queryAsync(
+      (await getTestPluginDb().queryAsync(
         "SELECT content_json AS contentJson FROM llm_for_zotero_agent_tool_result_handles WHERE conversation_key = ? AND tool_name = ? ORDER BY created_at",
         [conversationKey, PAPER_DIGEST_HANDLE_TOOL],
       )) || [];
@@ -634,7 +635,7 @@ async function settledRun(
 ): Promise<{ runId: string; status: string } | null> {
   const deadline = Date.now() + 60_000;
   for (;;) {
-    const rows = await Zotero.DB.queryAsync(
+    const rows = await getTestPluginDb().queryAsync(
       "SELECT run_id, status FROM llm_for_zotero_agent_runs WHERE conversation_key = ? ORDER BY created_at DESC LIMIT 1",
       [conversationKey],
     );
@@ -647,7 +648,9 @@ async function settledRun(
 }
 
 async function runEvents(runId: string): Promise<AgentRunEventRecord[]> {
-  const trace = (await Zotero.LLMForZotero.api.agent.getRunTrace(runId)) as {
+  const trace = (await Zotero.LLMForZoteroLite.api.agent.getRunTrace(
+    runId,
+  )) as {
     events?: AgentRunEventRecord[];
   } | null;
   return trace?.events || [];
@@ -661,7 +664,7 @@ async function gatherScenarioData(params: {
   row: TaskProgressRowView | null;
 }): Promise<ScenarioData> {
   const { conversationKey, warnings } = params;
-  const api = Zotero.LLMForZotero.api.workflowTest as WorkflowTestApi;
+  const api = Zotero.LLMForZoteroLite.api.workflowTest as WorkflowTestApi;
   const run = await settledRun(conversationKey);
   let events = run ? await runEvents(run.runId) : [];
   let ledger = latestExecutionCheckpoint(events);
@@ -756,7 +759,7 @@ async function gatherScenarioData(params: {
 async function readTaskProgressRow(
   panelId: string,
 ): Promise<TaskProgressRowView | null> {
-  const api = Zotero.LLMForZotero.api.workflowTest as WorkflowTestApi;
+  const api = Zotero.LLMForZoteroLite.api.workflowTest as WorkflowTestApi;
   const probe = (): TaskProgressRowView | null => {
     const root = Zotero.getMainWindow()?.document?.querySelector(
       `[data-workflow-panel-id="${panelId}"]`,
@@ -1644,14 +1647,14 @@ describe("live: instruction-driven digest scenarios", function () {
     if (reasons.length)
       await write("digest-scenarios-skipped.txt", reasons.join("\n"));
     if (state.skipReason) return;
-    await (Zotero.LLMForZotero.api.workflowTest as WorkflowTestApi).reset();
+    await (Zotero.LLMForZoteroLite.api.workflowTest as WorkflowTestApi).reset();
     state.restorePrefs = applyPrefs(livePrefs(state.creds!));
   });
 
   after(async function () {
     state.restorePrefs?.();
     if (!state.itemIds.length && !state.collectionIds.length) return;
-    const api = Zotero.LLMForZotero.api.workflowTest as WorkflowTestApi;
+    const api = Zotero.LLMForZoteroLite.api.workflowTest as WorkflowTestApi;
     await api.reset().catch(() => undefined);
     await eraseSeeded(state.itemIds, state.collectionIds);
   });
@@ -1739,7 +1742,7 @@ describe("live: instruction-driven digest scenarios", function () {
     run: number,
     spec: ScenarioSpec,
   ): Promise<void> {
-    const api = Zotero.LLMForZotero.api.workflowTest as WorkflowTestApi;
+    const api = Zotero.LLMForZoteroLite.api.workflowTest as WorkflowTestApi;
     await api.reset();
     const wholeLibrary = spec.collection === "library";
     await ensureSeeded(wholeLibrary ? "library" : "folders");
@@ -1854,7 +1857,7 @@ describe("live: instruction-driven digest scenarios", function () {
       while (watching) {
         await Zotero.Promise.delay(APPROVAL_POLL_MS);
         if (!watching) break;
-        const rows = (await Zotero.DB.queryAsync(
+        const rows = (await getTestPluginDb().queryAsync(
           "SELECT e.payload_json AS payload FROM llm_for_zotero_agent_run_events e JOIN llm_for_zotero_agent_runs r ON r.run_id = e.run_id WHERE r.conversation_key = ? AND r.created_at >= ? AND e.event_type = 'confirmation_required'",
           [String(conversationKey), startedAt],
         )) as Array<{ payload: string }> | undefined;
@@ -1874,7 +1877,7 @@ describe("live: instruction-driven digest scenarios", function () {
             `${event.action?.toolName || "a tool"}: ${event.action?.title || "an action"}`,
           );
           try {
-            Zotero.LLMForZotero.api.agent.resolveConfirmation(
+            Zotero.LLMForZoteroLite.api.agent.resolveConfirmation(
               event.requestId,
               false,
             );

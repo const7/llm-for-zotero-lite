@@ -21,6 +21,13 @@ export type ChatAttachmentCategory =
   | "text"
   | "file";
 
+/** Stable Zotero library identity, attachment item key and optional original digest. */
+export type ZoteroAttachmentRef = {
+  library: string;
+  key: string;
+  sha256?: string;
+};
+
 export type ChatAttachment = {
   id: string;
   name: string;
@@ -31,6 +38,8 @@ export type ChatAttachment = {
   textContent?: string;
   storedPath?: string;
   contentHash?: string;
+  /** The original remains in Zotero. Any resolved path is valid only at runtime. */
+  zoteroAttachment?: ZoteroAttachmentRef;
 };
 
 /** Where an extracted paper figure came from, so its box can reopen the page. */
@@ -101,6 +110,8 @@ export type AdvancedModelParams = {
 };
 
 export type PaperContextRef = {
+  /** Present for a selected original PDF, including local-path providers. */
+  zoteroAttachment?: ZoteroAttachmentRef;
   /** Stable Zotero library identity when resolved from live Zotero state. */
   libraryID?: number;
   itemId: number;

@@ -7,7 +7,7 @@ import type {
 import { createFakeCodexAppServer } from "../test/helpers/fakeCodexAppServer";
 import { sendTurn } from "../test/helpers/panelTurnActions";
 
-const PREFIX = "extensions.zotero.llmforzotero.";
+const PREFIX = "extensions.zotero.llmforzoterolite.";
 const MODEL: CodexAppServerModelCatalogEntry = {
   id: "gpt-workflow",
   model: "gpt-workflow",
@@ -41,7 +41,7 @@ describe("workflow: a growing composer keeps the latest answer in view", functio
   const previous = new Map<string, unknown>();
 
   before(async function () {
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     api.configurePermissionCatalogs();
     api.configureCodexModelCatalogs([{ models: [MODEL] }]);
@@ -110,7 +110,8 @@ describe("workflow: a growing composer keeps the latest answer in view", functio
 
   it("in the window", async function () {
     await api.openStandaloneForItem(fixture!.parentItemId);
-    const win = (Zotero as any).LLMForZotero.data.standaloneWindow as Window;
+    const win = (Zotero as any).LLMForZoteroLite.data
+      .standaloneWindow as Window;
     assert.isOk(win, "the window is open");
     for (let i = 0; i < 20; i++) await nextFrame(win);
     await check(win.document, "window");
@@ -118,7 +119,9 @@ describe("workflow: a growing composer keeps the latest answer in view", functio
 
   after(async function () {
     try {
-      ((Zotero as any).LLMForZotero.data.standaloneWindow as Window)?.close();
+      (
+        (Zotero as any).LLMForZoteroLite.data.standaloneWindow as Window
+      )?.close();
     } catch {
       /* already closed */
     }

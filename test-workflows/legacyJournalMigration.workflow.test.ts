@@ -1,3 +1,4 @@
+import { getTestPluginDb } from "./helpers/pluginDatabase";
 import "./hostSurfaceBootstrap";
 import { assert } from "chai";
 import { resolvedAgentRequest } from "../test/helpers/resolvedAgentRequest";
@@ -39,7 +40,7 @@ describe("workflow: legacy v1 change journal migration", function () {
   let paper: any = null;
 
   async function rows(sql: string, params: unknown[] = []): Promise<any[]> {
-    return (await Zotero.DB.queryAsync(sql, params)) || [];
+    return (await getTestPluginDb().queryAsync(sql, params)) || [];
   }
 
   async function legacyEntryIds(): Promise<string[]> {
@@ -68,7 +69,7 @@ describe("workflow: legacy v1 change journal migration", function () {
     if (!existing.length) {
       createdLegacyTable = true;
       // Schema of the v1 journal (commit 14f344a49).
-      await Zotero.DB.queryAsync(
+      await getTestPluginDb().queryAsync(
         `CREATE TABLE ${LEGACY_JOURNAL_TABLE} (
           entry_id TEXT PRIMARY KEY,
           run_id TEXT NOT NULL,
@@ -104,21 +105,25 @@ describe("workflow: legacy v1 change journal migration", function () {
       }
     }
     for (const id of Object.values(ids)) {
-      await Zotero.DB.queryAsync(
-        `DELETE FROM ${JOURNAL_STEPS_TABLE} WHERE action_id = ?`,
-        [id],
-      ).catch(() => undefined);
-      await Zotero.DB.queryAsync(
-        `DELETE FROM ${JOURNAL_ACTIONS_TABLE} WHERE action_id = ?`,
-        [id],
-      ).catch(() => undefined);
-      await Zotero.DB.queryAsync(
-        `DELETE FROM ${LEGACY_JOURNAL_TABLE} WHERE entry_id = ?`,
-        [id],
-      ).catch(() => undefined);
+      await getTestPluginDb()
+        .queryAsync(`DELETE FROM ${JOURNAL_STEPS_TABLE} WHERE action_id = ?`, [
+          id,
+        ])
+        .catch(() => undefined);
+      await getTestPluginDb()
+        .queryAsync(
+          `DELETE FROM ${JOURNAL_ACTIONS_TABLE} WHERE action_id = ?`,
+          [id],
+        )
+        .catch(() => undefined);
+      await getTestPluginDb()
+        .queryAsync(`DELETE FROM ${LEGACY_JOURNAL_TABLE} WHERE entry_id = ?`, [
+          id,
+        ])
+        .catch(() => undefined);
     }
     if (createdLegacyTable) {
-      await Zotero.DB.queryAsync(
+      await getTestPluginDb().queryAsync(
         `DROP TABLE IF EXISTS ${LEGACY_JOURNAL_TABLE}`,
       );
     }
@@ -127,7 +132,7 @@ describe("workflow: legacy v1 change journal migration", function () {
   });
 
   async function seed(entryId: string, key: number): Promise<void> {
-    await Zotero.DB.queryAsync(
+    await getTestPluginDb().queryAsync(
       `INSERT OR REPLACE INTO ${LEGACY_JOURNAL_TABLE}
         (entry_id, run_id, conversation_key, operation, description,
          inverse_json, irreversible_reason, item_count, status, created_at)

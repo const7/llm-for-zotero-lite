@@ -6,7 +6,7 @@ describe("workflow: OpenCode provider request contract", function () {
   this.timeout(30000);
 
   it("settings Test, chat, and agent send sessions in the real Zotero host", async function () {
-    const prefix = "extensions.zotero.llmforzotero.";
+    const prefix = "extensions.zotero.llmforzoterolite.";
     const keys = [
       "modelProviderGroups",
       "modelProviderGroupsMigrationVersion",
@@ -16,7 +16,7 @@ describe("workflow: OpenCode provider request contract", function () {
     const previous = new Map(
       keys.map((key) => [key, Zotero.Prefs.get(prefix + key, true)]),
     );
-    const toolkit = (Zotero as any).LLMForZotero.data.ztoolkit;
+    const toolkit = (Zotero as any).LLMForZoteroLite.data.ztoolkit;
     const originalGetGlobal = toolkit.getGlobal;
     const requests: Array<{ url: string; session: string; userAgent: string }> =
       [];
@@ -108,7 +108,7 @@ describe("workflow: OpenCode provider request contract", function () {
       );
       assert.notInclude(row.textContent!, "MissingSessionID");
       assert.isNotEmpty(requests[0].session, "settings test sent session");
-      const api = (Zotero as any).LLMForZotero.api
+      const api = (Zotero as any).LLMForZoteroLite.api
         .workflowTest as WorkflowTestApi;
       await api.checkProviderConversationTransport({
         conversationKey: -43900439,

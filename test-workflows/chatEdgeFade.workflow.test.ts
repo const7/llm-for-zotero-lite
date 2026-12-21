@@ -281,7 +281,7 @@ describe("workflow: soft fade at the chat edges", function () {
   }
 
   beforeEach(async function () {
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     paper = await api.createPaperWithPdfFixture({
       title: "Edge fade paper",
@@ -344,7 +344,7 @@ describe("workflow: soft fade at the chat edges", function () {
         { role: "assistant", text: longAnswer },
       ]);
       await settle();
-      const win = (Zotero as any).LLMForZotero.data.standaloneWindow;
+      const win = (Zotero as any).LLMForZoteroLite.data.standaloneWindow;
       const box = win.document.querySelector("#llm-chat-box") as HTMLDivElement;
       assert.isAbove(box.scrollHeight - box.clientHeight, 1000);
       const title = win.document.querySelector(

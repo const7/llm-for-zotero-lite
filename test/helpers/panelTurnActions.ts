@@ -12,7 +12,7 @@ declare const Zotero: any;
  * actions here are real sends, so they let them through first.
  */
 function letSendsThrough(): void {
-  Zotero.LLMForZotero.api.workflowTest.passPanelSendsThrough();
+  Zotero.LLMForZoteroLite.api.workflowTest.passPanelSendsThrough();
 }
 
 function panelElement(panelId: string): HTMLElement {
@@ -85,7 +85,7 @@ export async function readFinishedAnswer(
     wrapper.querySelector(".llm-typing")
   )
     return null;
-  const api = Zotero.LLMForZotero.api.workflowTest;
+  const api = Zotero.LLMForZoteroLite.api.workflowTest;
   const key = Number((await api.getDiagnostics(panelId)).conversationKey);
   const history = await api.getConversationHistoryTexts(key);
   const answers = (history.memory as Array<{ role: string; text: string }>)

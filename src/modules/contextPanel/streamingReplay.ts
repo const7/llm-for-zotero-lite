@@ -1,3 +1,4 @@
+import { getPluginDb } from "../../core/zoteroDb";
 /** Deterministic native workflow fixture; never invoked by production UI. */
 import { createAgentTurnEventHandler } from "./agentMode/agentEngine";
 import {
@@ -322,10 +323,10 @@ export async function exerciseStreamingReplay(
       characterData: true,
     });
   }
-  const query = Zotero.DB.queryAsync;
-  Zotero.DB.queryAsync = async function (sql: string, ...args: unknown[]) {
+  const query = getPluginDb().queryAsync;
+  getPluginDb().queryAsync = async function (sql: string, ...args: unknown[]) {
     if (sql.includes(RUN_EVENTS_TABLE)) result.ledgerReadsDuringText++;
-    return (query as Function).call(Zotero.DB, sql, ...args);
+    return (query as Function).call(getPluginDb(), sql, ...args);
   } as typeof query;
   const measured = Array.from(
     box.querySelectorAll(".llm-message-wrapper.user"),
@@ -426,7 +427,7 @@ export async function exerciseStreamingReplay(
     result.flushMsLast = result.renderMs.slice(-5);
     measuring = false;
     observer.disconnect();
-    Zotero.DB.queryAsync = query;
+    getPluginDb().queryAsync = query;
     for (const restore of restoreGeometry) restore();
     // Back to the chat: the overlay collapses and the messages resume.
     trigger.click();
@@ -597,7 +598,7 @@ export async function exerciseStreamingReplay(
     return result;
   } finally {
     observer.disconnect();
-    Zotero.DB.queryAsync = query;
+    getPluginDb().queryAsync = query;
     for (const restore of restoreGeometry) restore();
     coalescer.cancel();
     finishRequest(key, requestId);

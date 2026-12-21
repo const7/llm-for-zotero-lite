@@ -1,11 +1,15 @@
-declare const Zotero: any;
+import { storedPdfContext } from "../../utils/zoteroAttachment";
+import {
+  storeMessageMedia,
+  type StoredMediaColumns,
+} from "../../utils/messageMedia";
+import { getPluginDb } from "../../core/zoteroDb";
 
 import type {
   CodexConversationSummary,
   ConversationCatalogOrder,
 } from "../../shared/types";
 import type { StoredChatMessage } from "../../utils/chatStore";
-import { normalizeGeneratedChatImages } from "../../shared/generatedImages";
 import { normalizeAnswerFigureRecipes } from "../../shared/answerFigureRecipes";
 import {
   synthesizeSelectedTextContexts,
@@ -359,7 +363,7 @@ export async function ensureColumn(
   definition: string,
 ): Promise<void> {
   if (columns?.some((column) => column?.name === columnName)) return;
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `ALTER TABLE ${tableName}
      ADD COLUMN ${definition}`,
   );
@@ -672,7 +676,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
     const selector =
       await resolveRepairingMessageConversationSelector(normalizedKey);
     const before = beforeTimestamp !== undefined;
-    const rows = (await Zotero.DB.queryAsync(
+    const rows = (await getPluginDb().queryAsync(
       buildStoredMessageTextsQuery({
         tableName: tables.messages,
         whereSql: selector.whereSql,
@@ -712,7 +716,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
     if (!normalizedKey || !isStoreConversationKey(normalizedKey)) return [];
     const selector =
       await resolveRepairingMessageConversationSelector(normalizedKey);
-    const rows = (await Zotero.DB.queryAsync(
+    const rows = (await getPluginDb().queryAsync(
       buildStoredMessageFilesQuery({
         tableName: tables.messages,
         whereSql: selector.whereSql,
@@ -819,7 +823,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
   ): Promise<RuntimeConversationSummary | null> {
     const normalizedKey = normalizeConversationKey(conversationKey);
     if (!normalizedKey || !isStoreConversationKey(normalizedKey)) return null;
-    const rows = (await Zotero.DB.queryAsync(
+    const rows = (await getPluginDb().queryAsync(
       `SELECT c.conversation_id AS conversationID,
             c.conversation_instance_id AS instanceID,
             c.conversation_key AS conversationKey,
@@ -964,7 +968,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
         : [libraryID];
     return readValidSummaries(
       async (pageLimit, offset) =>
-        (await Zotero.DB.queryAsync(sql, [
+        (await getPluginDb().queryAsync(sql, [
           ...scopeParams,
           ...(pageLimit ? [pageLimit, offset] : []),
         ])) as RuntimeConversationRow[] | undefined,
@@ -1020,7 +1024,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
     const paperItemID =
       "paperItemID" in params ? normalizePaperItemID(params.paperItemID) : 0;
     if (params.kind === "paper" && !allPapers && !paperItemID) return 0;
-    const rows = (await Zotero.DB.queryAsync(
+    const rows = (await getPluginDb().queryAsync(
       `SELECT COUNT(*) AS total
        FROM ${tables.catalog} c
        WHERE c.library_id = ?
@@ -1064,7 +1068,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
      ${normalizedLimit ? "LIMIT ? OFFSET ?" : ""}`;
     return readValidSummaries(
       async (pageLimit, offset) =>
-        (await Zotero.DB.queryAsync(sql, [
+        (await getPluginDb().queryAsync(sql, [
           normalizedLibraryID,
           ...(pageLimit ? [pageLimit, offset] : []),
         ])) as RuntimeConversationRow[] | undefined,
@@ -1076,7 +1080,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
     kind: RuntimeConversationKind,
   ): Promise<number> {
     const range = config.keys.allocatedRange(kind);
-    const rows = (await Zotero.DB.queryAsync(
+    const rows = (await getPluginDb().queryAsync(
       `SELECT MAX(conversation_key) AS maxConversationKey
      FROM ${tables.catalog}
      WHERE kind = ?
@@ -1110,7 +1114,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
           ))
       )
         return;
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `UPDATE ${tables.catalog}
      SET title = ?, ${AUTO_TITLE_AT_SQL}
      WHERE conversation_key = ?
@@ -1131,7 +1135,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
   ): Promise<boolean> {
     const normalizedKey = normalizeConversationKey(conversationKey);
     if (!normalizedKey || !isStoreConversationKey(normalizedKey)) return false;
-    const rows = (await Zotero.DB.queryAsync(
+    const rows = (await getPluginDb().queryAsync(
       `SELECT 1 AS found
      FROM ${tables.catalog}
      WHERE conversation_key = ?
@@ -1174,7 +1178,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
     const instancePredicate = expectedInstanceID?.trim()
       ? "AND conversation_instance_id = ?"
       : "";
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `UPDATE ${tables.catalog}
      SET provider_session_id = NULL,${sessionResetSql("         ")}
          scoped_conversation_key = NULL,
@@ -1217,7 +1221,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
       : "";
     const identityParams = identity?.instanceID ? [identity.instanceID] : [];
     const stamp = titleAtAssignment(identity?.titleAt);
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `UPDATE ${tables.catalog}
      SET title = ?, ${stamp.sql}
      WHERE conversation_key = ?
@@ -1245,7 +1249,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
   async function deleteConversation(conversationKey: number): Promise<void> {
     const normalizedKey = normalizeConversationKey(conversationKey);
     if (!normalizedKey || !isStoreConversationKey(normalizedKey)) return;
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `DELETE FROM ${tables.catalog}
      WHERE conversation_key = ?`,
       [normalizedKey],
@@ -1265,6 +1269,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
     message: StoredChatMessage,
     appendIdentity: AppendIdentity,
     fields: MessageSyncFields,
+    media: StoredMediaColumns,
   ): Promise<void> {
     const selectedTextContexts = synthesizeSelectedTextContexts({
       selectedTextContexts: message.selectedTextContexts,
@@ -1287,7 +1292,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
     const paperContexts = normalizePaperContextRefs(message.paperContexts);
     const pdfPaperContexts = normalizePaperContextRefs(
       message.pdfPaperContexts,
-    ).map((context) => ({ ...context, contentSourceMode: "pdf" as const }));
+    ).map(storedPdfContext);
     const fullTextPaperContexts = normalizePaperContextRefs(
       message.fullTextPaperContexts,
     );
@@ -1304,27 +1309,13 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
     const attachedConversations = normalizeAttachedConversationRefs(
       message.attachedConversations,
     );
-    const screenshotImages = Array.isArray(message.screenshotImages)
-      ? message.screenshotImages.filter(
-          (entry): entry is string =>
-            typeof entry === "string" && Boolean(entry.trim()),
-        )
-      : [];
-    const attachments = Array.isArray(message.attachments)
-      ? message.attachments.filter(
-          (entry) => entry && typeof entry.id === "string" && entry.id.trim(),
-        )
-      : [];
-    const generatedImages = normalizeGeneratedChatImages(
-      message.generatedImages,
-    );
     const figureRecipes = normalizeAnswerFigureRecipes(message.figureRecipes);
     const messageTimestamp = Number.isFinite(message.timestamp)
       ? Math.floor(message.timestamp)
       : Date.now();
     const conversationID = appendIdentity.conversationID;
     if (appendIdentity.ledgerAvailable) {
-      const catalogRows = (await Zotero.DB.queryAsync(
+      const catalogRows = (await getPluginDb().queryAsync(
         `SELECT conversation_id AS conversationID
          FROM ${tables.catalog}
          WHERE conversation_key = ?
@@ -1345,7 +1336,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
       ? ", conversation_instance_id"
       : "";
     const identityPlaceholder = identityAvailable ? ", ?" : "";
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `INSERT INTO ${tables.messages}
         (conversation_id, conversation_key, role, text, timestamp, run_mode, agent_run_id, selected_text, selected_text_contexts_json, selected_texts_json, selected_text_sources_json, selected_text_paper_contexts_json, selected_text_note_contexts_json, forced_skill_ids_json, paper_contexts_json, pdf_paper_contexts_json, full_text_paper_contexts_json, citation_paper_contexts_json, quote_citations_json, collection_contexts_json, tag_contexts_json, attached_conversations_json, screenshot_images, attachments_json, generated_images_json, figure_recipes_json, model_name, model_entry_id, model_provider_label, interrupted, webchat_run_state, webchat_completion_reason, reasoning_summary, reasoning_details, compact_marker, context_tokens, context_window, document_id, sync_id, parent_sync_id, order_at, edit_stamp, answer_highlights_json${identityColumn})
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${identityPlaceholder})`,
@@ -1388,9 +1379,9 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
         attachedConversations.length
           ? JSON.stringify(attachedConversations)
           : null,
-        screenshotImages.length ? JSON.stringify(screenshotImages) : null,
-        attachments.length ? JSON.stringify(attachments) : null,
-        generatedImages.length ? JSON.stringify(generatedImages) : null,
+        media.screenshots,
+        media.attachments,
+        media.generated,
         figureRecipes.length ? JSON.stringify(figureRecipes) : null,
         message.modelName || null,
         message.modelEntryId || null,
@@ -1448,11 +1439,12 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
 
     // The database fence is the authority on retirement; translate its abort
     // so callers keep the typed error the removed pre-check used to raise.
+    const media = await storeMessageMedia(message);
     await withRetiredKeyErrorMapping(
       normalizedKey,
       appendIdentity.instanceID || "",
       () =>
-        Zotero.DB.executeTransaction(async () => {
+        getPluginDb().executeTransaction(async () => {
           const fields = await messageSyncFieldsForAppend({
             tableName: tables.messages,
             selector,
@@ -1463,6 +1455,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
             message,
             appendIdentity,
             fields,
+            media,
           );
           await refreshCatalogSummary(normalizedKey);
         }),
@@ -1494,11 +1487,14 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
       normalizedKey,
       { destructive: true },
     );
+    const media: StoredMediaColumns[] = [];
+    for (const { message } of params.messages)
+      media.push(await storeMessageMedia(message));
     await withRetiredKeyErrorMapping(
       normalizedKey,
       appendIdentity.instanceID || "",
       () =>
-        Zotero.DB.executeTransaction(async () => {
+        getPluginDb().executeTransaction(async () => {
           await deleteMessagesBySyncIdInTransaction(
             tables.messages,
             selector,
@@ -1514,12 +1510,16 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
             normalizedKey,
             params,
           );
-          for (const { message, fields } of params.messages) {
+          for (const [
+            index,
+            { message, fields },
+          ] of params.messages.entries()) {
             await insertMessageRowInTransaction(
               normalizedKey,
               message,
               appendIdentity,
               fields,
+              media[index],
             );
           }
           // Messages from another computer no longer match the local
@@ -1600,6 +1600,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
     const normalizedKey = normalizeConversationKey(conversationKey);
     if (!normalizedKey || !isStoreConversationKey(normalizedKey)) return false;
     const userRowFilter = latestUserRowFilter(options);
+    const media = await storeMessageMedia(message);
     const selectedTextContexts = synthesizeSelectedTextContexts({
       selectedTextContexts: message.selectedTextContexts,
       selectedTexts: message.selectedTexts,
@@ -1633,9 +1634,9 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
     const selector =
       await resolveRepairingMessageConversationSelector(normalizedKey);
     let matched = true;
-    await Zotero.DB.executeTransaction(async () => {
+    await getPluginDb().executeTransaction(async () => {
       if (userRowFilter.exact) {
-        const rows = (await Zotero.DB.queryAsync(
+        const rows = (await getPluginDb().queryAsync(
           buildUserRowExistsQuery({
             tableName: tables.messages,
             whereSql: selector.whereSql,
@@ -1646,7 +1647,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
         matched = Boolean(rows?.length);
         if (!matched) return;
       }
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `UPDATE ${tables.messages}
        SET ${EDIT_STAMP_SET_SQL},
            text = ?,
@@ -1705,10 +1706,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
           message.pdfPaperContexts?.length
             ? JSON.stringify(
                 normalizePaperContextRefs(message.pdfPaperContexts).map(
-                  (context) => ({
-                    ...context,
-                    contentSourceMode: "pdf" as const,
-                  }),
+                  storedPdfContext,
                 ),
               )
             : null,
@@ -1731,12 +1729,8 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
           attachedConversations.length
             ? JSON.stringify(attachedConversations)
             : null,
-          message.screenshotImages?.length
-            ? JSON.stringify(message.screenshotImages)
-            : null,
-          message.attachments?.length
-            ? JSON.stringify(message.attachments)
-            : null,
+          media.screenshots,
+          media.attachments,
           ...selector.params,
           ...userRowFilter.params,
         ],
@@ -1793,16 +1787,16 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
       ? Math.floor(message.timestamp)
       : Date.now();
     const quoteCitations = normalizeQuoteCitations(message.quoteCitations);
-    const generatedImages = normalizeGeneratedChatImages(
-      message.generatedImages,
-    );
+    const media = await storeMessageMedia({
+      generatedImages: message.generatedImages,
+    });
     const figureRecipes = normalizeAnswerFigureRecipes(message.figureRecipes);
     const selector =
       await resolveRepairingMessageConversationSelector(normalizedKey);
     let matched = true;
-    await Zotero.DB.executeTransaction(async () => {
+    await getPluginDb().executeTransaction(async () => {
       if (rowFilter.exact) {
-        const rows = (await Zotero.DB.queryAsync(
+        const rows = (await getPluginDb().queryAsync(
           buildUserRowExistsQuery({
             tableName: tables.messages,
             whereSql: selector.whereSql,
@@ -1814,7 +1808,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
         matched = Boolean(rows?.length);
         if (!matched) return;
       }
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `UPDATE ${tables.messages}
        SET ${EDIT_STAMP_SET_SQL},
            answer_highlights_json = CASE WHEN text = ? THEN answer_highlights_json END,
@@ -1862,7 +1856,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
           message.reasoningDetails || null,
           message.compactMarker ? 1 : 0,
           quoteCitations.length ? JSON.stringify(quoteCitations) : null,
-          generatedImages.length ? JSON.stringify(generatedImages) : null,
+          media.generated,
           figureRecipes.length ? JSON.stringify(figureRecipes) : null,
           Number.isFinite(Number(message.contextTokens)) &&
           Number(message.contextTokens) > 0
@@ -1909,8 +1903,8 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
     const selector =
       await resolveRepairingMessageConversationSelector(normalizedKey);
     let written = false;
-    await Zotero.DB.executeTransaction(async () => {
-      const rows = (await Zotero.DB.queryAsync(
+    await getPluginDb().executeTransaction(async () => {
+      const rows = (await getPluginDb().queryAsync(
         `SELECT id, quote_citations_json AS quoteCitationsJson
          FROM ${tables.messages}
          WHERE ${selector.whereSql} AND role = 'assistant' AND timestamp = ?${
@@ -1930,7 +1924,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
         writes,
       );
       if (nextJson === null) return;
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `UPDATE ${tables.messages} SET quote_citations_json = ? WHERE id = ?`,
         [nextJson, rows[0].id],
       );
@@ -2037,7 +2031,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
     );
     if (!registryOk) return false;
     const writeCatalog = async () => {
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `INSERT INTO ${tables.catalog}
         (conversation_id, conversation_instance_id, conversation_key, library_id, kind, paper_item_id, created_at, updated_at, last_activity_at, user_turn_count, first_user_title, title, provider_session_id${upsertExtraColumnListSql}, scoped_conversation_key, scope_type, scope_id, scope_label, cwd, model_name, effort)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?${upsertExtraPlaceholderSql})
@@ -2087,7 +2081,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
     if (params.inTransaction) {
       await writeCatalog();
     } else {
-      await Zotero.DB.executeTransaction(writeCatalog);
+      await getPluginDb().executeTransaction(writeCatalog);
     }
     if (!params.inTransaction) {
       const registered = await getRegisteredConversationScope(conversationKey);
@@ -2216,7 +2210,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
     };
     const allocated = params.inTransaction
       ? await allocate()
-      : await Zotero.DB.executeTransaction(allocate);
+      : await getPluginDb().executeTransaction(allocate);
     return {
       conversationKey: allocated.conversationKey,
       instanceID: allocated.instanceID,
@@ -2230,7 +2224,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
   ): Promise<RuntimeConversationSummary | null> {
     const normalizedLibraryID = normalizeLibraryID(libraryID);
     if (!normalizedLibraryID) return null;
-    const allocated = await Zotero.DB.executeTransaction(async () => {
+    const allocated = await getPluginDb().executeTransaction(async () => {
       const issued = await allocateConversationKey({
         libraryID: normalizedLibraryID,
         kind: "global",
@@ -2266,7 +2260,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
     const normalizedLibraryID = normalizeLibraryID(libraryID);
     const normalizedPaperItemID = normalizePaperItemID(paperItemID);
     if (!normalizedLibraryID || !normalizedPaperItemID) return null;
-    const allocated = await Zotero.DB.executeTransaction(async () => {
+    const allocated = await getPluginDb().executeTransaction(async () => {
       const issued = await allocateConversationKey({
         libraryID: normalizedLibraryID,
         kind: "paper",
@@ -2341,7 +2335,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
     RuntimeConversationKeyRemap[]
   > {
     const remaps: RuntimeConversationKeyRemap[] = [];
-    const rows = (await Zotero.DB.queryAsync(
+    const rows = (await getPluginDb().queryAsync(
       `SELECT conversation_key AS conversationKey,
             library_id AS libraryID,
             kind AS kind,
@@ -2449,7 +2443,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
           targetKey: targetConversationKey,
         });
         if (!legacyKeyWasRetired) {
-          await Zotero.DB.queryAsync(
+          await getPluginDb().queryAsync(
             `UPDATE ${tables.messages}
            SET conversation_key = ?
            WHERE conversation_key = ?`,
@@ -2526,7 +2520,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
   async function repairConversationIdentityRegistry(
     options: { inTransaction?: boolean } = {},
   ): Promise<void> {
-    const rows = (await Zotero.DB.queryAsync(
+    const rows = (await getPluginDb().queryAsync(
       `SELECT c.conversation_id AS conversationID,
             c.conversation_key AS conversationKey,
             c.library_id AS libraryID,
@@ -2593,7 +2587,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
             libraryID: summary.libraryID,
             paperItemID: inferredPaperItemID,
           });
-          await Zotero.DB.queryAsync(
+          await getPluginDb().queryAsync(
             `UPDATE ${tables.catalog}
            SET conversation_id = ?,
                paper_item_id = ?
@@ -2604,7 +2598,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
               summary.conversationKey,
             ],
           );
-          await Zotero.DB.queryAsync(
+          await getPluginDb().queryAsync(
             `UPDATE ${tables.messages}
            SET conversation_id = ?
            WHERE conversation_key = ?`,
@@ -2655,7 +2649,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
       atomically,
     }: StartupSchemaPass): Promise<void> => {
       await initConversationRegistryStore();
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `CREATE TABLE IF NOT EXISTS ${tables.messages} (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         conversation_id TEXT,
@@ -2699,7 +2693,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
         context_window INTEGER
       )`,
       );
-      const columns = (await Zotero.DB.queryAsync(
+      const columns = (await getPluginDb().queryAsync(
         `PRAGMA table_info(${tables.messages})`,
       )) as Array<{ name?: unknown }> | undefined;
       await ensureColumn(
@@ -2732,7 +2726,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
         columns?.some((column) => column?.name === "compact_marker"),
       );
       if (!hasCompactMarkerColumn) {
-        await Zotero.DB.queryAsync(
+        await getPluginDb().queryAsync(
           `ALTER TABLE ${tables.messages}
          ADD COLUMN compact_marker INTEGER`,
         );
@@ -2741,7 +2735,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
         columns?.some((column) => column?.name === "context_tokens"),
       );
       if (!hasContextTokensColumn) {
-        await Zotero.DB.queryAsync(
+        await getPluginDb().queryAsync(
           `ALTER TABLE ${tables.messages}
          ADD COLUMN context_tokens INTEGER`,
         );
@@ -2750,7 +2744,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
         columns?.some((column) => column?.name === "context_window"),
       );
       if (!hasContextWindowColumn) {
-        await Zotero.DB.queryAsync(
+        await getPluginDb().queryAsync(
           `ALTER TABLE ${tables.messages}
          ADD COLUMN context_window INTEGER`,
         );
@@ -2764,13 +2758,13 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
         columns?.some((column) => column?.name === "pdf_paper_contexts_json"),
       );
       if (!hasPdfPaperContextsJsonColumn) {
-        await Zotero.DB.queryAsync(
+        await getPluginDb().queryAsync(
           `ALTER TABLE ${tables.messages}
          ADD COLUMN pdf_paper_contexts_json TEXT`,
         );
       }
       if (!hasCitationPaperContextsJsonColumn) {
-        await Zotero.DB.queryAsync(
+        await getPluginDb().queryAsync(
           `ALTER TABLE ${tables.messages}
          ADD COLUMN citation_paper_contexts_json TEXT`,
         );
@@ -2779,7 +2773,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
         columns?.some((column) => column?.name === "quote_citations_json"),
       );
       if (!hasQuoteCitationsJsonColumn) {
-        await Zotero.DB.queryAsync(
+        await getPluginDb().queryAsync(
           `ALTER TABLE ${tables.messages}
          ADD COLUMN quote_citations_json TEXT`,
         );
@@ -2826,16 +2820,16 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
         "interrupted",
         "interrupted INTEGER",
       );
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `CREATE INDEX IF NOT EXISTS ${tables.messagesIndex}
        ON ${tables.messages} (conversation_key, timestamp, id)`,
       );
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `CREATE INDEX IF NOT EXISTS ${tables.messagesIdIndex}
        ON ${tables.messages} (conversation_id, timestamp, id)`,
       );
 
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `CREATE TABLE IF NOT EXISTS ${tables.catalog} (
         conversation_id TEXT,
         conversation_instance_id TEXT,
@@ -2859,7 +2853,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
         effort TEXT
       )`,
       );
-      const conversationColumns = (await Zotero.DB.queryAsync(
+      const conversationColumns = (await getPluginDb().queryAsync(
         `PRAGMA table_info(${tables.catalog})`,
       )) as Array<{ name?: unknown }> | undefined;
       await ensureCatalogColumns(conversationColumns);
@@ -2867,15 +2861,15 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
       if (!conversationIDTransitionAlreadyApplied) {
         await backfillConversationTimestamps();
       }
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `CREATE INDEX IF NOT EXISTS ${tables.kindIndex}
        ON ${tables.catalog} (library_id, kind, paper_item_id, updated_at DESC, conversation_key DESC)`,
       );
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `CREATE INDEX IF NOT EXISTS ${tables.activityIndex}
        ON ${tables.catalog} (library_id, kind, paper_item_id, last_activity_at DESC, updated_at DESC, conversation_key DESC)`,
       );
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `CREATE UNIQUE INDEX IF NOT EXISTS ${tables.idIndex}
        ON ${tables.catalog} (conversation_id)`,
       );
@@ -3045,17 +3039,17 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
             profileSignature: config.profileSignature(),
           }),
       );
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `CREATE INDEX IF NOT EXISTS ${tables.messages}_blank_inst_idx
          ON ${tables.messages} (conversation_key)
          WHERE conversation_instance_id IS NULL OR TRIM(conversation_instance_id) = ''`,
       );
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `CREATE INDEX IF NOT EXISTS ${tables.messages}_blank_cid_idx
          ON ${tables.messages} (conversation_key)
          WHERE conversation_id IS NULL OR TRIM(conversation_id) = ''`,
       );
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `UPDATE ${tables.messages}
        SET conversation_instance_id = (
          SELECT c.conversation_instance_id
@@ -3101,7 +3095,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
     if (!ledger || ledger.retiredAt || ledger.instanceID !== instanceID) {
       throw new ConversationRetiredError(key, instanceID);
     }
-    const rows = (await Zotero.DB.queryAsync(
+    const rows = (await getPluginDb().queryAsync(
       `SELECT conversation_id AS conversationID
      FROM ${tables.catalog}
      WHERE conversation_key = ?
@@ -3162,7 +3156,7 @@ export function createRuntimeConversationStore(config: RuntimeStoreConfig) {
     if (!normalizedKey || !isStoreConversationKey(normalizedKey)) return 0;
     const selector =
       await resolveRepairingMessageConversationSelector(normalizedKey);
-    const rows = (await Zotero.DB.queryAsync(
+    const rows = (await getPluginDb().queryAsync(
       `SELECT timestamp
      FROM ${tables.messages}
      WHERE ${selector.whereSql}

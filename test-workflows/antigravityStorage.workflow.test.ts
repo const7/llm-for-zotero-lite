@@ -1,3 +1,5 @@
+import "./hostSurfaceBootstrap";
+import { getTestPluginDb } from "./helpers/pluginDatabase";
 import { assert } from "chai";
 import { config } from "../package.json";
 import { getRuntimeKindKeyBand } from "../src/shared/conversationKeySpace";
@@ -36,7 +38,7 @@ describe("workflow: Antigravity storage", function () {
   let enablePrefBefore: unknown;
 
   function storage() {
-    const api = (Zotero as any).LLMForZotero?.api?.workflowTest;
+    const api = (Zotero as any).LLMForZoteroLite?.api?.workflowTest;
     if (!api?.antigravityStorage) {
       throw new Error("Workflow test harness is not installed");
     }
@@ -49,7 +51,7 @@ describe("workflow: Antigravity storage", function () {
   }
 
   async function rows(sql: string, params: unknown[] = []): Promise<any[]> {
-    return (await Zotero.DB.queryAsync(sql, params)) || [];
+    return (await getTestPluginDb().queryAsync(sql, params)) || [];
   }
 
   async function tableSql(table: string): Promise<string> {
@@ -120,19 +122,19 @@ describe("workflow: Antigravity storage", function () {
       [table],
     );
     const backup = `${table}__test_old_schema`;
-    await Zotero.DB.executeTransaction(async () => {
-      await Zotero.DB.queryAsync(`DROP TABLE IF EXISTS ${backup}`);
-      await Zotero.DB.queryAsync(
+    await getTestPluginDb().executeTransaction(async () => {
+      await getTestPluginDb().queryAsync(`DROP TABLE IF EXISTS ${backup}`);
+      await getTestPluginDb().queryAsync(
         `CREATE TABLE ${backup} AS SELECT * FROM ${table}`,
       );
-      await Zotero.DB.queryAsync(`DROP TABLE ${table}`);
-      await Zotero.DB.queryAsync(oldSql);
-      await Zotero.DB.queryAsync(
+      await getTestPluginDb().queryAsync(`DROP TABLE ${table}`);
+      await getTestPluginDb().queryAsync(oldSql);
+      await getTestPluginDb().queryAsync(
         `INSERT INTO ${table} SELECT * FROM ${backup}`,
       );
-      await Zotero.DB.queryAsync(`DROP TABLE ${backup}`);
+      await getTestPluginDb().queryAsync(`DROP TABLE ${backup}`);
       for (const dependent of dependents) {
-        await Zotero.DB.queryAsync(String(dependent.sql));
+        await getTestPluginDb().queryAsync(String(dependent.sql));
       }
     });
   }
@@ -144,12 +146,12 @@ describe("workflow: Antigravity storage", function () {
   async function setAsideAntigravityRows(): Promise<void> {
     for (const table of CONVERSATION_SYSTEM_CHECK_TABLES) {
       const aside = `${table}__test_set_aside`;
-      await Zotero.DB.executeTransaction(async () => {
-        await Zotero.DB.queryAsync(`DROP TABLE IF EXISTS ${aside}`);
-        await Zotero.DB.queryAsync(
+      await getTestPluginDb().executeTransaction(async () => {
+        await getTestPluginDb().queryAsync(`DROP TABLE IF EXISTS ${aside}`);
+        await getTestPluginDb().queryAsync(
           `CREATE TABLE ${aside} AS SELECT * FROM ${table} WHERE system = 'antigravity'`,
         );
-        await Zotero.DB.queryAsync(
+        await getTestPluginDb().queryAsync(
           `DELETE FROM ${table} WHERE system = 'antigravity'`,
         );
       });
@@ -159,11 +161,11 @@ describe("workflow: Antigravity storage", function () {
   async function restoreAntigravityRows(): Promise<void> {
     for (const table of CONVERSATION_SYSTEM_CHECK_TABLES) {
       const aside = `${table}__test_set_aside`;
-      await Zotero.DB.executeTransaction(async () => {
-        await Zotero.DB.queryAsync(
+      await getTestPluginDb().executeTransaction(async () => {
+        await getTestPluginDb().queryAsync(
           `INSERT OR IGNORE INTO ${table} SELECT * FROM ${aside}`,
         );
-        await Zotero.DB.queryAsync(`DROP TABLE ${aside}`);
+        await getTestPluginDb().queryAsync(`DROP TABLE ${aside}`);
       });
     }
   }
@@ -172,14 +174,14 @@ describe("workflow: Antigravity storage", function () {
     for (const table of CONVERSATION_SYSTEM_CHECK_TABLES) {
       await restoreOldSchema(table);
     }
-    await Zotero.DB.queryAsync(
+    await getTestPluginDb().queryAsync(
       `DELETE FROM ${CONVERSATION_SCHEMA_MIGRATIONS_TABLE} WHERE id = ?`,
       [CONVERSATION_SYSTEM_CHECK_MIGRATION_ID],
     );
   }
 
   async function insertAntigravityRegistryRow(id: string): Promise<void> {
-    await Zotero.DB.queryAsync(
+    await getTestPluginDb().queryAsync(
       `INSERT INTO ${CONVERSATION_REGISTRY_TABLE}
         (instance_id, conversation_id, legacy_conversation_key, system, kind,
          profile_signature, library_id, created_at, updated_at)
@@ -269,7 +271,7 @@ describe("workflow: Antigravity storage", function () {
 
     const id = `accepted-${Date.now()}`;
     await insertAntigravityRegistryRow(id);
-    await Zotero.DB.queryAsync(
+    await getTestPluginDb().queryAsync(
       `DELETE FROM ${CONVERSATION_REGISTRY_TABLE} WHERE conversation_id = ?`,
       [id],
     );
@@ -320,7 +322,7 @@ describe("workflow: Antigravity storage", function () {
     );
     assert.include(await storage().listGlobalConversationKeys(libraryID), key);
     await storage().deleteConversation(key);
-    await Zotero.DB.queryAsync(
+    await getTestPluginDb().queryAsync(
       `DELETE FROM ${CONVERSATION_REGISTRY_TABLE} WHERE legacy_conversation_key = ?`,
       [key],
     );

@@ -57,11 +57,11 @@ const CARD_GAP = 6;
 
 describe("workflow: task progress", function () {
   this.timeout(240000);
-  const layoutPref = "extensions.zotero.llmforzotero.sidebarLayout";
+  const layoutPref = "extensions.zotero.llmforzoterolite.sidebarLayout";
   // Reads are recorded in Agent mode; plain chat lists the scope only.
   const agentPrefs: Array<[string, unknown]> = [
-    ["extensions.zotero.llmforzotero.enableAgentMode", true],
-    ["extensions.zotero.llmforzotero.lastUsedRuntimeMode", "agent"],
+    ["extensions.zotero.llmforzoterolite.enableAgentMode", true],
+    ["extensions.zotero.llmforzoterolite.lastUsedRuntimeMode", "agent"],
   ];
   const savedAgentPrefs = new Map<string, unknown>();
   let api: WorkflowTestApi;
@@ -242,7 +242,7 @@ describe("workflow: task progress", function () {
   }> {
     await api.openStandaloneForItem(paperId(0));
     await api.clickStandaloneTab("paper");
-    const standalone = (Zotero as any).LLMForZotero.data.standaloneWindow;
+    const standalone = (Zotero as any).LLMForZoteroLite.data.standaloneWindow;
     const root = () =>
       standalone.document.querySelector(
         ".llm-standalone-content #llm-main",
@@ -1891,7 +1891,7 @@ describe("workflow: task progress", function () {
 
   before(async function () {
     assert.include(Zotero.DataDirectory.dir, ".scaffold/test/data");
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     win = Zotero.getMainWindow();
     // A window tall enough that a four-paper list fits above the chat strip

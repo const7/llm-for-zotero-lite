@@ -1,3 +1,4 @@
+import { getTestPluginDb } from "../../test-workflows/helpers/pluginDatabase";
 /**
  * Live: the built-in agent's subagent (the "reader") reads the papers of a
  * folder question, on the model the user picked for it.
@@ -28,7 +29,7 @@ import type {
 
 declare const Zotero: any;
 
-const PREF_PREFIX = "extensions.zotero.llmforzotero";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite";
 const MAIN_ENTRY_ID = "live-main-model";
 const SUBAGENT_ENTRY_ID = "live-subagent-model";
 const TURN_TIMEOUT_MS = 900_000;
@@ -75,7 +76,7 @@ async function withPrefs<T>(
 async function latestRunId(conversationKey: number): Promise<string> {
   const deadline = Date.now() + 60_000;
   for (;;) {
-    const rows = await Zotero.DB.queryAsync(
+    const rows = await getTestPluginDb().queryAsync(
       "SELECT run_id, status FROM llm_for_zotero_agent_runs WHERE conversation_key = ? ORDER BY created_at DESC LIMIT 1",
       [conversationKey],
     );
@@ -149,7 +150,7 @@ describe("live: the built-in agent's subagent reads the papers", function () {
     assert.isOk(subagent, "the live profile has a Codex Direct provider");
     assert.notEqual(main!.model, subagent!.model, "two different models");
 
-    const api = Zotero.LLMForZotero.api.workflowTest as WorkflowTestApi;
+    const api = Zotero.LLMForZoteroLite.api.workflowTest as WorkflowTestApi;
     await api.reset();
     const fixtures: WorkflowTestFixture[] = [];
     let collection: any = null;
@@ -243,7 +244,7 @@ describe("live: the built-in agent's subagent reads the papers", function () {
 
           const runId = await latestRunId(conversationKey);
           assert.isNotEmpty(runId, "the turn has an agent run");
-          const trace = (await Zotero.LLMForZotero.api.agent.getRunTrace(
+          const trace = (await Zotero.LLMForZoteroLite.api.agent.getRunTrace(
             runId,
           )) as { events?: unknown[] } | null;
           const models = readerModels(trace?.events || []);

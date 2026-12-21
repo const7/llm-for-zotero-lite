@@ -9,9 +9,9 @@ describe("workflow: DeepSeek figure input defaults", function () {
   this.timeout(30000);
 
   it("enables figures for new models and preserves explicit Text only through model switches", async function () {
-    const api = (Zotero as any).LLMForZotero.api
+    const api = (Zotero as any).LLMForZoteroLite.api
       .workflowTest as WorkflowTestApi;
-    const prefix = "extensions.zotero.llmforzotero.";
+    const prefix = "extensions.zotero.llmforzoterolite.";
     const scenarios = [
       {
         id: "official",

@@ -1,3 +1,5 @@
+import "./hostSurfaceBootstrap";
+import { getTestPluginDb } from "./helpers/pluginDatabase";
 /**
  * A v1 plan-document database across a real Zotero restart. The `seed` phase
  * replaces this build's document tables with the v1 shape (no origin_kind)
@@ -97,7 +99,7 @@ describe("workflow: plan document store upgrade across a Zotero restart", functi
     await Zotero.uiReadyPromise;
     for (
       let waited = 0;
-      waited < 100 && !Zotero.LLMForZotero?.api?.workflowTest;
+      waited < 100 && !Zotero.LLMForZoteroLite?.api?.workflowTest;
       waited += 1
     )
       await Zotero.Promise.delay(100);
@@ -113,8 +115,8 @@ describe("workflow: plan document store upgrade across a Zotero restart", functi
       "never rewrite the user's own library",
     );
     const q = (sql: string, params?: unknown[]) =>
-      Zotero.DB.queryAsync(sql, params);
-    await Zotero.DB.executeTransaction(async () => {
+      getTestPluginDb().queryAsync(sql, params);
+    await getTestPluginDb().executeTransaction(async () => {
       for (const table of [
         PLAN_DOCUMENTS_TABLE,
         PLAN_DOCUMENT_COVERAGE_TABLE,
@@ -216,7 +218,7 @@ describe("workflow: plan document store upgrade across a Zotero restart", functi
   it("verify phase: the plugin's startup migrated the v1 documents and kept every value", async function () {
     if (upgradePhase() !== "verify") this.skip();
     await waitForPlugin();
-    const columns = (await Zotero.DB.queryAsync(
+    const columns = (await getTestPluginDb().queryAsync(
       `PRAGMA table_info(${PLAN_DOCUMENTS_TABLE})`,
     )) as Array<{ name: string }>;
     assert.include(
@@ -224,14 +226,14 @@ describe("workflow: plan document store upgrade across a Zotero restart", functi
       "origin_kind",
       "startup added origin_kind",
     );
-    const rows = (await Zotero.DB.queryAsync(
+    const rows = (await getTestPluginDb().queryAsync(
       `SELECT document_id AS documentId, origin_kind AS originKind
        FROM ${PLAN_DOCUMENTS_TABLE}`,
     )) as Array<{ documentId: string; originKind: string }>;
     assert.lengthOf(rows, 1);
     assert.equal(rows[0].documentId, document.documentId);
     assert.equal(rows[0].originKind, "planned");
-    const leftover = (await Zotero.DB.queryAsync(
+    const leftover = (await getTestPluginDb().queryAsync(
       `SELECT name FROM sqlite_master WHERE name = ?`,
       [`${PLAN_DOCUMENTS_TABLE}_v1_migration`],
     )) as unknown[];
@@ -260,7 +262,7 @@ describe("workflow: plan document store upgrade across a Zotero restart", functi
       actionState,
     );
     // Clean up the rows so the data folder holds no fixture.
-    await Zotero.DB.queryAsync(
+    await getTestPluginDb().queryAsync(
       `DELETE FROM ${PLAN_DOCUMENTS_TABLE} WHERE document_id = ?`,
       [document.documentId],
     );
@@ -270,8 +272,9 @@ describe("workflow: plan document store upgrade across a Zotero restart", functi
       PLAN_DOCUMENT_OWNERS_TABLE,
       PLAN_DOCUMENT_ACTION_STATE_TABLE,
     ])
-      await Zotero.DB.queryAsync(`DELETE FROM ${table} WHERE document_id = ?`, [
-        document.documentId,
-      ]);
+      await getTestPluginDb().queryAsync(
+        `DELETE FROM ${table} WHERE document_id = ?`,
+        [document.documentId],
+      );
   });
 });

@@ -17,7 +17,7 @@ import type {
   WorkflowTestFixture,
 } from "../src/modules/contextPanel/workflowTestTypes";
 
-const LAYOUT_PREF = "extensions.zotero.llmforzotero.sidebarLayout";
+const LAYOUT_PREF = "extensions.zotero.llmforzoterolite.sidebarLayout";
 const THEME_PREF = "browser.theme.toolbar-theme";
 const XHTML = "http://www.w3.org/1999/xhtml";
 /** A pixel is ink when one colour channel is this far from the background. */
@@ -371,7 +371,7 @@ describe("workflow: plugin section head matches the native heads", function () {
 
   before(async function () {
     assert.include(Zotero.DataDirectory.dir, ".scaffold/test/data");
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     win = Zotero.getMainWindow();
     for (const key of [LAYOUT_PREF, THEME_PREF]) {

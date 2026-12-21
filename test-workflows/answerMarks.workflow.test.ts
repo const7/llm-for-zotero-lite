@@ -1,3 +1,5 @@
+import "./hostSurfaceBootstrap";
+import { getTestPluginDb } from "./helpers/pluginDatabase";
 import { assert } from "chai";
 import type { WorkflowTestApi } from "../src/modules/contextPanel/workflowTestTypes";
 import { usePlainChatMode } from "./helpers/plainChatMode";
@@ -10,7 +12,8 @@ describe("workflow: answer highlights", function () {
       Zotero.DataDirectory.dir.replace(/\\/g, "/"),
       ".scaffold/test/data",
     );
-    const api: WorkflowTestApi = (Zotero as any).LLMForZotero.api.workflowTest;
+    const api: WorkflowTestApi = (Zotero as any).LLMForZoteroLite.api
+      .workflowTest;
     await api.reset();
     const fixture = await api.createPaperWithPdfFixture({
       title: "Highlight test",
@@ -189,7 +192,7 @@ describe("workflow: answer highlights", function () {
         turn.assistantTimestamp,
       );
       await api.sweepPendingDeletionsAsRestart();
-      const rows = await Zotero.DB.queryAsync(
+      const rows = await getTestPluginDb().queryAsync(
         "SELECT answer_highlights_json FROM llm_for_zotero_chat_messages WHERE conversation_key=? AND timestamp=? AND role='assistant'",
         [turn.conversationKey, turn.assistantTimestamp],
       );

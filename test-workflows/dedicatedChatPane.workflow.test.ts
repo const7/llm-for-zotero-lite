@@ -10,7 +10,7 @@ describe("workflow: dedicated native chat pane", function () {
     ReturnType<WorkflowTestApi["createPaperWithPdfFixture"]>
   >[];
   const readers: any[] = [];
-  const layoutPref = "extensions.zotero.llmforzotero.sidebarLayout";
+  const layoutPref = "extensions.zotero.llmforzoterolite.sidebarLayout";
   let originalLayout: unknown;
 
   async function until(check: () => boolean, message: string) {
@@ -245,7 +245,7 @@ describe("workflow: dedicated native chat pane", function () {
   before(async function () {
     // Native runner always launches an isolated .scaffold/test profile/data.
     assert.include(Zotero.DataDirectory.dir, ".scaffold/test/data");
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     originalLayout = Zotero.Prefs.get(layoutPref, true);
     Zotero.Prefs.set(layoutPref, "independent", true);
@@ -711,7 +711,7 @@ describe("workflow: dedicated native chat pane", function () {
 
   it("switches sidebar layout from Customization without replacing the chat", async function () {
     let preferences: any;
-    const prefKey = "extensions.zotero.llmforzotero.sidebarLayout";
+    const prefKey = "extensions.zotero.llmforzoterolite.sidebarLayout";
     const original = Zotero.Prefs.get(prefKey, true);
     const details = await openChatPane();
     const section = details.querySelector(".llm-dedicated-chat-pane");
@@ -888,7 +888,7 @@ describe("workflow: dedicated native chat pane", function () {
     );
   });
   it("keeps stacked reader contexts and disables the empty library rail", async function () {
-    const key = "extensions.zotero.llmforzotero.sidebarLayout";
+    const key = "extensions.zotero.llmforzoterolite.sidebarLayout";
     try {
       Zotero.Prefs.set(key, "stacked", true);
       await clickPane("llm-context-panel");

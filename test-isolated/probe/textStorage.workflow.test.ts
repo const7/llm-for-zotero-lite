@@ -1,5 +1,6 @@
-// Probe (stage-2 storage rules): what Zotero's database gives back for text
-// that holds U+0000 or an unpaired surrogate. No model calls, no user library.
+import { getTestPluginDb } from "../../test-workflows/helpers/pluginDatabase";
+// Probe (stage-2 storage rules): what the plugin's private database gives back
+// for text with U+0000 or an unpaired surrogate. No model calls or user library.
 import { assert } from "chai";
 
 declare const Zotero: any;
@@ -15,20 +16,21 @@ describe("probe: unusual characters in stored text", function () {
       this.skip();
       return;
     }
-    await Zotero.DB.queryAsync(
-      "CREATE TABLE IF NOT EXISTS llm_probe_text (id INTEGER PRIMARY KEY, x TEXT)",
+    await getTestPluginDb().queryAsync(
+      "CREATE TEMP TABLE IF NOT EXISTS llm_probe_text (id INTEGER PRIMARY KEY, x TEXT)",
     );
     const samples = ["plain", "a\u0000b", "\u0000", "a\ud800b", "end\u0000"];
     const results: unknown[] = [];
     for (const [id, sample] of samples.entries()) {
-      await Zotero.DB.queryAsync(
+      await getTestPluginDb().queryAsync(
         "INSERT OR REPLACE INTO llm_probe_text (id, x) VALUES (?, ?)",
         [id, sample],
       );
-      const rows = await Zotero.DB.queryAsync(
-        "SELECT x, LENGTH(x) AS n, HEX(x) AS h FROM llm_probe_text WHERE id = ?",
-        [id],
-      );
+      const rows =
+        (await getTestPluginDb().queryAsync(
+          "SELECT x, LENGTH(x) AS n, HEX(x) AS h FROM llm_probe_text WHERE id = ?",
+          [id],
+        )) || [];
       results.push({
         saved: JSON.stringify(sample),
         loaded: JSON.stringify(rows[0].x),
@@ -37,7 +39,7 @@ describe("probe: unusual characters in stored text", function () {
         hex: rows[0].h,
       });
     }
-    await Zotero.DB.queryAsync("DROP TABLE llm_probe_text");
+    await getTestPluginDb().queryAsync("DROP TABLE llm_probe_text");
     await IOUtils.writeUTF8(
       PathUtils.join(Zotero.DataDirectory.dir, "text-probe.json"),
       JSON.stringify(results, null, 2),

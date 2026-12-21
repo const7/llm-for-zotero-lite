@@ -2298,7 +2298,7 @@ let currentLocale: string = "auto";
 export function initI18n(): void {
   try {
     const pref = Zotero.Prefs.get(
-      "extensions.zotero.llmforzotero.locale",
+      "extensions.zotero.llmforzoterolite.locale",
       true,
     );
     currentLocale = typeof pref === "string" ? pref : "auto";

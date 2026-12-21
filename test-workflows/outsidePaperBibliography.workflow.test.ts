@@ -1,3 +1,5 @@
+import "./hostSurfaceBootstrap";
+import { getTestPluginDb } from "./helpers/pluginDatabase";
 import { assert } from "chai";
 import type { OutsidePaperRecord } from "../src/agent/context/outsidePaperRecords";
 import {
@@ -41,7 +43,7 @@ describe("workflow: outside-paper bibliography", function () {
   const temporaryPaths: string[] = [];
 
   beforeEach(async function () {
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     paper = new Zotero.Item("journalArticle");
     paper.libraryID = Zotero.Libraries.userLibraryID;
@@ -65,7 +67,7 @@ describe("workflow: outside-paper bibliography", function () {
         Zotero.Items.getByLibraryAndKey(binding.libraryID, binding.itemKey);
       if (saved) await saved.eraseTx();
     }
-    await Zotero.DB.executeTransaction(() =>
+    await getTestPluginDb().executeTransaction(() =>
       clearPlanDocumentConversationRowsInTransaction(paper.id),
     );
     await paper.eraseTx();

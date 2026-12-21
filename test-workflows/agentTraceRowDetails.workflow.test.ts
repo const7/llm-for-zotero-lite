@@ -20,7 +20,7 @@ describe("workflow: activity step details", function () {
   let runCounter = 0;
 
   before(function () {
-    api = (Zotero as any).LLMForZotero.api.workflowTest as WorkflowTestApi;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest as WorkflowTestApi;
   });
 
   beforeEach(function () {

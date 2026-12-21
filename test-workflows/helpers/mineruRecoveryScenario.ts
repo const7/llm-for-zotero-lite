@@ -42,10 +42,10 @@ export type RecoveryRecord = {
   interruptedChunk?: number;
 };
 composeRetrievalCandidateInvalidation();
-const prefix = "extensions.zotero.llmforzotero.";
+const prefix = "extensions.zotero.llmforzoterolite.";
 
 async function run(record: RecoveryRecord, stop: boolean) {
-  const toolkit = (Zotero as any).LLMForZotero.data.ztoolkit;
+  const toolkit = (Zotero as any).LLMForZoteroLite.data.ztoolkit;
   const originalToolkit = (globalThis as any).ztoolkit;
   const getGlobal = toolkit.getGlobal;
   const request = Zotero.HTTP.request;
@@ -293,7 +293,7 @@ export async function verifyRecoveryScenario(
   const enabled = Zotero.Prefs.get(prefix + "mineruEnabled", true);
   Zotero.Prefs.set(prefix + "mineruEnabled", true, true);
   const original = (globalThis as any).ztoolkit;
-  (globalThis as any).ztoolkit = (Zotero as any).LLMForZotero.data.ztoolkit;
+  (globalThis as any).ztoolkit = (Zotero as any).LLMForZoteroLite.data.ztoolkit;
   try {
     invalidateCachedContextText(record.id);
     await ensurePDFTextCached(Zotero.Items.get(record.id), {

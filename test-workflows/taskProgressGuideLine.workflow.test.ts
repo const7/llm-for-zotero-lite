@@ -39,8 +39,8 @@ describe("workflow: task progress guide line under the check", function () {
   let collection: Zotero.Collection;
   let fixture: WorkflowTestFixture;
   const prefs: Array<[string, unknown]> = [
-    ["extensions.zotero.llmforzotero.enableAgentMode", true],
-    ["extensions.zotero.llmforzotero.lastUsedRuntimeMode", "agent"],
+    ["extensions.zotero.llmforzoterolite.enableAgentMode", true],
+    ["extensions.zotero.llmforzoterolite.lastUsedRuntimeMode", "agent"],
   ];
   const saved = new Map<string, unknown>();
 
@@ -52,7 +52,7 @@ describe("workflow: task progress guide line under the check", function () {
 
   before(async function () {
     assert.include(Zotero.DataDirectory.dir, ".scaffold/test/data");
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     for (const [name, value] of prefs) {
       saved.set(name, Zotero.Prefs.get(name, true));
@@ -418,7 +418,7 @@ describe("workflow: task progress guide line under the check", function () {
     await api.openStandaloneForItem(fixture.parentItemId);
     await api.resizeStandaloneWindow(1300, 860);
     await api.clickStandaloneTab("open");
-    const win = (Zotero as any).LLMForZotero.data.standaloneWindow as any;
+    const win = (Zotero as any).LLMForZoteroLite.data.standaloneWindow as any;
     const root = () =>
       win.document.querySelector(
         ".llm-standalone-content #llm-main",

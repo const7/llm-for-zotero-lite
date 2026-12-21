@@ -1,6 +1,6 @@
 import { assert } from "chai";
 
-const key = "extensions.zotero.llmforzotero.mineruMaxAutoPages";
+const key = "extensions.zotero.llmforzoterolite.mineruMaxAutoPages";
 const selector = "#llmforzotero-mineru-max-auto-pages-preset";
 
 async function waitFor(condition: () => boolean) {
@@ -79,7 +79,7 @@ describe("workflow: MinerU page-limit selection", function () {
   this.timeout(30000);
   it("preserves custom limits, saves every preset, and restores Unlimited after reopening", async function () {
     const previous = Zotero.Prefs.get(key, true);
-    const enabledKey = "extensions.zotero.llmforzotero.mineruEnabled";
+    const enabledKey = "extensions.zotero.llmforzoterolite.mineruEnabled";
     const previousEnabled = Zotero.Prefs.get(enabledKey, true);
     let win: Window | undefined;
     try {

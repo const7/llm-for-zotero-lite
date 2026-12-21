@@ -46,7 +46,7 @@ describe("live model PDF annotation", function () {
       { relativePath: "full.md", data: new TextEncoder().encode(markdown) },
     ]);
     await writeMineruSourceProvenanceForAttachment(attachment);
-    const api = Zotero.LLMForZotero.api.agent;
+    const api = Zotero.LLMForZoteroLite.api.agent;
     const calls: Array<{ name: string; args: any }> = [];
     const receipts: any[] = [];
     const errors: string[] = [];

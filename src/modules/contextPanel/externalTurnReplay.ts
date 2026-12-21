@@ -1,3 +1,4 @@
+import { getPluginDb } from "../../core/zoteroDb";
 /**
  * Workflow-test fixture: one Claude Code turn through the real panel, agent
  * engine, and external-runtime turn host, against a scripted bridge.
@@ -899,7 +900,7 @@ export async function exerciseClaudeBridgeTurn(
       });
       // Not due for an hour, so the background worker cannot finish the
       // drop before the next turn: that turn must start fresh on its own.
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `UPDATE ${CONVERSATION_CLEANUP_JOBS_TABLE} SET next_attempt_at = ? WHERE conversation_key = ?`,
         [Date.now() + 60 * 60 * 1000, key],
       );
@@ -1053,10 +1054,12 @@ export async function exerciseClaudeBridgeTurn(
       scenario.plantPendingDrop ||
       scenario.holdSessionInfo
     ) {
-      await Zotero.DB.queryAsync(
-        `DELETE FROM ${CONVERSATION_CLEANUP_JOBS_TABLE} WHERE conversation_key = ?`,
-        [key],
-      ).catch(() => undefined);
+      await getPluginDb()
+        .queryAsync(
+          `DELETE FROM ${CONVERSATION_CLEANUP_JOBS_TABLE} WHERE conversation_key = ?`,
+          [key],
+        )
+        .catch(() => undefined);
     }
     restoreFetch();
     setNativeZoteroMcpToolsEnabled(mcpBefore);

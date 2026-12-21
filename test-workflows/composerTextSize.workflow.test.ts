@@ -15,7 +15,7 @@ declare const Zotero: any;
 
 describe("workflow: composer text size menu", function () {
   this.timeout(90_000);
-  const FONT_PREF = "extensions.zotero.llmforzotero.panelFontScale";
+  const FONT_PREF = "extensions.zotero.llmforzoterolite.panelFontScale";
   let api: WorkflowTestApi;
   let win: any;
   let fixture: Awaited<
@@ -27,7 +27,7 @@ describe("workflow: composer text size menu", function () {
     "messageParagraphSpacing",
     "messageWordSpacing",
     "messageFontFamily",
-  ].map((key) => `extensions.zotero.llmforzotero.${key}`);
+  ].map((key) => `extensions.zotero.llmforzoterolite.${key}`);
   const savedTypography = new Map<string, unknown>();
   let savedPaneWidth = "";
 
@@ -115,7 +115,7 @@ describe("workflow: composer text size menu", function () {
   }
 
   before(async function () {
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     win = Zotero.getMainWindow();
     savedFontScale = Zotero.Prefs.get(FONT_PREF, true);

@@ -1,3 +1,5 @@
+import "./hostSurfaceBootstrap";
+import { getTestPluginDb } from "./helpers/pluginDatabase";
 import { assert } from "chai";
 import { assertStandaloneTitles } from "./helpers/standaloneTitles";
 import {
@@ -28,7 +30,7 @@ import {
 
 declare const Zotero: any;
 
-const PREF_PREFIX = "extensions.zotero.llmforzotero.";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite.";
 const API_BASE = "https://workflow-standalone-side-panel.invalid/v1";
 const GROUP_ID = "workflow-side-panel-group";
 const ENTRY_ID = "workflow-side-panel-model";
@@ -46,7 +48,7 @@ const SAVED_PREF_KEYS = [
 ];
 
 function getWorkflowTestApi(): WorkflowTestApi {
-  const api = (Zotero as any).LLMForZotero?.api?.workflowTest;
+  const api = (Zotero as any).LLMForZoteroLite?.api?.workflowTest;
   assert.isOk(api, "workflow test API should be installed");
   return api as WorkflowTestApi;
 }
@@ -108,7 +110,7 @@ describe("workflow: standalone side panel", function () {
   }
 
   const standaloneWin = (): Window | null => {
-    const win = (Zotero as any).LLMForZotero?.data?.standaloneWindow as
+    const win = (Zotero as any).LLMForZoteroLite?.data?.standaloneWindow as
       | Window
       | undefined;
     return win && !win.closed ? win : null;
@@ -527,7 +529,7 @@ describe("workflow: standalone side panel", function () {
     const markListed = (key: number, title: string) =>
       // History lists chats with a user turn; a real send counts it, the
       // seed does not, so count it here (and give the chat its title).
-      Zotero.DB.queryAsync(
+      getTestPluginDb().queryAsync(
         `UPDATE llm_for_zotero_paper_conversations
             SET user_turn_count = 1, title = ?, last_activity_at = ?
           WHERE conversation_key = ?`,

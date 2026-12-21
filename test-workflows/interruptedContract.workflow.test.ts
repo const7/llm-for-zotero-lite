@@ -4,7 +4,7 @@ import type { WorkflowTestApi } from "../src/modules/contextPanel/workflowTestTy
 describe("workflow: an interrupted run's legacy action contract", function () {
   this.timeout(60000);
   it("does not reach the next turn, its tool, or its model", async function () {
-    const api = (Zotero as any).LLMForZotero.api
+    const api = (Zotero as any).LLMForZoteroLite.api
       .workflowTest as WorkflowTestApi;
     const suffix = Date.now();
     const legacyRunId = `legacy-run-${suffix}`;

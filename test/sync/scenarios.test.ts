@@ -950,7 +950,7 @@ describe("sync scenarios", function () {
       await world.settle();
       assert.equal(
         await B.call("pref", {
-          name: "extensions.zotero.llmforzotero.tavilyApiKey",
+          name: "extensions.zotero.llmforzoterolite.tavilyApiKey",
         }),
         undefined,
       );
@@ -959,7 +959,7 @@ describe("sync scenarios", function () {
       await world.settle();
       assert.equal(
         await B.call("pref", {
-          name: "extensions.zotero.llmforzotero.tavilyApiKey",
+          name: "extensions.zotero.llmforzoterolite.tavilyApiKey",
         }),
         undefined,
       );
@@ -968,7 +968,7 @@ describe("sync scenarios", function () {
       await world.settle();
       assert.equal(
         await B.call("pref", {
-          name: "extensions.zotero.llmforzotero.tavilyApiKey",
+          name: "extensions.zotero.llmforzoterolite.tavilyApiKey",
         }),
         "key-from-A",
       );
@@ -1372,7 +1372,7 @@ describe("sync scenarios", function () {
         JSON.parse(
           String(
             (await A.call("pref", {
-              name: "extensions.zotero.llmforzotero.syncPeers",
+              name: "extensions.zotero.llmforzoterolite.syncPeers",
             })) || "{}",
           ),
         ),
@@ -1540,7 +1540,7 @@ describe("sync scenarios", function () {
         JSON.parse(
           String(
             (await A.call("pref", {
-              name: "extensions.zotero.llmforzotero.syncPeers",
+              name: "extensions.zotero.llmforzoterolite.syncPeers",
             })) || "{}",
           ),
         ),

@@ -6,7 +6,7 @@ import {
 
 declare const Zotero: any;
 
-const PREF_PREFIX = "extensions.zotero.llmforzotero";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite";
 
 /**
  * Does the agent actually *behave* agentically against a real library?
@@ -54,7 +54,7 @@ describe("live agentic library operations", function () {
     userText: string,
     extra: Record<string, unknown> = {},
   ) {
-    const api = Zotero.LLMForZotero?.api?.agent;
+    const api = Zotero.LLMForZoteroLite?.api?.agent;
     assert.isOk(api, "agent API must be installed");
     const toolCalls: Array<{ name: string; args: unknown }> = [];
     const confirmations: string[] = [];

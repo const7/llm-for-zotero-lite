@@ -7,7 +7,7 @@
  * - every `pref("name", …)` in addon/prefs.js;
  * - every name the source spells out in one of the forms below, which covers
  *   the preferences that have no default in addon/prefs.js:
- *     `${config.prefsPrefix}.name`, "extensions.zotero.llmforzotero.name",
+ *     `${config.prefsPrefix}.name`, "extensions.zotero.llmforzoterolite.name",
  *     somePrefHelper("name"), and a constant whose name contains PREF
  *     (`const LAST_RUNTIME_MODE_PREF_KEY = "lastUsedRuntimeMode"`).
  *
@@ -28,9 +28,10 @@ import {
   PREF_SYNC_CLASSES,
 } from "../src/services/sync/prefClassification";
 
-const PREF_PREFIX = "extensions.zotero.llmforzotero";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite";
 /** A second branch with full names, classified in INTERNAL_PREF_SYNC_CLASSES. */
-const INTERNAL_PREF = /["'`](extensions\.zotero\.llmForZotero\.[A-Za-z0-9_]+)/g;
+const INTERNAL_PREF =
+  /["'`](extensions\.zotero\.llmForZoteroLite\.[A-Za-z0-9_]+)/g;
 
 /** Helpers that take a preference VALUE, not a name, as first argument. */
 const VALUE_ARGUMENT_HELPERS = new Set(["setConversationSystemPref"]);

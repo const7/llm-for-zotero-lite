@@ -43,7 +43,7 @@ describe("workflow: paper_read reads an MD paper's Markdown however the call nam
 
   before(async function () {
     assert.include(Zotero.DataDirectory.dir, ".scaffold/test/data");
-    api = Zotero.LLMForZotero.api.workflowTest;
+    api = Zotero.LLMForZoteroLite.api.workflowTest;
     await api.reset();
     libraryID = Zotero.Libraries.userLibraryID;
     fixture = await api.createPaperWithPdfFixture({

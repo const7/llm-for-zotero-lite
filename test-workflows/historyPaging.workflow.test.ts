@@ -1,3 +1,5 @@
+import "./hostSurfaceBootstrap";
+import { getTestPluginDb } from "./helpers/pluginDatabase";
 import { assert } from "chai";
 import type {
   WorkflowTestApi,
@@ -23,7 +25,7 @@ const NEWER_CHATS = 55;
 const YEAR_AGO = Date.now() - 365 * 24 * 60 * 60 * 1000;
 
 function getWorkflowTestApi(): WorkflowTestApi {
-  const api = (Zotero as any).LLMForZotero?.api?.workflowTest;
+  const api = (Zotero as any).LLMForZoteroLite?.api?.workflowTest;
   assert.isOk(api, "workflow test API should be installed");
   return api as WorkflowTestApi;
 }
@@ -56,7 +58,7 @@ describe("workflow: history lists show older chats a page at a time", function (
       assistantText: "Old answer.",
     });
     seeded.push(oldChat);
-    await Zotero.DB.queryAsync(
+    await getTestPluginDb().queryAsync(
       `UPDATE llm_for_zotero_global_conversations
           SET last_activity_at = ?, created_at = ?
         WHERE conversation_key = ?`,
@@ -257,7 +259,7 @@ describe("workflow: history lists show older chats a page at a time", function (
   });
 
   it("a chat the list cannot show leaves no dead Show older chats row", async function () {
-    const PREF = "extensions.zotero.llmforzotero.enableCodexAppServerMode";
+    const PREF = "extensions.zotero.llmforzoterolite.enableCodexAppServerMode";
     const previous = Zotero.Prefs.get(PREF, true);
     Zotero.Prefs.set(PREF, true, true);
     try {
@@ -272,7 +274,7 @@ describe("workflow: history lists show older chats a page at a time", function (
           userText: `paging-unlistable-${index}`,
         });
         seeded.push(stray);
-        await Zotero.DB.queryAsync(
+        await getTestPluginDb().queryAsync(
           `UPDATE llm_for_zotero_conversation_registry
               SET conversation_id = conversation_id || ':elsewhere'
             WHERE legacy_conversation_key = ?`,

@@ -1,3 +1,5 @@
+import "./hostSurfaceBootstrap";
+import { getTestPluginDb } from "./helpers/pluginDatabase";
 import { assert } from "chai";
 import {
   getModelEntryById,
@@ -20,12 +22,12 @@ import {
  * The messages are stored all or nothing: a failed write removes the rows it
  * stored, the card stays open with the user's turns and says why, and a
  * retry stores exactly one copy. The faults are injected on one real INSERT
- * statement through Zotero.DB.queryAsync; every check reads the plugin's tables.
+ * statement through getTestPluginDb().queryAsync; every check reads the plugin's tables.
  */
 
 declare const Zotero: any;
 
-const PREF_PREFIX = "extensions.zotero.llmforzotero.";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite.";
 const API_BASE = "https://workflow-inline-ask-rollback.invalid/v1";
 const GROUP_ID = "workflow-inline-ask-rollback-group";
 const ENTRY_ID = "workflow-inline-ask-rollback-model";
@@ -52,17 +54,18 @@ const EXPLAIN_PROMPT =
 const SAVE_FAILED_TEXT = "The conversation could not be saved to the sidebar.";
 
 function getWorkflowTestApi(): WorkflowTestApi {
-  const api = (Zotero as any).LLMForZotero?.api?.workflowTest;
+  const api = (Zotero as any).LLMForZoteroLite?.api?.workflowTest;
   assert.isOk(api, "workflow test API should be installed");
   return api as WorkflowTestApi;
 }
 
 async function storedMessages(conversationKey: number) {
-  const rows = await Zotero.DB.queryAsync(
-    `SELECT role, text FROM ${MESSAGES_TABLE}
+  const rows =
+    (await getTestPluginDb().queryAsync(
+      `SELECT role, text FROM ${MESSAGES_TABLE}
       WHERE conversation_key = ? ORDER BY timestamp, id`,
-    [conversationKey],
-  );
+      [conversationKey],
+    )) || [];
   return rows.map((row: any) => [String(row.role), String(row.text)]);
 }
 
@@ -75,8 +78,9 @@ async function paperChats(paperItemId: number): Promise<
     messageCount: number;
   }>
 > {
-  const rows = await Zotero.DB.queryAsync(
-    `SELECT C.conversation_key AS conversationKey,
+  const rows =
+    (await getTestPluginDb().queryAsync(
+      `SELECT C.conversation_key AS conversationKey,
             C.user_turn_count AS userTurnCount,
             C.title AS title,
             (SELECT COUNT(*) FROM ${MESSAGES_TABLE} M
@@ -84,8 +88,8 @@ async function paperChats(paperItemId: number): Promise<
        FROM ${PAPER_CHATS_TABLE} C
       WHERE C.paper_item_id = ? AND COALESCE(C.webchat_session, 0) = 0
       ORDER BY C.conversation_key`,
-    [paperItemId],
-  );
+      [paperItemId],
+    )) || [];
   return rows.map((row: any) => ({
     conversationKey: Number(row.conversationKey),
     userTurnCount: Number(row.userTurnCount),
@@ -176,7 +180,7 @@ describe("workflow: Inline Ask continue when the store fails partway", function 
   }
 
   /**
-   * Wraps Zotero.DB.queryAsync. `onStatement` sees each statement and may
+   * Wraps getTestPluginDb().queryAsync. `onStatement` sees each statement and may
    * return a function that replaces it. Restored by restoreQuery().
    */
   function wrapQuery(
@@ -185,14 +189,17 @@ describe("workflow: Inline Ask continue when the store fails partway", function 
       params: unknown[] | undefined,
     ) => ((run: () => Promise<unknown>) => Promise<unknown>) | null,
   ) {
-    const original = Zotero.DB.queryAsync;
-    Zotero.DB.queryAsync = function (sql: string, ...rest: any[]) {
+    const original = getTestPluginDb().queryAsync;
+    (getTestPluginDb() as any).queryAsync = function (
+      sql: string,
+      ...rest: any[]
+    ) {
       const run = () => original.call(this, sql, ...rest);
       const replacement = onStatement(String(sql), rest[0]);
       return replacement ? replacement(run) : run();
     };
     restoreQuery = () => {
-      Zotero.DB.queryAsync = original;
+      getTestPluginDb().queryAsync = original;
     };
   }
 

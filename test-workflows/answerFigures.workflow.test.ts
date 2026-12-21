@@ -13,7 +13,7 @@ import { stripPartialTrailingCitationToken } from "../src/services/quotes/paragr
 import { createAssistantResponseNote } from "../src/modules/contextPanel/notes";
 
 const getApi = () =>
-  (Zotero as any).LLMForZotero.api.workflowTest as WorkflowTestApi;
+  (Zotero as any).LLMForZoteroLite.api.workflowTest as WorkflowTestApi;
 
 async function writePng(dir: string, name: string): Promise<string> {
   const doc = Zotero.getMainWindow().document;

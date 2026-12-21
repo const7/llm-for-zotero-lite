@@ -19,7 +19,7 @@ describe("workflow: selections without a paper open a chat", function () {
   let paper: WorkflowTestFixture;
   const itemIds: number[] = [];
   const tempPaths: string[] = [];
-  const layoutPref = "extensions.zotero.llmforzotero.sidebarLayout";
+  const layoutPref = "extensions.zotero.llmforzoterolite.sidebarLayout";
   let originalLayout: unknown;
 
   const details = () => win.document.getElementById("zotero-item-details");
@@ -121,7 +121,7 @@ describe("workflow: selections without a paper open a chat", function () {
 
   before(async function () {
     assert.include(Zotero.DataDirectory.dir, ".scaffold/test/data");
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     originalLayout = Zotero.Prefs.get(layoutPref, true);
     Zotero.Prefs.set(layoutPref, "independent", true);

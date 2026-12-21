@@ -156,7 +156,7 @@ function pressSend(panelId: string, text: string): void {
   input.value = text;
   const eventCtor = body.ownerDocument.defaultView?.Event ?? Event;
   input.dispatchEvent(new eventCtor("input", { bubbles: true }));
-  Zotero.LLMForZotero.api.workflowTest.passPanelSendsThrough();
+  Zotero.LLMForZoteroLite.api.workflowTest.passPanelSendsThrough();
   send.click();
 }
 

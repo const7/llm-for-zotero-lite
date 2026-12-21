@@ -25,7 +25,7 @@ import type {
 
 type Tab = "paper" | "library";
 
-const PREF_PREFIX = "extensions.zotero.llmforzotero";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite";
 const LAYOUT_PREF = `${PREF_PREFIX}.sidebarLayout`;
 
 /** Every icon in the header row; the open switch must cover none of them. */
@@ -57,7 +57,7 @@ function foldedAway(section: HTMLElement, selector: string): boolean {
 }
 
 function getWorkflowTestApi(): WorkflowTestApi {
-  const api = (Zotero as any).LLMForZotero?.api?.workflowTest;
+  const api = (Zotero as any).LLMForZoteroLite?.api?.workflowTest;
   assert.isOk(api, "workflow test API should be installed");
   return api as WorkflowTestApi;
 }

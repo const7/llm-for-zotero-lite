@@ -26,7 +26,7 @@ declare const Zotero: any;
  *     n=1).
  */
 
-const PREF_PREFIX = "extensions.zotero.llmforzotero";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite";
 const MODEL_ENTRY_ID = "live-past-chat-model";
 
 const SHORT_FACT = "Biscuit-Tamarind";
@@ -84,7 +84,7 @@ describe("live: attached past chats in the built-in agent", function () {
       credentials,
       "Configure the requested model in the selected test profile; this test must not silently skip.",
     );
-    const api = Zotero.LLMForZotero.api;
+    const api = Zotero.LLMForZoteroLite.api;
     const workflow = api.workflowTest as WorkflowTestApi;
     await workflow.reset();
     const libraryID = Zotero.Libraries.userLibraryID as number;

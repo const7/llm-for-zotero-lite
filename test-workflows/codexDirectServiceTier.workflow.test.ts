@@ -14,7 +14,7 @@ import type {
  * about three times faster. The backend does not apply a model's listed
  * default speed on its own, so the request names it.
  */
-const PREFIX = "extensions.zotero.llmforzotero.";
+const PREFIX = "extensions.zotero.llmforzoterolite.";
 const GROUP_ID = "workflow-codex-direct-speed";
 const CODEX_DIRECT_API_BASE = "https://chatgpt.com/backend-api/codex";
 
@@ -54,7 +54,7 @@ describe("workflow: Codex Direct speed (service tier)", function () {
   };
 
   beforeEach(async function () {
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     previous = new Map(
       [...Object.keys(settings), "codexHome"].map((key) => [
@@ -106,7 +106,7 @@ describe("workflow: Codex Direct speed (service tier)", function () {
       requests: SentRequest[];
       restore: () => void;
     } {
-      const toolkit = (Zotero as any).LLMForZotero.data.ztoolkit;
+      const toolkit = (Zotero as any).LLMForZoteroLite.data.ztoolkit;
       const originalGetGlobal = toolkit.getGlobal;
       const requests: SentRequest[] = [];
       const events = [

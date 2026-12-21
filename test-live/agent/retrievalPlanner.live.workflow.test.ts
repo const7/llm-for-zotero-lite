@@ -24,7 +24,7 @@ describe("live retrieval planner Auto output allowance", function () {
       requestedModel: "deepseek-flash",
     });
     assert.isOk(credentials, "Configure DeepSeek in the disposable profile");
-    const addon = Zotero.LLMForZotero;
+    const addon = Zotero.LLMForZoteroLite;
     const api = addon.api.workflowTest as WorkflowTestApi;
     const toolkit = addon.data.ztoolkit;
     const originalGetGlobal = toolkit.getGlobal;

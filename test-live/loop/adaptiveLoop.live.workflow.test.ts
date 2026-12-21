@@ -1,3 +1,4 @@
+import { getTestPluginDb } from "../../test-workflows/helpers/pluginDatabase";
 /**
  * Adaptive-loop scenarios, live: paper chat and library chat, actions, QA and
  * mixtures of both, run through the real Original Agent against a real model.
@@ -64,7 +65,7 @@ const indexSetting = env("LLM_FOR_ZOTERO_LOOP_INDEX");
 // Scenarios that write across the whole large fixture are opt-in.
 const heavy = env("LLM_FOR_ZOTERO_LIVE_HEAVY") === "1";
 const MARK = `loop${Date.now().toString(36)}`;
-const PREF_PREFIX = "extensions.zotero.llmforzotero";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite";
 /** The per-paper note job: its papers, and the notes after which Stop. */
 const NOTE_JOB_PAPERS = 50;
 const NOTE_JOB_STOP_AT = 20;
@@ -834,8 +835,8 @@ describe("adaptive loop scenarios, live", function () {
      */
     stop?: { when: () => boolean };
   }): Promise<TurnRecord & { result: any }> {
-    const agent = Zotero.LLMForZotero.api.agent;
-    const toolkit = Zotero.LLMForZotero.data.ztoolkit;
+    const agent = Zotero.LLMForZoteroLite.api.agent;
+    const toolkit = Zotero.LLMForZoteroLite.data.ztoolkit;
     const original = toolkit.getGlobal;
     const fetch = original.call(toolkit, "fetch");
     const start = Date.now();
@@ -1121,7 +1122,7 @@ describe("adaptive loop scenarios, live", function () {
     // stored run status is the honest outcome.
     const storedStatus = result?.runId
       ? (
-          (await Zotero.DB.queryAsync(
+          (await getTestPluginDb().queryAsync(
             "SELECT status FROM llm_for_zotero_agent_runs WHERE run_id = ?",
             [result.runId],
           )) as Array<{ status?: string }> | undefined
@@ -1506,7 +1507,7 @@ describe("adaptive loop scenarios, live", function () {
    * submits it untouched, every row as shown; a question, with `answer`.
    */
   function reorganizeTracker(answer: string) {
-    const agent = Zotero.LLMForZotero.api.agent;
+    const agent = Zotero.LLMForZoteroLite.api.agent;
     const state = {
       sequence: 0,
       firstWriteAt: Infinity,
@@ -1625,12 +1626,12 @@ describe("adaptive loop scenarios, live", function () {
 
   before(async function () {
     if (!reportDir) this.skip();
-    api = Zotero.LLMForZotero.api.workflowTest as WorkflowTestApi;
+    api = Zotero.LLMForZoteroLite.api.workflowTest as WorkflowTestApi;
     creds = await resolveLiveAgentCredentials();
     if (!creds) this.skip();
     if (indexSetting === "off")
       Zotero.Prefs.set(
-        "extensions.zotero.llmforzotero.libraryTextIndexEnabled",
+        "extensions.zotero.llmforzoterolite.libraryTextIndexEnabled",
         false,
         true,
       );
@@ -2171,7 +2172,7 @@ describe("adaptive loop scenarios, live", function () {
         }
         return noted;
       };
-      const agent = Zotero.LLMForZotero.api.agent;
+      const agent = Zotero.LLMForZoteroLite.api.agent;
       const questions: string[] = [];
       // Set from Stop to the end of the stopped turn.
       let stopping = false;
@@ -2709,7 +2710,7 @@ describe("adaptive loop scenarios, live", function () {
       try {
         // The bundled llmClient reaches the network through the plugin's
         // toolkit.
-        globalScope.ztoolkit = Zotero.LLMForZotero.data.ztoolkit;
+        globalScope.ztoolkit = Zotero.LLMForZoteroLite.data.ztoolkit;
         const started = Date.now();
         const questions = [];
         for (const question of SECTION_CALIBRATION_QUESTIONS) {
@@ -2847,7 +2848,7 @@ describe("adaptive loop scenarios, live", function () {
       const since = Date.now() - 1000;
       const cards: Array<{ title: string; offered: number; chose: string[] }> =
         [];
-      const agent = Zotero.LLMForZotero.api.agent;
+      const agent = Zotero.LLMForZoteroLite.api.agent;
       const turn = await runTurn({
         scenario: "library.discover_import",
         label: "discover+import",

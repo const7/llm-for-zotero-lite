@@ -22,7 +22,9 @@ describe("workflow: MinerU cache upgrade", function () {
       contentType: "application/pdf",
     });
     const original = (globalThis as any).ztoolkit;
-    (globalThis as any).ztoolkit = (Zotero as any).LLMForZotero.data.ztoolkit;
+    (globalThis as any).ztoolkit = (
+      Zotero as any
+    ).LLMForZoteroLite.data.ztoolkit;
     try {
       for (const layout of ["single-file", "content-md", "full-md"]) {
         await invalidateMineruMd(item.id);

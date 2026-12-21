@@ -5,13 +5,13 @@ import type {
 } from "../src/modules/contextPanel/workflowTestTypes";
 
 function getWorkflowTestApi(): WorkflowTestApi {
-  const api = (Zotero as any).LLMForZotero?.api?.workflowTest;
+  const api = (Zotero as any).LLMForZoteroLite?.api?.workflowTest;
   assert.isOk(api, "workflow test API should be installed");
   return api as WorkflowTestApi;
 }
 
 function getStandaloneWindow(): Window {
-  const win = (Zotero as any).LLMForZotero?.data?.standaloneWindow as
+  const win = (Zotero as any).LLMForZoteroLite?.data?.standaloneWindow as
     | Window
     | undefined;
   assert.isOk(win && !win.closed, "standalone window should be open");

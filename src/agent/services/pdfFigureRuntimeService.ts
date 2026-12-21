@@ -263,8 +263,8 @@ function readPreference(key: string): unknown {
 
 function readPopplerPreference(): string {
   const preferenceKeys = [
-    "extensions.zotero.llmforzotero.pdftoppmPath",
-    "extensions.zotero.llmforzotero.popplerPdftoppmPath",
+    "extensions.zotero.llmforzoterolite.pdftoppmPath",
+    "extensions.zotero.llmforzoterolite.popplerPdftoppmPath",
     "llmforzotero.pdftoppmPath",
   ];
   for (const key of preferenceKeys) {

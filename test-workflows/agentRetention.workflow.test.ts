@@ -47,7 +47,9 @@ describe("workflow: retained answer to native note", function () {
         new ActionContractService(new ZoteroGateway()),
       );
       registry.register(
-        (Zotero as any).LLMForZotero.api.agent.getToolDefinition("note_write"),
+        (Zotero as any).LLMForZoteroLite.api.agent.getToolDefinition(
+          "note_write",
+        ),
       );
       const request = resolveAgentRuntimeRequest({
         conversationKey: key,

@@ -1,4 +1,4 @@
-declare const Zotero: any;
+import { getPluginDb } from "../core/zoteroDb";
 
 import { getRuntimeConversationKeySpan } from "../shared/conversationKeySpace";
 import { clearCodexNativeReadLedgerForConversation } from "./nativeContextLedger";
@@ -191,7 +191,7 @@ async function touchCodexConversationActivity(
     );
   }
   const normalizedTimestamp = normalizeCatalogTimestamp(timestamp);
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `UPDATE ${CODEX_CONVERSATIONS_TABLE}
      SET updated_at = CASE
        WHEN COALESCE(updated_at, 0) > ? THEN updated_at
@@ -261,7 +261,7 @@ function transferSelectColumnSql(
 }
 
 async function tableExists(tableName: string): Promise<boolean> {
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     `SELECT name
      FROM sqlite_master
      WHERE type = 'table'
@@ -276,7 +276,7 @@ async function countRowsForConversationKey(
   tableName: string,
   conversationKey: number,
 ): Promise<number> {
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     `SELECT COUNT(*) AS rowCount
      FROM ${tableName}
      WHERE conversation_key = ?`,
@@ -287,7 +287,7 @@ async function countRowsForConversationKey(
 }
 
 async function findMisroutedCodexConversationKeys(): Promise<number[]> {
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     `SELECT DISTINCT conversation_key AS conversationKey
      FROM (
        SELECT conversation_key
@@ -337,7 +337,7 @@ async function moveConversationRowsIfSafe(
   }
   // The Claude catalog has no Codex-only columns (provider_permission_state),
   // so select only the columns the source has and write NULL for the rest.
-  const sourceColumns = (await Zotero.DB.queryAsync(
+  const sourceColumns = (await getPluginDb().queryAsync(
     `PRAGMA table_info(${CLAUDE_CONVERSATIONS_TABLE})`,
   )) as Array<{ name?: unknown }> | undefined;
   const columns = transferColumnSql(CONVERSATION_TRANSFER_COLUMNS);
@@ -345,14 +345,14 @@ async function moveConversationRowsIfSafe(
     CONVERSATION_TRANSFER_COLUMNS,
     sourceColumns,
   );
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `INSERT INTO ${CODEX_CONVERSATIONS_TABLE} (${columns})
      SELECT ${selectColumns}
      FROM ${CLAUDE_CONVERSATIONS_TABLE}
      WHERE conversation_key = ?`,
     [conversationKey],
   );
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `DELETE FROM ${CLAUDE_CONVERSATIONS_TABLE}
      WHERE conversation_key = ?`,
     [conversationKey],
@@ -375,7 +375,7 @@ async function moveMessageRowsIfSafe(conversationKey: number): Promise<void> {
     );
     return;
   }
-  const sourceColumns = (await Zotero.DB.queryAsync(
+  const sourceColumns = (await getPluginDb().queryAsync(
     `PRAGMA table_info(${CLAUDE_MESSAGES_TABLE})`,
   )) as Array<{ name?: unknown }> | undefined;
   const columns = transferColumnSql(MESSAGE_TRANSFER_COLUMNS);
@@ -383,14 +383,14 @@ async function moveMessageRowsIfSafe(conversationKey: number): Promise<void> {
     MESSAGE_TRANSFER_COLUMNS,
     sourceColumns,
   );
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `INSERT INTO ${CODEX_MESSAGES_TABLE} (${columns})
      SELECT ${selectColumns}
      FROM ${CLAUDE_MESSAGES_TABLE}
      WHERE conversation_key = ?`,
     [conversationKey],
   );
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `DELETE FROM ${CLAUDE_MESSAGES_TABLE}
      WHERE conversation_key = ?`,
     [conversationKey],
@@ -413,7 +413,7 @@ export async function repairMisroutedCodexConversationRows(): Promise<void> {
 
   await ensureColumn(
     CLAUDE_MESSAGES_TABLE,
-    (await Zotero.DB.queryAsync(
+    (await getPluginDb().queryAsync(
       `PRAGMA table_info(${CLAUDE_MESSAGES_TABLE})`,
     )) as Array<{ name?: unknown }> | undefined,
     "forced_skill_ids_json",
@@ -421,7 +421,7 @@ export async function repairMisroutedCodexConversationRows(): Promise<void> {
   );
   await ensureColumn(
     CODEX_MESSAGES_TABLE,
-    (await Zotero.DB.queryAsync(
+    (await getPluginDb().queryAsync(
       `PRAGMA table_info(${CODEX_MESSAGES_TABLE})`,
     )) as Array<{ name?: unknown }> | undefined,
     "forced_skill_ids_json",
@@ -429,14 +429,14 @@ export async function repairMisroutedCodexConversationRows(): Promise<void> {
   );
   await ensureColumn(
     CLAUDE_MESSAGES_TABLE,
-    (await Zotero.DB.queryAsync(
+    (await getPluginDb().queryAsync(
       `PRAGMA table_info(${CLAUDE_MESSAGES_TABLE})`,
     )) as Array<{ name?: unknown }> | undefined,
     "selected_text_contexts_json",
     "selected_text_contexts_json TEXT",
   );
   for (const tableName of [CLAUDE_MESSAGES_TABLE, CODEX_MESSAGES_TABLE]) {
-    const columns = (await Zotero.DB.queryAsync(
+    const columns = (await getPluginDb().queryAsync(
       `PRAGMA table_info(${tableName})`,
     )) as Array<{ name?: unknown }> | undefined;
     await ensureColumn(
@@ -460,7 +460,7 @@ export async function repairMisroutedCodexConversationRows(): Promise<void> {
   }
   await ensureColumn(
     CODEX_MESSAGES_TABLE,
-    (await Zotero.DB.queryAsync(
+    (await getPluginDb().queryAsync(
       `PRAGMA table_info(${CODEX_MESSAGES_TABLE})`,
     )) as Array<{ name?: unknown }> | undefined,
     "selected_text_contexts_json",

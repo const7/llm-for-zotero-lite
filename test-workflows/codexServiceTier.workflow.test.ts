@@ -14,7 +14,7 @@ import { sendTurn } from "../test/helpers/panelTurnActions";
  * `serviceTierForTurn`. Until the user picks, the turn sends nothing and
  * Codex applies its own default.
  */
-const PREFIX = "extensions.zotero.llmforzotero.";
+const PREFIX = "extensions.zotero.llmforzoterolite.";
 const FAST = {
   id: "priority",
   name: "Fast",
@@ -60,7 +60,7 @@ describe("workflow: Codex speed (service tier)", function () {
   };
 
   beforeEach(async function () {
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     api.configurePermissionCatalogs();
     previous = new Map(

@@ -139,7 +139,7 @@ describe("workflow: a full paper read is sized to the runtime that reads it", fu
   }
 
   before(async function () {
-    api = Zotero.LLMForZotero.api.workflowTest;
+    api = Zotero.LLMForZoteroLite.api.workflowTest;
     await api.reset();
     const pages: string[] = [];
     for (let page = 1; page <= PAGES; page += 1) pages.push(pageText(page));

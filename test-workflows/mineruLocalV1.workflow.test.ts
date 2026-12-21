@@ -19,11 +19,11 @@ import {
 } from "../src/utils/mineruLocalClient";
 import { composeRetrievalCandidateInvalidation } from "../test/helpers/hostSurfaces";
 
-const prefix = "extensions.zotero.llmforzotero.";
+const prefix = "extensions.zotero.llmforzoterolite.";
 describe("workflow: local MinerU V1", function () {
   it("publishes V1 results into native Zotero storage and reopens figure/page metadata", async function () {
     const io = (globalThis as any).IOUtils;
-    const toolkit = (Zotero as any).LLMForZotero.data.ztoolkit;
+    const toolkit = (Zotero as any).LLMForZoteroLite.data.ztoolkit;
     const oldToolkit = (globalThis as any).ztoolkit;
     const getGlobal = toolkit.getGlobal;
     const settings = {
@@ -215,7 +215,7 @@ describe("workflow: local MinerU V1", function () {
       );
       assert.equal(status.textContent, "MinerU 3.4.5 (Legacy API)");
       const shipped = (await Zotero.File.getContentsFromURLAsync(
-        "chrome://llmforzotero/content/preferences.xhtml",
+        "chrome://llmforzoterolite/content/preferences.xhtml",
       )) as string;
       assert.include(
         shipped,
@@ -318,7 +318,7 @@ describe("workflow: local MinerU 4.1 Tasks", function () {
 
   it("publishes 4.1 Tasks results into native Zotero storage and reopens figure/page metadata", async function () {
     const io = (globalThis as any).IOUtils;
-    const toolkit = (Zotero as any).LLMForZotero.data.ztoolkit;
+    const toolkit = (Zotero as any).LLMForZoteroLite.data.ztoolkit;
     const oldToolkit = (globalThis as any).ztoolkit;
     const getGlobal = toolkit.getGlobal;
     const settings = {
@@ -409,7 +409,7 @@ describe("workflow: local MinerU 4.1 Tasks", function () {
     add("div", "legacy-options");
     add("div", "v1-options");
     add("span", "local-service");
-    const toolkit = (Zotero as any).LLMForZotero.data.ztoolkit;
+    const toolkit = (Zotero as any).LLMForZoteroLite.data.ztoolkit;
     const oldToolkit = (globalThis as any).ztoolkit;
     const getGlobal = toolkit.getGlobal;
     const oldTier = Zotero.Prefs.get(prefix + "mineruLocalTier", true);
@@ -455,7 +455,7 @@ describe("workflow: MinerU local settings layout", function () {
     const win = Zotero.getMainWindow();
     const doc = win.document;
     const source = await Zotero.File.getContentsFromURLAsync(
-      "chrome://llmforzotero/content/preferences.xhtml",
+      "chrome://llmforzoterolite/content/preferences.xhtml",
     );
     const parsed = new win.DOMParser().parseFromString(
       (source as string).replace(

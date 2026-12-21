@@ -17,7 +17,7 @@ describe("workflow: discover related papers card", function () {
   this.timeout(90000);
   it("imports the papers checked across its tabs when the user clicks Import selected", async function () {
     const native = Zotero as any;
-    const api = native.LLMForZotero.api.workflowTest as WorkflowTestApi;
+    const api = native.LLMForZoteroLite.api.workflowTest as WorkflowTestApi;
     const stamp = Date.now();
     const doi = (id: string) => `10.1000/related-import-${stamp}-${id}`;
     const work = (id: string) => ({

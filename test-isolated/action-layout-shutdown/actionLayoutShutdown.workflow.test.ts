@@ -9,7 +9,8 @@ describe("workflow: action layout shutdown", function () {
 
   it("releases layout observers on shutdown and initializes them after reload", async function () {
     assert.include(Zotero.DataDirectory.dir, ".scaffold/test/data");
-    let api = (Zotero as any).LLMForZotero.api.workflowTest as WorkflowTestApi;
+    let api = (Zotero as any).LLMForZoteroLite.api
+      .workflowTest as WorkflowTestApi;
     await api.reset();
     const win = Zotero.getMainWindow();
     const NativeResizeObserver = win.ResizeObserver;
@@ -37,7 +38,7 @@ describe("workflow: action layout shutdown", function () {
       "resource://gre/modules/AddonManager.sys.mjs",
     );
     const plugin = await AddonManager.getAddonByID(
-      "zotero-llm@github.com.yilewang",
+      "zotero-llm-lite@github.com.const7",
     );
     assert.isOk(plugin);
     const until = async (check: () => boolean, message: string) => {
@@ -63,11 +64,11 @@ describe("workflow: action layout shutdown", function () {
         await plugin!.enable();
         await until(
           () =>
-            Boolean((Zotero as any).LLMForZotero?.data?.initialized) &&
-            Boolean((Zotero as any).LLMForZotero?.api?.agent),
+            Boolean((Zotero as any).LLMForZoteroLite?.data?.initialized) &&
+            Boolean((Zotero as any).LLMForZoteroLite?.api?.agent),
           "plugin reload and deferred agent startup complete",
         );
-        api = (Zotero as any).LLMForZotero.api.workflowTest;
+        api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
       }
       host?.remove();
       host = null;

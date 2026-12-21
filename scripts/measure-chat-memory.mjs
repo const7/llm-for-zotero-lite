@@ -119,7 +119,9 @@ for (let run = 1; run <= Number(count); run++) {
     exitCode: code,
     buildSha256: createHash("sha256")
       .update(
-        readFileSync(".scaffold/build/addon/content/scripts/llmforzotero.js"),
+        readFileSync(
+          ".scaffold/build/addon/content/scripts/llmforzoterolite.js",
+        ),
       )
       .digest("hex"),
     sampledPeakResidentBytes: rssSamples.length

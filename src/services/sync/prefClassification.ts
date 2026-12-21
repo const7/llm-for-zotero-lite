@@ -235,6 +235,9 @@ const DECLARED_PREF_CLASSES: Record<DeclaredPrefName, PrefSyncClass> = {
  * scripts/check-pref-classification.ts finds them in the source.
  */
 const UNDECLARED_PREF_CLASSES = {
+  // Local storage recovery markers
+  fullStorageInitialized: "never",
+  privateStorageInitialized: "never",
   // Read once, to migrate from the first plugin versions.
   apiBasePrimary: "never",
   apiKeyPrimary: "never",
@@ -299,18 +302,18 @@ const UNDECLARED_PREF_CLASSES = {
   Partial<Record<DeclaredPrefName, never>>;
 
 /**
- * Preferences under the separate `extensions.zotero.llmForZotero.` branch,
+ * Preferences under the separate `extensions.zotero.llmForZoteroLite.` branch,
  * keyed by their full name: the skill loader's records of which skills it
  * seeded and in which folder. They describe this computer's files only.
  */
 export const INTERNAL_PREF_SYNC_CLASSES: Readonly<
   Record<string, PrefSyncClass>
 > = {
-  "extensions.zotero.llmForZotero.seededBuiltinSkills": "never",
-  "extensions.zotero.llmForZotero.seededSkillsDir": "never",
+  "extensions.zotero.llmForZoteroLite.seededBuiltinSkills": "never",
+  "extensions.zotero.llmForZoteroLite.seededSkillsDir": "never",
   // Skill folders of this computer's earlier data paths, still to copy.
-  "extensions.zotero.llmForZotero.ownSkillsCopy": "never",
-  "extensions.zotero.llmForZotero.skillBodyHashes": "never",
+  "extensions.zotero.llmForZoteroLite.ownSkillsCopy": "never",
+  "extensions.zotero.llmForZoteroLite.skillBodyHashes": "never",
 };
 
 /** Every preference's class, keyed by its short name (no prefix). */

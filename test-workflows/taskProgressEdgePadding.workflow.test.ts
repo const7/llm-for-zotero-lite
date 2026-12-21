@@ -13,8 +13,8 @@ describe("workflow: Task progress row padding", function () {
   this.timeout(180000);
   const darkPref = "ui.systemUsesDarkTheme";
   const prefs: Array<[string, unknown]> = [
-    ["extensions.zotero.llmforzotero.enableAgentMode", true],
-    ["extensions.zotero.llmforzotero.lastUsedRuntimeMode", "agent"],
+    ["extensions.zotero.llmforzoterolite.enableAgentMode", true],
+    ["extensions.zotero.llmforzoterolite.lastUsedRuntimeMode", "agent"],
   ];
   const saved = new Map<string, unknown>();
   let api: WorkflowTestApi;
@@ -118,7 +118,7 @@ describe("workflow: Task progress row padding", function () {
   }
 
   before(async function () {
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     for (const [name, value] of prefs) {
       saved.set(name, Zotero.Prefs.get(name, true));
@@ -150,7 +150,7 @@ describe("workflow: Task progress row padding", function () {
       await api.openStandaloneForItem(paper.parentItemId);
       await api.resizeStandaloneWindow(1100, 760);
       await api.clickStandaloneTab("open");
-      const win = (Zotero as any).LLMForZotero.data.standaloneWindow;
+      const win = (Zotero as any).LLMForZoteroLite.data.standaloneWindow;
       const doc = win.document as Document;
       const root = () =>
         doc.querySelector(".llm-standalone-content #llm-main") as HTMLElement;

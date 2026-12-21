@@ -1,4 +1,5 @@
 import "./hostSurfaceBootstrap";
+import { getTestPluginDb } from "./helpers/pluginDatabase";
 import { assert } from "chai";
 import { ZoteroGateway } from "../src/agent/services/zoteroGateway";
 import { ActionContractService } from "../src/agent/contracts/actionContract";
@@ -29,7 +30,7 @@ declare const Zotero: any;
 /**
  * W5-B against real Zotero: a finalized document saved as a standalone note
  * in a collection, a batch append stopped and resumed, and an item type
- * change with its undo. Every assertion reads Zotero's own database.
+ * change with its undo. Assertions read the owning Zotero or plugin database.
  */
 describe("workflow: notes and item type (W5-B)", function () {
   this.timeout(120000);
@@ -88,7 +89,7 @@ describe("workflow: notes and item type (W5-B)", function () {
       );
       for (const name of tools)
         registry.register(
-          Zotero.LLMForZotero.api.agent.getToolDefinition(name),
+          Zotero.LLMForZoteroLite.api.agent.getToolDefinition(name),
         );
       return await body(registry);
     } finally {
@@ -163,10 +164,10 @@ describe("workflow: notes and item type (W5-B)", function () {
 
   describe("a finalized document saved as a standalone note", function () {
     let document: PlanDocument;
-    let originalQuery: typeof Zotero.DB.queryAsync;
+    let originalQuery: ReturnType<typeof getTestPluginDb>["queryAsync"];
 
     beforeEach(async function () {
-      originalQuery = Zotero.DB.queryAsync;
+      originalQuery = getTestPluginDb().queryAsync;
       const now = Date.now();
       const conversationKey = 9_100_000 + (now % 100_000);
       document = {
@@ -202,7 +203,7 @@ describe("workflow: notes and item type (W5-B)", function () {
         contentHash: await sha256Text(`w5b-document:${now}`),
         createdAt: now,
       };
-      await Zotero.DB.executeTransaction(() =>
+      await getTestPluginDb().executeTransaction(() =>
         savePlanDocumentInTransaction({
           document,
           outbox: {
@@ -222,14 +223,14 @@ describe("workflow: notes and item type (W5-B)", function () {
     });
 
     afterEach(async function () {
-      Zotero.DB.queryAsync = originalQuery;
+      getTestPluginDb().queryAsync = originalQuery;
       const state = await loadDocumentActionState(document.documentId);
       const binding = state?.savedNote || state?.pendingNote;
       const saved =
         binding &&
         Zotero.Items.getByLibraryAndKey(binding.libraryID, binding.itemKey);
       if (saved) await saved.eraseTx();
-      await Zotero.DB.executeTransaction(() =>
+      await getTestPluginDb().executeTransaction(() =>
         clearPlanDocumentConversationRowsInTransaction(
           document.conversationKey,
         ),
@@ -246,7 +247,10 @@ describe("workflow: notes and item type (W5-B)", function () {
       };
       const context = contextFor(document.conversationKey, "Save it");
       // The first save loses the checkpoint that records the note as saved.
-      (Zotero.DB as any).queryAsync = function (sql: string, ...rest: any[]) {
+      (getTestPluginDb() as any).queryAsync = function (
+        sql: string,
+        ...rest: any[]
+      ) {
         if (
           sql.includes(
             "INSERT OR REPLACE INTO llm_for_zotero_plan_document_action_state",
@@ -259,7 +263,7 @@ describe("workflow: notes and item type (W5-B)", function () {
       const first = await withRegistry("yolo", ["note_write"], (registry) =>
         runTool(registry, "note_write", args, context),
       );
-      Zotero.DB.queryAsync = originalQuery;
+      getTestPluginDb().queryAsync = originalQuery;
       assert.isFalse(first.ok, "the lost checkpoint fails the first save");
       const pending = (await loadDocumentActionState(document.documentId))!
         .pendingNote!;
@@ -391,7 +395,7 @@ describe("workflow: notes and item type (W5-B)", function () {
           [paperId],
         )) as number[];
       const rowsOf = async (batchId: string) =>
-        (await Zotero.DB.queryAsync(
+        (await getTestPluginDb().queryAsync(
           `SELECT item_key AS itemKey, status, note_id AS noteId
            FROM ${BATCH_ITEMS_TABLE} WHERE batch_id = ? ORDER BY position`,
           [batchId],
@@ -566,7 +570,7 @@ describe("workflow: notes and item type (W5-B)", function () {
         JSON.stringify(first.actionReceipts),
       );
       const statuses = async () =>
-        (await Zotero.DB.columnQueryAsync(
+        (await getTestPluginDb().columnQueryAsync(
           `SELECT status FROM ${BATCH_ITEMS_TABLE} WHERE batch_id = ? ORDER BY position`,
           [batchId],
         )) as string[];
@@ -598,7 +602,7 @@ describe("workflow: notes and item type (W5-B)", function () {
 
       // A checkpoint lost after the native append: the row reads pending,
       // and the frozen after-checksum proves the append already landed.
-      await Zotero.DB.queryAsync(
+      await getTestPluginDb().queryAsync(
         `UPDATE ${BATCH_ITEMS_TABLE} SET status = 'pending' WHERE batch_id = ? AND position = 3`,
         [batchId],
       );
@@ -696,12 +700,12 @@ describe("workflow: notes and item type (W5-B)", function () {
       // A checkpoint lost after the native append: the frozen after-checksum
       // must equal the note as written, or the resume would append again.
       const batchId = String(
-        await Zotero.DB.valueQueryAsync(
+        await getTestPluginDb().valueQueryAsync(
           `SELECT batch_id FROM ${BATCH_ITEMS_TABLE} WHERE item_key = ?`,
           [`item:${note.id}`],
         ),
       );
-      await Zotero.DB.queryAsync(
+      await getTestPluginDb().queryAsync(
         `UPDATE ${BATCH_ITEMS_TABLE} SET status = 'pending' WHERE batch_id = ?`,
         [batchId],
       );
@@ -1008,7 +1012,8 @@ describe("workflow: notes and item type (W5-B)", function () {
       await paper.saveTx();
       created.items.push(paper.id);
       const before = await storedRecord(paper.id);
-      const workflow = Zotero.LLMForZotero.api.workflowTest as WorkflowTestApi;
+      const workflow = Zotero.LLMForZoteroLite.api
+        .workflowTest as WorkflowTestApi;
       const doc: Document = Zotero.getMainWindow().document;
       const context = contextFor(paper.id, "Make this a book");
       try {

@@ -20,7 +20,7 @@ describe("workflow: Gemini native agent streaming", function () {
       new TextEncoder().encode(text),
     );
 
-    const toolkit = (Zotero as any).LLMForZotero.data.ztoolkit;
+    const toolkit = (Zotero as any).LLMForZoteroLite.data.ztoolkit;
     const originalGetGlobal = toolkit.getGlobal;
     toolkit.getGlobal = function (name: string) {
       if (name !== "fetch") return originalGetGlobal.call(this, name);
@@ -50,7 +50,7 @@ describe("workflow: Gemini native agent streaming", function () {
     };
 
     try {
-      const api = (Zotero as any).LLMForZotero.api
+      const api = (Zotero as any).LLMForZoteroLite.api
         .workflowTest as WorkflowTestApi;
       const step = await api.streamAgentModelStep({
         conversationKey: -58300583,

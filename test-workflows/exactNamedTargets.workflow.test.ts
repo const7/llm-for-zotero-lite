@@ -81,7 +81,7 @@ describe("workflow: exact named library targets", function () {
         new ActionContractService(new ZoteroGateway()),
       );
       registry.register(
-        (Zotero as any).LLMForZotero.api.agent.getToolDefinition(
+        (Zotero as any).LLMForZoteroLite.api.agent.getToolDefinition(
           "library_update",
         ),
       );
@@ -263,7 +263,7 @@ describe("workflow: exact named library targets", function () {
           new ActionContractService(new ZoteroGateway()),
         );
         registry.register(
-          (Zotero as any).LLMForZotero.api.agent.getToolDefinition(
+          (Zotero as any).LLMForZoteroLite.api.agent.getToolDefinition(
             "library_update",
           ),
         );
@@ -367,7 +367,7 @@ describe("workflow: exact named library targets", function () {
         new ActionContractService(new ZoteroGateway()),
       );
       registry.register(
-        (Zotero as any).LLMForZotero.api.agent.getToolDefinition(
+        (Zotero as any).LLMForZoteroLite.api.agent.getToolDefinition(
           "library_update",
         ),
       );

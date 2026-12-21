@@ -3,7 +3,7 @@ import { assert } from "chai";
 describe("workflow: verified built-in action summaries", function () {
   this.timeout(60000);
   it("reports the paper actually tagged by the native slash workflow", async function () {
-    const api = (Zotero as any).LLMForZotero.api;
+    const api = (Zotero as any).LLMForZoteroLite.api;
     const paper = new Zotero.Item("journalArticle");
     paper.libraryID = Zotero.Libraries.userLibraryID;
     paper.setField("title", "Population coding and neural drift fixture");

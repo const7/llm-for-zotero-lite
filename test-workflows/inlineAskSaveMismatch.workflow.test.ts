@@ -33,7 +33,7 @@ import {
 
 declare const Zotero: any;
 
-const PREF_PREFIX = "extensions.zotero.llmforzotero.";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite.";
 const API_BASE = "https://workflow-inline-ask-mismatch.invalid/v1";
 const GROUP_ID = "workflow-inline-ask-mismatch-group";
 const ENTRY_ID = "workflow-inline-ask-mismatch-model";
@@ -58,7 +58,7 @@ const SELECTED_TEXT = "INLINE_ASK_MISMATCH_PASSAGE";
 const SHIFT = 3;
 
 function getWorkflowTestApi(): WorkflowTestApi {
-  const api = (Zotero as any).LLMForZotero?.api?.workflowTest;
+  const api = (Zotero as any).LLMForZoteroLite?.api?.workflowTest;
   assert.isOk(api, "workflow test API should be installed");
   return api as WorkflowTestApi;
 }
@@ -309,8 +309,8 @@ describe("workflow: Inline Ask save with a concurrent position change", function
     assert.isAbove(conversationKey, 0, JSON.stringify(opened));
 
     installConcurrentWriter();
-    const outcome = await Zotero.LLMForZotero.api.agent.saveSelectionAnnotation(
-      {
+    const outcome =
+      await Zotero.LLMForZoteroLite.api.agent.saveSelectionAnnotation({
         attachmentId: fixture.pdfAttachmentId,
         libraryID: Zotero.Libraries.userLibraryID,
         conversationKey,
@@ -323,8 +323,7 @@ describe("workflow: Inline Ask save with a concurrent position change", function
         },
         color: "#a28ae5",
         comment: "Receipt check",
-      },
-    );
+      });
     assert.lengthOf(writes, 1, "the concurrent writer ran once");
     assert.isFalse(outcome.ok, JSON.stringify(outcome));
     const receipt = outcome.result?.actionReceipts?.[0];

@@ -9,7 +9,7 @@ describe("workflow: context chip hover card", function () {
   >;
 
   beforeEach(async function () {
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     fixture = await api.createPaperWithPdfFixture({
       title: "Chip card",

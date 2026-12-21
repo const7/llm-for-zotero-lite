@@ -12,7 +12,7 @@ describe("workflow: selected note structure", function () {
   this.timeout(60000);
   for (const selection of [false, true])
     it(`${selection ? "selection" : "patches"}: rewrites the selection without empty bullets, verifies one change, and undoes exactly`, async function () {
-      const api = (Zotero as any).LLMForZotero.api;
+      const api = (Zotero as any).LLMForZoteroLite.api;
       await api.workflowTest.reset();
       await initAgentChangeJournal();
       const fixture = await api.workflowTest.createItemNoteFixture({

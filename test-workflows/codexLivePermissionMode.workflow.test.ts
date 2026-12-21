@@ -4,7 +4,7 @@ import type { WorkflowTestApi } from "../src/modules/contextPanel/workflowTestTy
 describe("workflow: a Codex permission mode picked mid-turn", function () {
   this.timeout(60000);
   it("applies the Zotero-tool rule and the reviewer to the running turn", async function () {
-    const api = (Zotero as any).LLMForZotero.api
+    const api = (Zotero as any).LLMForZoteroLite.api
       .workflowTest as WorkflowTestApi;
     const paper = await api.createPaperWithPdfFixture({
       title: "Codex live mode fixture",

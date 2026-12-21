@@ -125,7 +125,7 @@ describe("workflow: MCP tool result size", function () {
     snippets: Array<{ snippetId: string }>;
     paperMatches: Array<{ itemId: string }>;
   }> {
-    const tool = (Zotero as any).LLMForZotero.api.agent.getToolDefinition(
+    const tool = (Zotero as any).LLMForZoteroLite.api.agent.getToolDefinition(
       "library_retrieve",
     );
     const validated = tool.validate(args);
@@ -188,7 +188,7 @@ describe("workflow: MCP tool result size", function () {
   }
 
   before(async function () {
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     for (let paper = 1; paper <= PAPER_COUNT; paper += 1) {
       const topic = TOPICS[(paper - 1) % TOPICS.length];

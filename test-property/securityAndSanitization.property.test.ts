@@ -459,7 +459,7 @@ test("F40 / F41: shellSyntax fails closed on expansion/subshell/unterminated quo
   assert.equal(reachesAuthorizationState("codexZoteroMcpBearerToken"), true);
   assert.equal(
     reachesAuthorizationState(
-      "Zotero.Prefs.set('extensions.zotero.llmforzotero.foo', 1)",
+      "Zotero.Prefs.set('extensions.zotero.llmforzoterolite.foo', 1)",
     ),
     true,
   );

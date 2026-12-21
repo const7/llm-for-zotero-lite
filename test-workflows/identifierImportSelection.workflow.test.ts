@@ -8,7 +8,7 @@ describe("workflow: identifier import preserves conversation selection", functio
 
   it("saves native items, child notes and destination membership without selecting the import", async function () {
     const native = Zotero as any;
-    const api = native.LLMForZotero.api.workflowTest as WorkflowTestApi;
+    const api = native.LLMForZoteroLite.api.workflowTest as WorkflowTestApi;
     const fixture = await api.createPaperWithPdfFixture({
       title: "Import conversation source",
       pages: ["The conversation must stay attached to this paper."],

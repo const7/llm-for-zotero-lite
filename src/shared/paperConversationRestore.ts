@@ -235,21 +235,39 @@ function getStagedStartupCandidates(
     .map(([, candidate]) => candidate);
 }
 
+/** Order candidates so a valid saved choice wins within each paper scope. */
 function mergeLegacyCandidates(
   legacy: LegacyCandidate[],
   staged: LegacyCandidate[],
 ): LegacyCandidate[] {
-  const merged = new Map<string, LegacyCandidate>();
-  for (const candidate of [...legacy, ...staged]) {
-    const key = `${candidate.libraryID}:${candidate.paperItemID}`;
-    const current = merged.get(key);
-    if (!current || candidate.priority > current.priority) {
-      merged.set(key, candidate);
-    }
-  }
-  return [...merged.values()];
+  return [...legacy, ...staged].sort((a, b) => b.priority - a.priority);
 }
 
+/** Read the last selected paper chat from Lite 1.2's archived state table. */
+async function readLitePaperRestoreCandidates(
+  db: NonNullable<ReturnType<typeof getZoteroDb>>,
+): Promise<LegacyCandidate[]> {
+  const table = "llm_for_zotero_paper_conversation_state";
+  const exists = (await db.queryAsync(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
+    [table],
+  )) as Array<{ name: string }>;
+  if (!exists.length) return [];
+  const rows = (await db.queryAsync(
+    `SELECT library_id AS libraryID, paper_item_id AS paperItemID,
+            conversation_key AS conversationKey FROM ${table}`,
+  )) as Array<Record<string, unknown>>;
+  return rows.flatMap((row) => {
+    const libraryID = positiveIntOrNull(row.libraryID);
+    const paperItemID = positiveIntOrNull(row.paperItemID);
+    const conversationKey = positiveIntOrNull(row.conversationKey);
+    return libraryID && paperItemID && conversationKey
+      ? [{ libraryID, paperItemID, conversationKey, priority: 4 }]
+      : [];
+  });
+}
+
+/** Build the private registry scan without consulting Zotero's item tables. */
 function eligibleRegistryScanSql(
   system: ConversationSystem,
   targetsOnly: boolean,
@@ -270,20 +288,58 @@ function eligibleRegistryScanSql(
                  r.paper_item_id AS paperItemID,
                  r.is_paper_restore_target AS isPaperRestoreTarget
           FROM ${REGISTRY_TABLE} r
-          JOIN items i
-            ON i.itemID = r.paper_item_id
-           AND i.libraryID = r.library_id
-          LEFT JOIN deletedItems di ON di.itemID = i.itemID
           ${upstreamJoin}
           WHERE r.profile_signature = ?
             AND r.system = ?
             AND r.kind = 'paper'
             AND r.valid = 1
             AND r.paper_item_id IS NOT NULL
-            AND di.itemID IS NULL
             ${targetsOnly ? "AND r.is_paper_restore_target = 1" : ""}`;
 }
 
+/** Validate registry item ownership against Zotero's library in bounded reads. */
+async function partitionPaperItems(
+  rows: EligibleRegistryRow[],
+): Promise<{ eligible: EligibleRegistryRow[]; stale: EligibleRegistryRow[] }> {
+  const ids = [...new Set(rows.map((row) => row.paperItemID))];
+  const present = new Map<number, number>();
+  for (let offset = 0; offset < ids.length; offset += 400) {
+    const batch = ids.slice(offset, offset + 400);
+    const result = (await Zotero.DB.queryAsync(
+      `SELECT i.itemID AS itemID, i.libraryID AS libraryID
+       FROM items i LEFT JOIN deletedItems d ON d.itemID = i.itemID
+       WHERE i.itemID IN (${batch.map(() => "?").join(", ")})
+         AND d.itemID IS NULL`,
+      batch,
+    )) as Array<{ itemID: number; libraryID: number }>;
+    for (const item of result) present.set(item.itemID, item.libraryID);
+  }
+  const eligible: EligibleRegistryRow[] = [];
+  const stale: EligibleRegistryRow[] = [];
+  for (const row of rows) {
+    (present.get(row.paperItemID) === row.libraryID ? eligible : stale).push(
+      row,
+    );
+  }
+  return { eligible, stale };
+}
+
+/** Check one Zotero paper before changing its private restore marker. */
+async function paperItemIsCurrent(
+  paperItemID: number,
+  libraryID: number,
+): Promise<boolean> {
+  const rows = (await Zotero.DB.queryAsync(
+    `SELECT i.itemID AS itemID
+     FROM items i LEFT JOIN deletedItems d ON d.itemID = i.itemID
+     WHERE i.itemID = ? AND i.libraryID = ? AND d.itemID IS NULL
+     LIMIT 1`,
+    [paperItemID, libraryID],
+  )) as Array<{ itemID: number }>;
+  return rows.length > 0;
+}
+
+/** Find stale private markers that can be cleared without an item read. */
 function staleMarkerWhereSql(system: ConversationSystem): string {
   const upstreamPredicate =
     system === "upstream"
@@ -303,17 +359,6 @@ function staleMarkerWhereSql(system: ConversationSystem): string {
               valid = 0
               OR kind <> 'paper'
               OR paper_item_id IS NULL
-              OR NOT EXISTS (
-                SELECT 1
-                FROM items i
-                WHERE i.itemID = ${REGISTRY_TABLE}.paper_item_id
-                  AND i.libraryID = ${REGISTRY_TABLE}.library_id
-              )
-              OR EXISTS (
-                SELECT 1
-                FROM deletedItems di
-                WHERE di.itemID = ${REGISTRY_TABLE}.paper_item_id
-              )
               ${upstreamPredicate}
             )`;
 }
@@ -363,6 +408,7 @@ function installCacheEntries(rows: Iterable<EligibleRegistryRow>): void {
   }
 }
 
+/** Choose the highest-priority eligible conversation for each paper. */
 function selectValidatedLegacyCandidates(
   system: ConversationSystem,
   profileSignature: string,
@@ -373,7 +419,10 @@ function selectValidatedLegacyCandidates(
   const rowsByKey = new Map<number, EligibleRegistryRow>();
   for (const row of rows) rowsByKey.set(row.conversationKey, row);
   const selected: EligibleRegistryRow[] = [];
+  const selectedScopes = new Set<string>();
   for (const candidate of candidates) {
+    const scopeKey = `${candidate.libraryID}:${candidate.paperItemID}`;
+    if (selectedScopes.has(scopeKey)) continue;
     const row = rowsByKey.get(candidate.conversationKey);
     if (
       !row ||
@@ -385,10 +434,12 @@ function selectValidatedLegacyCandidates(
       continue;
     }
     selected.push(row);
+    selectedScopes.add(scopeKey);
   }
   return selected;
 }
 
+/** Load and validate one runtime's paper restore choices at startup. */
 async function initializeRuntime(
   system: ConversationSystem,
   profileSignature: string,
@@ -405,26 +456,45 @@ async function initializeRuntime(
   const migrationApplied = await hasConversationSchemaMigration(
     runtime.migrationID,
   );
-  const legacyCandidates = migrationApplied
-    ? []
-    : mergeLegacyCandidates(
-        parseLegacyPreference(
-          system,
-          readLegacyPreference(system),
-          profileSignature,
-        ),
+  let legacyCandidates: LegacyCandidate[] = [];
+  if (!migrationApplied) {
+    try {
+      legacyCandidates = mergeLegacyCandidates(
+        [
+          ...parseLegacyPreference(
+            system,
+            readLegacyPreference(system),
+            profileSignature,
+          ),
+          ...(system === "upstream"
+            ? await readLitePaperRestoreCandidates(db)
+            : []),
+        ],
         getStagedStartupCandidates(system, profileSignature),
       );
+    } catch (error) {
+      initializedSystems.add(system);
+      logRestoreError(
+        `Paper restore selection import failed for ${system}; retaining legacy state`,
+        error,
+      );
+      return;
+    }
+  }
   const scope = [profileSignature, system];
 
   let eligibleRows: EligibleRegistryRow[];
+  let staleItemRows: EligibleRegistryRow[];
   try {
-    eligibleRows = normalizeEligibleRows(
+    const registryRows = normalizeEligibleRows(
       await db.queryAsync(
         eligibleRegistryScanSql(system, migrationApplied),
         scope,
       ),
     );
+    const partitioned = await partitionPaperItems(registryRows);
+    eligibleRows = partitioned.eligible;
+    staleItemRows = partitioned.stale.filter((row) => row.isPaperRestoreTarget);
   } catch (error) {
     initializedSystems.add(system);
     logRestoreError(
@@ -450,12 +520,21 @@ async function initializeRuntime(
           scope,
         )
       : null;
-    if (!Array.isArray(stale) || stale.length) {
+    if (!Array.isArray(stale) || stale.length || staleItemRows.length) {
       await db.executeTransaction(async () => {
         await db.queryAsync(
           `UPDATE ${REGISTRY_TABLE} SET is_paper_restore_target = 0 ${where}`,
           scope,
         );
+        for (const row of staleItemRows) {
+          await db.queryAsync(
+            `UPDATE ${REGISTRY_TABLE}
+             SET is_paper_restore_target = 0
+             WHERE instance_id = ? AND profile_signature = ?
+               AND system = ? AND is_paper_restore_target = 1`,
+            [row.instanceID, profileSignature, system],
+          );
+        }
         if (!migrationApplied) {
           for (const row of validatedLegacy) {
             await db.queryAsync?.(
@@ -651,6 +730,7 @@ function enqueueWrite(
   });
 }
 
+/** Save one choice after confirming that its Zotero paper still exists. */
 async function persistScopeSelection(
   scope: Required<PaperRestoreScope>,
   conversationKey: number | null,
@@ -661,11 +741,17 @@ async function persistScopeSelection(
   }
   let selected: RestoreEntry | null = null;
   let ineligible = false;
-  // An ineligible conversation is an expected refusal, not a failure: the
-  // transaction ends without writing and the refusal is raised after it.
-  // Throwing inside would roll back every statement that ran on the shared
-  // connection meanwhile, including Zotero's own temporary tables (the item
-  // list builds its search results in one, and loses them).
+  // Read Zotero's item catalog before the private write transaction.
+  if (
+    conversationKey &&
+    !(await paperItemIsCurrent(scope.paperItemID, scope.libraryID))
+  ) {
+    ineligible = true;
+  }
+  // An ineligible selection leaves the existing marker untouched.
+  if (ineligible) {
+    throw new Error("Conversation is not an eligible paper restore target");
+  }
   await db.executeTransaction(async () => {
     if (conversationKey) {
       const upstreamJoin =
@@ -686,10 +772,6 @@ async function persistScopeSelection(
                   r.paper_item_id AS paperItemID,
                   r.is_paper_restore_target AS isPaperRestoreTarget
            FROM ${REGISTRY_TABLE} r
-           JOIN items i
-             ON i.itemID = r.paper_item_id
-            AND i.libraryID = r.library_id
-           LEFT JOIN deletedItems di ON di.itemID = i.itemID
            ${upstreamJoin}
            WHERE r.legacy_conversation_key = ?
              AND r.profile_signature = ?
@@ -698,7 +780,6 @@ async function persistScopeSelection(
              AND r.library_id = ?
              AND r.paper_item_id = ?
              AND r.valid = 1
-             AND di.itemID IS NULL
            LIMIT 1`,
           [
             conversationKey,

@@ -27,8 +27,8 @@ const BUTTON = ".llm-standalone-icon-task-progress";
 describe("workflow: task progress button", function () {
   this.timeout(120000);
   const prefs: Array<[string, unknown]> = [
-    ["extensions.zotero.llmforzotero.enableAgentMode", true],
-    ["extensions.zotero.llmforzotero.lastUsedRuntimeMode", "agent"],
+    ["extensions.zotero.llmforzoterolite.enableAgentMode", true],
+    ["extensions.zotero.llmforzoterolite.lastUsedRuntimeMode", "agent"],
   ];
   const saved = new Map<string, unknown>();
   let api: WorkflowTestApi;
@@ -46,7 +46,7 @@ describe("workflow: task progress button", function () {
   }
 
   function standaloneWindow(): any {
-    return (Zotero as any).LLMForZotero.data.standaloneWindow;
+    return (Zotero as any).LLMForZoteroLite.data.standaloneWindow;
   }
 
   function rootOf(): HTMLElement {
@@ -207,7 +207,7 @@ describe("workflow: task progress button", function () {
 
   before(async function () {
     assert.include(Zotero.DataDirectory.dir, ".scaffold/test/data");
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     for (const [name, value] of prefs) {
       saved.set(name, Zotero.Prefs.get(name, true));
@@ -277,7 +277,7 @@ describe("workflow: task progress button", function () {
     };
 
     const header = body.querySelector(".llm-header") as HTMLElement;
-    const layoutPref = "extensions.zotero.llmforzotero.sidebarLayout";
+    const layoutPref = "extensions.zotero.llmforzoterolite.sidebarLayout";
     const savedLayout = Zotero.Prefs.get(layoutPref, true);
     const layout = async (value: "independent" | "stacked") => {
       Zotero.Prefs.set(layoutPref, value, true);

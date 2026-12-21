@@ -207,7 +207,7 @@ describe("workflow: chat web page previews fit their page", function () {
   }
 
   beforeEach(async function () {
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     paper = await api.createPaperWithPdfFixture({
       title: "Web page preview paper",
@@ -234,7 +234,7 @@ describe("workflow: chat web page previews fit their page", function () {
         { role: "user", text: "Show me the pages." },
         { role: "assistant", text: answer },
       ]);
-      const win = (Zotero as any).LLMForZotero.data.standaloneWindow;
+      const win = (Zotero as any).LLMForZoteroLite.data.standaloneWindow;
       await checkPreviews(
         win,
         `standalone ${theme}`,

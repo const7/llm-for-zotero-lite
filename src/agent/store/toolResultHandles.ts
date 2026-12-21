@@ -13,6 +13,10 @@ import {
 import { positiveIntOrUndefined } from "../../core/values";
 import { stableJson } from "./stableJson";
 import { getZoteroDb } from "../../core/zoteroDb";
+import {
+  serializePersistedMedia,
+  restorePersistedMedia,
+} from "./persistedMedia";
 
 export type AgentToolResultHandleRecord = {
   handle: string;
@@ -172,6 +176,7 @@ export function createAgentToolResultHandleRecord(
   };
 }
 
+/** Load a conversation's handles from disk while respecting concurrent deletion. */
 export async function hydrateAgentToolResultHandles(
   conversationKeyValue: number,
 ): Promise<void> {
@@ -208,6 +213,19 @@ export async function hydrateAgentToolResultHandles(
     for (const row of rows || []) {
       const record = normalizeRecord(row);
       if (!record) continue;
+      record.content = await restorePersistedMedia(
+        record.content,
+        (row as { contentJson?: unknown }).contentJson,
+      );
+      if (
+        isConversationKeyRetiredInMemory(conversationKey) ||
+        areConversationWritesFrozen(conversationKey) ||
+        !isConversationWriteGenerationCurrent(
+          conversationKey,
+          expectedGeneration,
+        )
+      )
+        return;
       handleStore.set(storeKey(record.conversationKey, record.handle), record);
     }
   } catch (error) {
@@ -269,7 +287,7 @@ export async function upsertAgentToolResultHandles(
           record.toolCallId,
           record.inputDigest || null,
           record.resourceSignature || null,
-          JSON.stringify(record.content),
+          await serializePersistedMedia(record.content),
           record.createdAt,
         ],
       );

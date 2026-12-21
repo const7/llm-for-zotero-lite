@@ -36,7 +36,7 @@ declare const Zotero: any;
 declare const IOUtils: any;
 declare const Services: any;
 const env = (key: string) => String(Services.env.get(key) || "");
-const prefix = "extensions.zotero.llmforzotero";
+const prefix = "extensions.zotero.llmforzoterolite";
 const directory = env("LLM_FOR_ZOTERO_QA_REPORT_DIR");
 const suite = env("LLM_FOR_ZOTERO_QA_SUITE");
 const acquisitionOnly = suite === "acquisition";
@@ -435,7 +435,7 @@ describe("adaptive QA framework native evaluation", function () {
           ? // The case still reports the scope it asked for, resolved or not.
             !("paperTitle" in (entry as RealCase).scope)
           : "library" in entry && Boolean(entry.library);
-      const toolkit = Zotero.LLMForZotero.data.ztoolkit;
+      const toolkit = Zotero.LLMForZoteroLite.data.ztoolkit;
       const original = toolkit.getGlobal;
       const fetch = original.call(toolkit, "fetch");
       const requests: any[] = [];
@@ -492,7 +492,7 @@ describe("adaptive QA framework native evaluation", function () {
       try {
         // A case whose scope never resolved has nothing to ask.
         if (!failure)
-          result = await Zotero.LLMForZotero.api.agent.runTurn(
+          result = await Zotero.LLMForZoteroLite.api.agent.runTurn(
             {
               conversationKey:
                 Math.floor(Date.now() / 10) + evaluationCases.indexOf(entry),
@@ -550,7 +550,7 @@ describe("adaptive QA framework native evaluation", function () {
               )
                 events.push({ ...event, atMs: Date.now() - start });
               if (event.type === "confirmation_required")
-                void Zotero.LLMForZotero.api.agent.resolveConfirmation(
+                void Zotero.LLMForZoteroLite.api.agent.resolveConfirmation(
                   event.requestId,
                   false,
                 );

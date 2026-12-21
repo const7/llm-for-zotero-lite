@@ -1,3 +1,4 @@
+import { getTestPluginDb } from "../../test-workflows/helpers/pluginDatabase";
 /**
  * Live R4: re-sending a turn on each external runtime, through the panel's
  * own buttons, against the installed Claude Code, Codex and agy.
@@ -109,7 +110,7 @@ async function deletePanelConversation(panelId: string): Promise<void> {
 async function debugTail(): Promise<string> {
   let jobs = "";
   try {
-    const rows = (await Zotero.DB.queryAsync(
+    const rows = (await getTestPluginDb().queryAsync(
       "SELECT operation, provider_session_id AS session, attempts, last_error AS lastError FROM llm_for_zotero_conversation_cleanup_jobs",
     )) as any[];
     jobs = `--- cleanup jobs ---\n${(rows || [])

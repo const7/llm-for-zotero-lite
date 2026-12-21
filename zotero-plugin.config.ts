@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { defineConfig } from "zotero-plugin-scaffold";
 import pkg from "./package.json";
 import { writeClaudeBridgeNotices } from "./scripts/claude-bridge-notices.mjs";
+import { checkPrivateDatabase } from "./scripts/check-private-database";
 import { findPrefClassificationProblems } from "./scripts/check-pref-classification";
 import { writeVendorAssets } from "./scripts/vendor-assets.mjs";
 import { patchGeneratedFileTracker } from "./scripts/workflow-test-file-tracker.mjs";
@@ -51,6 +52,7 @@ export default defineConfig({
     hooks: {
       // Every preference needs a sync class before anything is built.
       "build:init": () => {
+        checkPrivateDatabase(process.cwd());
         const problems = findPrefClassificationProblems(process.cwd());
         if (problems.length) {
           throw new Error(
@@ -150,11 +152,14 @@ export default defineConfig({
     ],
   },
 
+  // Keep automated runs free of debugger windows
+  server: { devtools: process.env.NODE_ENV !== "test" },
+
   test: {
     // Tests must never probe or announce the user's own old bridge on port 19787.
     prefs: {
-      "extensions.zotero.llmforzotero.claudeCodeLegacyDaemonCheck": false,
-      "extensions.zotero.llmforzotero.claudeCodeLegacyDaemonNoticeShown": true,
+      "extensions.zotero.llmforzoterolite.claudeCodeLegacyDaemonCheck": false,
+      "extensions.zotero.llmforzoterolite.claudeCodeLegacyDaemonNoticeShown": true,
       // The startup benchmark reads the early lifecycle trace from Debug.get().
       ...(process.env.LLM_FOR_ZOTERO_STARTUP_BENCH === "1"
         ? { "extensions.zotero.debug.store": true }

@@ -5,7 +5,7 @@ describe("workflow: streaming responsiveness", function () {
   this.timeout(120000);
   for (const historyTurns of [2, 60]) {
     it(`preserves progress, focus and manual scrolling with ${historyTurns} earlier turns`, async function () {
-      const api = (Zotero as any).LLMForZotero.api
+      const api = (Zotero as any).LLMForZoteroLite.api
         .workflowTest as WorkflowTestApi;
       const fixture = await api.createPaperWithPdfFixture({
         title: "Streaming responsiveness",
