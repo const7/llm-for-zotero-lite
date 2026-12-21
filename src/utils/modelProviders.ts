@@ -1,23 +1,61 @@
-import { getCachedCodexModels } from "../codex/models";
-import { config } from "../../package.json";
-import { DEFAULT_MAX_TOKENS, DEFAULT_TEMPERATURE } from "./llmDefaults";
+import { DEFAULT_TEMPERATURE } from "./llmDefaults";
 import {
   normalizeMaxTokens,
   normalizeOptionalInputTokenCap,
   normalizeTemperature,
 } from "./normalization";
+import { normalizeModelInputModeForRuntime } from "./modelInputMode";
 import {
   isProviderProtocol,
   normalizeProviderProtocolForAuthMode,
   type ProviderProtocol,
 } from "./providerProtocol";
-import { detectProviderPreset, getProviderPreset } from "./providerPresets";
+import {
+  detectProviderPreset,
+  getProviderPreset,
+  normalizeProviderPresetId,
+  resolveProviderPresetId,
+} from "./providerPresets";
 import type { ProviderPresetId } from "./providerPresets";
+import type { ModelInputMode, OutputTokenLimitSetting } from "../shared/types";
+import {
+  CATALOG_EXCLUDED_AUTH_MODES,
+  hasModelDiscoveryAdapter,
+  refreshConfiguredModelCatalogs,
+} from "../modelCapabilities";
+import { normalizeProfileOverride } from "../modelCapabilities";
+import type {
+  ModelCatalogIdentity,
+  ModelProfileOverride,
+} from "../modelCapabilities";
+import { CODEX_DIRECT_RESPONSES_URL } from "../codexAuth/auth";
+import { getCodexDirectCatalogSnapshot } from "../codexAuth/modelCatalog";
+import { WEBCHAT_TARGETS } from "../webchat/types";
+import { trimmedString } from "../core/values";
+import {
+  getZoteroPrefs,
+  prefKey,
+  readStringPref,
+  writePref,
+} from "./pluginPrefs";
 
-type AdvancedModelConfig = {
+export type LegacyModelSlotKey =
+  | "primary"
+  | "secondary"
+  | "tertiary"
+  | "quaternary";
+
+export type AdvancedModelConfig = {
   temperature: number;
-  maxTokens: number;
+  outputTokenLimit: OutputTokenLimitSetting;
   inputTokenCap?: number;
+  inputMode?: ModelInputMode;
+  /**
+   * User-authored capability overrides for this model. Absent when the user has
+   * not edited anything — never `{}`, so that Reset is indistinguishable from
+   * never having edited.
+   */
+  profileOverride?: ModelProfileOverride;
 };
 
 export type ModelProviderModel = AdvancedModelConfig & {
@@ -29,70 +67,132 @@ export type ModelProviderModel = AdvancedModelConfig & {
 
 export type ModelProviderAuthMode =
   | "api_key"
+  | "codex_auth"
   | "codex_app_server"
   | "copilot_auth"
   | "webchat"; // [webchat]
 
-export type ModelProviderGroup = {
+export type ConfigurableModelProviderAuthMode = Exclude<
+  ModelProviderAuthMode,
+  "codex_auth" | "webchat"
+>;
+
+export type StandardModelProviderGroup = {
   id: string;
   apiBase: string;
   apiKey: string;
-  authMode: ModelProviderAuthMode;
+  authMode: ConfigurableModelProviderAuthMode;
   providerProtocol: ProviderProtocol;
   models: ModelProviderModel[];
   /** When "customized", UI shows Customized and allows editing URL; when undefined, preset is derived from apiBase. */
   presetIdOverride?: ProviderPresetId;
 };
 
-export type RuntimeModelEntry = {
+export type CodexDirectModelRow = {
+  id: string;
+  model: string;
+};
+
+export type WebChatTargetRow = {
+  id: string;
+  model: string;
+};
+
+export type WebChatProviderGroup = {
+  id: string;
+  apiBase?: undefined;
+  apiKey?: undefined;
+  authMode: "webchat";
+  providerProtocol: "web_sync";
+  models: WebChatTargetRow[];
+  presetIdOverride?: undefined;
+};
+
+export type CodexDirectProviderGroup = {
+  id: string;
+  apiBase: typeof CODEX_DIRECT_RESPONSES_URL;
+  apiKey: "";
+  authMode: "codex_auth";
+  providerProtocol: "codex_responses";
+  models: CodexDirectModelRow[];
+  presetIdOverride?: undefined;
+};
+
+export type ModelProviderGroup =
+  | StandardModelProviderGroup
+  | CodexDirectProviderGroup
+  | WebChatProviderGroup;
+
+type RuntimeModelEntryBase = {
   entryId: string;
   groupId: string;
   model: string;
   apiBase: string;
   apiKey: string;
-  authMode: ModelProviderAuthMode;
   providerProtocol: ProviderProtocol;
   providerLabel: string;
   providerOrder: number;
   displayModelLabel: string;
-  advanced: AdvancedModelConfig;
+  catalogAvailability?: "available" | "unverified" | "saved-unavailable";
+};
+
+export type RuntimeModelEntry = RuntimeModelEntryBase &
+  (
+    | {
+        authMode: Exclude<ModelProviderAuthMode, "webchat">;
+        advanced: AdvancedModelConfig;
+      }
+    | {
+        authMode: "webchat";
+        providerProtocol: "web_sync";
+        advanced?: never;
+      }
+  );
+
+/** Display labels can coincide even when the Settings presets differ. */
+export function groupModelChoices(entries: readonly RuntimeModelEntry[]) {
+  const groups = new Map<string, RuntimeModelEntry[]>();
+  for (const entry of entries) {
+    const group = groups.get(entry.groupId);
+    if (group) group.push(entry);
+    else groups.set(entry.groupId, [entry]);
+  }
+  return Array.from(groups, ([groupId, entries]) => ({
+    groupId,
+    providerLabel: entries[0].providerLabel,
+    entries,
+  }));
+}
+
+export type LegacyModelSlot = AdvancedModelConfig & {
+  key: LegacyModelSlotKey;
+  apiBase: string;
+  apiKey: string;
+  model: string;
+};
+
+export type LegacyMigrationResult = {
+  groups: ModelProviderGroup[];
+  legacyToEntryId: Partial<Record<LegacyModelSlotKey, string>>;
 };
 
 type AdvancedModelConfigInput = {
   temperature?: number | string | null;
-  maxTokens?: number | string | null;
+  outputTokenLimit?: unknown;
   inputTokenCap?: number | string | null;
-};
-
-type ZoteroPrefsAPI = {
-  get?: (key: string, global?: boolean) => unknown;
-  set?: (key: string, value: unknown, global?: boolean) => void;
+  inputMode?: unknown;
+  profileOverride?: unknown;
 };
 
 const MODEL_PROVIDER_GROUPS_PREF_KEY = "modelProviderGroups";
 const MODEL_PROVIDER_GROUPS_MIGRATION_VERSION_PREF_KEY =
   "modelProviderGroupsMigrationVersion";
+const OUTPUT_TOKEN_AUTO_MIGRATION_NOTICE_PREF_KEY =
+  "outputTokenAutoMigrationNoticePending";
 const LAST_USED_MODEL_ENTRY_ID_PREF_KEY = "lastUsedModelEntryId";
-const MODEL_PROVIDER_GROUPS_MIGRATION_VERSION = 3;
-
-function getZoteroPrefs(): ZoteroPrefsAPI | null {
-  return (
-    (Zotero as unknown as { Prefs?: ZoteroPrefsAPI } | undefined)?.Prefs || null
-  );
-}
-
-function prefKey(key: string): string {
-  return `${config.prefsPrefix}.${key}`;
-}
-
-function getStringPref(key: string): string {
-  const value = getZoteroPrefs()?.get?.(prefKey(key), true);
-  return typeof value === "string" ? value : "";
-}
-
-function setPref(key: string, value: unknown): void {
-  getZoteroPrefs()?.set?.(prefKey(key), value, true);
-}
+const LEGACY_LAST_MODEL_PROFILE_PREF_KEY = "lastUsedModelProfile";
+const MODEL_PROVIDER_GROUPS_MIGRATION_VERSION = 9;
+const modelProviderGroupListeners = new Set<() => void>();
 
 function getMigrationVersion(): number {
   const value = getZoteroPrefs()?.get?.(
@@ -108,17 +208,13 @@ function createId(prefix: "provider" | "model"): string {
   return `${prefix}-${Date.now()}-${token}`;
 }
 
-function normalizeString(value: unknown): string {
-  return typeof value === "string" ? value.trim() : "";
-}
-
 function normalizeApiBase(apiBase: string): string {
-  return normalizeString(apiBase).replace(/\/+$/, "");
+  return trimmedString(apiBase).replace(/\/+$/, "");
 }
 
 function normalizeProviderAuthMode(value: unknown): ModelProviderAuthMode {
-  if (value === "codex_auth" || value === "codex_app_server")
-    return "codex_app_server";
+  if (value === "codex_auth") return "codex_auth";
+  if (value === "codex_app_server") return "codex_app_server";
   if (value === "copilot_auth") return "copilot_auth";
   if (value === "webchat") return "webchat"; // [webchat]
   return "api_key";
@@ -126,13 +222,39 @@ function normalizeProviderAuthMode(value: unknown): ModelProviderAuthMode {
 
 function normalizeAdvancedModelConfig(
   value?: AdvancedModelConfigInput | null,
+  runtimeMode?: unknown,
 ): AdvancedModelConfig {
+  const inputMode = normalizeModelInputModeForRuntime(
+    value?.inputMode,
+    runtimeMode,
+  );
+  // Validated but NOT gated by forModel here: this normalization also feeds
+  // the storage round-trip, and gating at this layer would silently drop a
+  // dormant override from the pref store on the next save. Dormancy is
+  // enforced where the override is consumed — `applyProfileOverride` for
+  // capabilities, `resolveUserExtraBody` for request parameters.
+  const profileOverride = normalizeProfileOverride(value?.profileOverride);
+  const rawOutputTokenLimit = value?.outputTokenLimit;
+  const outputTokenLimit: OutputTokenLimitSetting =
+    rawOutputTokenLimit &&
+    typeof rawOutputTokenLimit === "object" &&
+    !Array.isArray(rawOutputTokenLimit) &&
+    (rawOutputTokenLimit as { mode?: unknown }).mode === "custom"
+      ? {
+          mode: "custom",
+          tokens: normalizeMaxTokens(
+            (rawOutputTokenLimit as { tokens?: number | string }).tokens,
+          ),
+        }
+      : { mode: "auto" };
   return {
     temperature: normalizeTemperature(
       `${value?.temperature ?? DEFAULT_TEMPERATURE}`,
     ),
-    maxTokens: normalizeMaxTokens(`${value?.maxTokens ?? DEFAULT_MAX_TOKENS}`),
+    outputTokenLimit,
     inputTokenCap: normalizeOptionalInputTokenCap(value?.inputTokenCap),
+    ...(inputMode ? { inputMode } : {}),
+    ...(profileOverride ? { profileOverride } : {}),
   };
 }
 
@@ -184,6 +306,7 @@ export function deriveProviderLabel(
   if (lowerHost.includes("dashscope") || lowerHost.includes("aliyuncs.com")) {
     return "Qwen";
   }
+  if (lowerHost.includes("siliconflow.")) return "SiliconFlow";
 
   return host;
 }
@@ -204,34 +327,148 @@ function extractProviderHost(apiBase: string): string {
   }
 }
 
-function normalizeGroup(group: unknown): ModelProviderGroup | null {
-  if (!group || typeof group !== "object") return null;
-  const rawGroup = group as {
-    id?: unknown;
-    apiBase?: unknown;
-    apiKey?: unknown;
-    authMode?: unknown;
-    providerProtocol?: unknown;
-    models?: unknown;
-    presetIdOverride?: unknown;
+type RawProviderGroup = {
+  id?: unknown;
+  apiBase?: unknown;
+  apiKey?: unknown;
+  authMode?: unknown;
+  providerProtocol?: unknown;
+  models?: unknown;
+  codexDirectModel?: unknown;
+  selectedModel?: unknown;
+  presetIdOverride?: unknown;
+};
+
+function normalizeCodexDirectModelRow(
+  model: unknown,
+): CodexDirectModelRow | null {
+  if (!model || typeof model !== "object") return null;
+  const rawModel = model as { id?: unknown; model?: unknown };
+  return {
+    id:
+      typeof rawModel.id === "string" && rawModel.id.trim()
+        ? rawModel.id.trim()
+        : createId("model"),
+    model: trimmedString(rawModel.model),
   };
+}
+
+function dedupeCodexDirectModelRows(
+  rows: CodexDirectModelRow[],
+): CodexDirectModelRow[] {
+  const seenModels = new Set<string>();
+  const seenIds = new Set<string>();
+  const result: CodexDirectModelRow[] = [];
+  let hasEmptyRow = false;
+  for (const row of rows) {
+    const modelKey = row.model.toLowerCase();
+    if (modelKey && seenModels.has(modelKey)) continue;
+    if (!modelKey && hasEmptyRow) continue;
+    const id = seenIds.has(row.id) ? createId("model") : row.id;
+    seenIds.add(id);
+    if (modelKey) {
+      seenModels.add(modelKey);
+    } else {
+      hasEmptyRow = true;
+    }
+    result.push({ id, model: row.model });
+  }
+  return result;
+}
+
+function normalizeWebChatTargetRows(models: unknown): WebChatTargetRow[] {
+  const supportedByName = new Map(
+    WEBCHAT_TARGETS.map((target) => [
+      target.modelName.toLowerCase(),
+      target.modelName,
+    ]),
+  );
+  const rawRows = Array.isArray(models) ? models : [];
+  const rows: WebChatTargetRow[] = [];
+  const seenIds = new Set<string>();
+  const seenTargets = new Set<string>();
+  let firstRowId = "";
+  for (const value of rawRows) {
+    if (!value || typeof value !== "object") continue;
+    const raw = value as { id?: unknown; model?: unknown };
+    const rawId = trimmedString(raw.id);
+    firstRowId ||= rawId;
+    const model = supportedByName.get(trimmedString(raw.model).toLowerCase());
+    if (!model || seenTargets.has(model)) continue;
+    const id = rawId && !seenIds.has(rawId) ? rawId : createId("model");
+    seenIds.add(id);
+    seenTargets.add(model);
+    rows.push({ id, model });
+  }
+  if (!rows.length) {
+    rows.push({ id: firstRowId || createId("model"), model: "chatgpt.com" });
+  }
+  return rows;
+}
+
+function normalizeGroup(
+  group: unknown,
+  migrateStoredDefaults: boolean,
+): ModelProviderGroup | null {
+  if (!group || typeof group !== "object") return null;
+  const rawGroup = group as RawProviderGroup;
+
+  const authMode = normalizeProviderAuthMode(rawGroup.authMode);
+  const id =
+    typeof rawGroup.id === "string" && rawGroup.id.trim()
+      ? rawGroup.id.trim()
+      : createId("provider");
+  if (authMode === "codex_auth") {
+    const models = dedupeCodexDirectModelRows(
+      Array.isArray(rawGroup.models)
+        ? rawGroup.models
+            .map(normalizeCodexDirectModelRow)
+            .filter((entry): entry is CodexDirectModelRow => Boolean(entry))
+        : [],
+    );
+    const selectedModel =
+      trimmedString(rawGroup.selectedModel) ||
+      trimmedString(rawGroup.codexDirectModel);
+    if (
+      selectedModel &&
+      !models.some(
+        (row) => row.model.toLowerCase() === selectedModel.toLowerCase(),
+      )
+    ) {
+      models.push({ id: createId("model"), model: selectedModel });
+    }
+    if (!models.length) models.push({ id: createId("model"), model: "" });
+    return {
+      id,
+      apiBase: CODEX_DIRECT_RESPONSES_URL,
+      apiKey: "",
+      authMode: "codex_auth",
+      providerProtocol: "codex_responses",
+      models,
+    };
+  }
+
+  if (authMode === "webchat") {
+    return {
+      id,
+      authMode: "webchat",
+      providerProtocol: "web_sync",
+      models: normalizeWebChatTargetRows(rawGroup.models),
+    };
+  }
 
   const models = Array.isArray(rawGroup.models)
     ? rawGroup.models
-        .map((entry) => normalizeGroupModel(entry))
+        .map((entry) =>
+          normalizeGroupModel(entry, authMode, migrateStoredDefaults),
+        )
         .filter((entry): entry is ModelProviderModel => Boolean(entry))
     : [];
-
-  const authMode = normalizeProviderAuthMode(rawGroup.authMode);
-  const apiBase = normalizeApiBase(normalizeString(rawGroup.apiBase));
+  const apiBase = normalizeApiBase(trimmedString(rawGroup.apiBase));
   return {
-    id:
-      typeof rawGroup.id === "string" && rawGroup.id.trim()
-        ? rawGroup.id.trim()
-        : createId("provider"),
-    apiBase: authMode === "codex_app_server" ? "" : apiBase,
-    apiKey:
-      authMode === "codex_app_server" ? "" : normalizeString(rawGroup.apiKey),
+    id,
+    apiBase,
+    apiKey: trimmedString(rawGroup.apiKey),
     authMode,
     providerProtocol: normalizeProviderProtocolForAuthMode({
       protocol: rawGroup.providerProtocol,
@@ -239,32 +476,160 @@ function normalizeGroup(group: unknown): ModelProviderGroup | null {
       apiBase,
     }),
     models,
-    presetIdOverride: normalizePresetIdOverride(rawGroup.presetIdOverride),
+    presetIdOverride: normalizeProviderPresetId(rawGroup.presetIdOverride),
   };
 }
-function normalizePresetIdOverride(
-  value: unknown,
-): ProviderPresetId | undefined {
-  if (value !== "customized") return undefined;
-  return "customized";
+
+function resolveLegacyCodexDirectSelection(raw: unknown[]): {
+  preferredModel: string;
+  legacySelectedModel: string;
+  lastUsedWasDirect: boolean;
+} {
+  const lastUsedEntryId = readStringPref(LAST_USED_MODEL_ENTRY_ID_PREF_KEY);
+  let firstSavedSelection = "";
+  let firstMigratedRow = "";
+  for (const value of raw) {
+    if (!value || typeof value !== "object") continue;
+    const group = value as RawProviderGroup;
+    if (normalizeProviderAuthMode(group.authMode) !== "codex_auth") continue;
+    const groupId = trimmedString(group.id);
+    const rows = Array.isArray(group.models)
+      ? group.models
+          .map(normalizeCodexDirectModelRow)
+          .filter((row): row is CodexDirectModelRow => Boolean(row))
+      : [];
+    const selected =
+      trimmedString(group.selectedModel) ||
+      trimmedString(group.codexDirectModel);
+    firstSavedSelection ||= selected;
+    firstMigratedRow ||= rows.find((row) => row.model)?.model || "";
+
+    const rowMatch = rows.find((row) => row.id === lastUsedEntryId);
+    if (rowMatch) {
+      return {
+        preferredModel: rowMatch.model,
+        legacySelectedModel: firstSavedSelection,
+        lastUsedWasDirect: true,
+      };
+    }
+    const syntheticPrefix = `${groupId}::codex-direct::`;
+    if (groupId && lastUsedEntryId.startsWith(syntheticPrefix)) {
+      const encodedModel = lastUsedEntryId.slice(syntheticPrefix.length);
+      const model =
+        rows.find((row) => row.model.toLowerCase() === encodedModel)?.model ||
+        (selected.toLowerCase() === encodedModel ? selected : encodedModel);
+      return {
+        preferredModel: model,
+        legacySelectedModel: firstSavedSelection,
+        lastUsedWasDirect: true,
+      };
+    }
+  }
+  return {
+    preferredModel: firstSavedSelection || firstMigratedRow,
+    legacySelectedModel: firstSavedSelection,
+    lastUsedWasDirect: false,
+  };
 }
 
-function normalizeGroupModel(model: unknown): ModelProviderModel | null {
+function hasSelectableModelEntryId(
+  groups: ModelProviderGroup[],
+  entryId: string,
+): boolean {
+  if (!entryId) return false;
+  return groups.some((group) =>
+    group.models.some((row) => row.id === entryId && Boolean(row.model.trim())),
+  );
+}
+
+function normalizeAndCollapseModelProviderGroups(
+  raw: unknown[],
+  migrateStoredGroups: boolean,
+): ModelProviderGroup[] {
+  const legacySelection = resolveLegacyCodexDirectSelection(raw);
+  const groups: ModelProviderGroup[] = [];
+  let directGroup: CodexDirectProviderGroup | null = null;
+  for (const value of raw) {
+    const group = normalizeGroup(value, migrateStoredGroups);
+    if (!group) continue;
+    if (group.authMode !== "codex_auth") {
+      groups.push(group);
+      continue;
+    }
+    if (!directGroup) {
+      directGroup = group;
+      groups.push(group);
+      continue;
+    }
+    directGroup.models = dedupeCodexDirectModelRows([
+      ...directGroup.models,
+      ...group.models,
+    ]);
+  }
+  const selectedModel = legacySelection.preferredModel;
+  if (directGroup) {
+    if (
+      selectedModel &&
+      !directGroup.models.some(
+        (row) => row.model.toLowerCase() === selectedModel.toLowerCase(),
+      )
+    ) {
+      directGroup.models.push({ id: createId("model"), model: selectedModel });
+    }
+  }
+  if (migrateStoredGroups) {
+    const lastUsedEntryId = readStringPref(LAST_USED_MODEL_ENTRY_ID_PREF_KEY);
+    const selectedRow = directGroup?.models.find(
+      (row) =>
+        row.model.toLowerCase() === selectedModel.toLowerCase() &&
+        Boolean(row.model),
+    );
+    const shouldMigrateDirectSelection =
+      legacySelection.lastUsedWasDirect ||
+      (!hasSelectableModelEntryId(groups, lastUsedEntryId) &&
+        Boolean(legacySelection.legacySelectedModel));
+    let migratedEntryId = lastUsedEntryId;
+    if (selectedRow && shouldMigrateDirectSelection) {
+      migratedEntryId = selectedRow.id;
+    }
+    if (!hasSelectableModelEntryId(groups, migratedEntryId)) {
+      migratedEntryId = getFirstSelectableModelEntryId(groups);
+    }
+    writePref(LAST_USED_MODEL_ENTRY_ID_PREF_KEY, migratedEntryId);
+  }
+  return groups;
+}
+function normalizeGroupModel(
+  model: unknown,
+  authMode: ModelProviderAuthMode,
+  migrateStoredDefaults: boolean,
+): ModelProviderModel | null {
   if (!model || typeof model !== "object") return null;
   const rawModel = model as {
     id?: unknown;
     model?: unknown;
     temperature?: unknown;
-    maxTokens?: unknown;
+    outputTokenLimit?: unknown;
     inputTokenCap?: unknown;
+    inputMode?: unknown;
     providerProtocol?: unknown;
+    profileOverride?: unknown;
   };
-  const modelName = normalizeString(rawModel.model);
-  const advanced = normalizeAdvancedModelConfig({
-    temperature: Number(rawModel.temperature),
-    maxTokens: Number(rawModel.maxTokens),
-    inputTokenCap: rawModel.inputTokenCap as number | string | undefined,
-  });
+  const modelName = trimmedString(rawModel.model);
+  const advanced = normalizeAdvancedModelConfig(
+    {
+      temperature: Number(rawModel.temperature),
+      // Version 9 deliberately resets every old or explicit cap to Auto.
+      // After that migration, newly saved Custom values round-trip normally.
+      outputTokenLimit: migrateStoredDefaults
+        ? { mode: "auto" }
+        : rawModel.outputTokenLimit,
+      inputTokenCap: rawModel.inputTokenCap as number | string | undefined,
+      inputMode: rawModel.inputMode,
+      profileOverride: rawModel.profileOverride,
+    },
+    authMode,
+  );
   const modelProtocol = isProviderProtocol(rawModel.providerProtocol)
     ? rawModel.providerProtocol
     : undefined;
@@ -279,52 +644,356 @@ function normalizeGroupModel(model: unknown): ModelProviderModel | null {
   };
 }
 
-function normalizeModelProviderGroups(raw: unknown): ModelProviderGroup[] {
+function resolveRuntimeProviderProtocol(
+  group: ModelProviderGroup,
+  modelEntry?: ModelProviderModel,
+): ProviderProtocol {
+  const authMode = normalizeProviderAuthMode(group.authMode);
+  const presetId = resolveProviderPresetId(group);
+  const fallback =
+    presetId === "customized"
+      ? undefined
+      : getProviderPreset(presetId).defaultProtocol;
+  if (modelEntry?.providerProtocol) {
+    return normalizeProviderProtocolForAuthMode({
+      protocol: modelEntry.providerProtocol,
+      authMode,
+      apiBase: group.apiBase,
+      ...(fallback ? { fallback } : {}),
+    });
+  }
+  if (fallback) {
+    return normalizeProviderProtocolForAuthMode({
+      protocol: fallback,
+      authMode,
+      apiBase: group.apiBase,
+      fallback,
+    });
+  }
+  const shouldInferCustomizedProtocol =
+    presetId === "customized" &&
+    group.providerProtocol === "openai_chat_compat";
+  return normalizeProviderProtocolForAuthMode({
+    protocol: shouldInferCustomizedProtocol
+      ? undefined
+      : group.providerProtocol,
+    authMode,
+    apiBase: group.apiBase,
+  });
+}
+
+export function normalizeModelProviderGroups(
+  raw: unknown,
+): ModelProviderGroup[] {
   if (!Array.isArray(raw)) return [];
-  return raw
-    .map((group) => normalizeGroup(group))
-    .filter((group): group is ModelProviderGroup => Boolean(group));
+  return normalizeAndCollapseModelProviderGroups(raw, false);
 }
 
 function parseStoredModelProviderGroups(raw: string): ModelProviderGroup[] {
   if (!raw.trim()) return [];
   try {
-    return normalizeModelProviderGroups(JSON.parse(raw));
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    const shouldMigrateStoredGroups =
+      getMigrationVersion() < MODEL_PROVIDER_GROUPS_MIGRATION_VERSION;
+    return normalizeAndCollapseModelProviderGroups(
+      parsed,
+      shouldMigrateStoredGroups,
+    );
   } catch (_err) {
     return [];
   }
 }
 
 function storeModelProviderGroups(groups: ModelProviderGroup[]): void {
-  setPref(MODEL_PROVIDER_GROUPS_PREF_KEY, JSON.stringify(groups));
-  setPref(
+  writePref(MODEL_PROVIDER_GROUPS_PREF_KEY, JSON.stringify(groups));
+  writePref(
     MODEL_PROVIDER_GROUPS_MIGRATION_VERSION_PREF_KEY,
     MODEL_PROVIDER_GROUPS_MIGRATION_VERSION,
   );
 }
 
+function resolveLegacyModelSlot(
+  key: LegacyModelSlotKey,
+): LegacyModelSlot | null {
+  const suffixMap: Record<
+    LegacyModelSlotKey,
+    "" | "Primary" | "Secondary" | "Tertiary" | "Quaternary"
+  > = {
+    primary: "Primary",
+    secondary: "Secondary",
+    tertiary: "Tertiary",
+    quaternary: "Quaternary",
+  };
+  const suffix = suffixMap[key];
+  const modelName =
+    key === "primary"
+      ? (
+          readStringPref(`model${suffix}`) ||
+          readStringPref("model") ||
+          "gpt-4o-mini"
+        ).trim()
+      : readStringPref(`model${suffix}`).trim();
+  const apiBase =
+    key === "primary"
+      ? normalizeApiBase(
+          readStringPref(`apiBase${suffix}`) || readStringPref("apiBase") || "",
+        )
+      : normalizeApiBase(readStringPref(`apiBase${suffix}`));
+  const apiKey =
+    key === "primary"
+      ? (
+          readStringPref(`apiKey${suffix}`) ||
+          readStringPref("apiKey") ||
+          ""
+        ).trim()
+      : readStringPref(`apiKey${suffix}`).trim();
+  const temperature = normalizeTemperature(
+    readStringPref(`temperature${suffix}`) || `${DEFAULT_TEMPERATURE}`,
+  );
+  const inputTokenCap = normalizeOptionalInputTokenCap(
+    readStringPref(`inputTokenCap${suffix}`),
+  );
+
+  if (!apiBase && !apiKey && !modelName) return null;
+
+  return {
+    key,
+    apiBase,
+    apiKey,
+    model: modelName,
+    temperature,
+    outputTokenLimit: { mode: "auto" },
+    inputTokenCap,
+  };
+}
+
+export function buildModelProviderGroupsFromLegacySlots(
+  legacySlots: LegacyModelSlot[],
+): LegacyMigrationResult {
+  const groups: ModelProviderGroup[] = [];
+  const groupByCredentials = new Map<string, ModelProviderGroup>();
+  const legacyToEntryId: Partial<Record<LegacyModelSlotKey, string>> = {};
+
+  for (const slot of legacySlots) {
+    const normalizedBase = normalizeApiBase(slot.apiBase);
+    const normalizedKey = slot.apiKey.trim();
+    const sharedKey =
+      normalizedBase || normalizedKey
+        ? `${normalizedBase}\u0000${normalizedKey}`
+        : "";
+
+    let group: ModelProviderGroup | undefined;
+    if (sharedKey) {
+      group = groupByCredentials.get(sharedKey);
+    }
+    if (!group) {
+      group = {
+        id: createId("provider"),
+        apiBase: normalizedBase,
+        apiKey: normalizedKey,
+        authMode: "api_key",
+        providerProtocol: normalizeProviderProtocolForAuthMode({
+          authMode: "api_key",
+          apiBase: normalizedBase,
+        }),
+        models: [],
+      };
+      groups.push(group);
+      if (sharedKey) {
+        groupByCredentials.set(sharedKey, group);
+      }
+    }
+
+    if (!slot.model.trim()) continue;
+    const entry: ModelProviderModel = {
+      id: createId("model"),
+      model: slot.model.trim(),
+      ...normalizeAdvancedModelConfig(slot),
+    };
+    group.models.push(entry);
+    legacyToEntryId[slot.key] = entry.id;
+  }
+
+  return { groups, legacyToEntryId };
+}
+
+function migrateLegacyModelProviderGroups(): ModelProviderGroup[] {
+  const hadLegacyOutputTokenSetting = [
+    "maxTokensPrimary",
+    "maxTokensSecondary",
+    "maxTokensTertiary",
+    "maxTokensQuaternary",
+  ].some((key) => Boolean(readStringPref(key)));
+  const legacySlots = (
+    ["primary", "secondary", "tertiary", "quaternary"] as LegacyModelSlotKey[]
+  )
+    .map((key) => resolveLegacyModelSlot(key))
+    .filter((slot): slot is LegacyModelSlot => Boolean(slot));
+  const migration = buildModelProviderGroupsFromLegacySlots(legacySlots);
+  storeModelProviderGroups(migration.groups);
+  if (hadLegacyOutputTokenSetting) {
+    writePref(OUTPUT_TOKEN_AUTO_MIGRATION_NOTICE_PREF_KEY, true);
+  }
+
+  const legacyLastUsedProfile = readStringPref(
+    LEGACY_LAST_MODEL_PROFILE_PREF_KEY,
+  )
+    .trim()
+    .toLowerCase();
+  if (
+    legacyLastUsedProfile &&
+    legacyLastUsedProfile in migration.legacyToEntryId &&
+    migration.legacyToEntryId[legacyLastUsedProfile as LegacyModelSlotKey]
+  ) {
+    writePref(
+      LAST_USED_MODEL_ENTRY_ID_PREF_KEY,
+      migration.legacyToEntryId[legacyLastUsedProfile as LegacyModelSlotKey],
+    );
+  }
+
+  return migration.groups;
+}
+
 function ensureModelProviderGroups(): ModelProviderGroup[] {
-  const raw = getStringPref(MODEL_PROVIDER_GROUPS_PREF_KEY);
+  const raw = readStringPref(MODEL_PROVIDER_GROUPS_PREF_KEY);
   if (raw.trim()) {
     const parsed = parseStoredModelProviderGroups(raw);
     if (getMigrationVersion() < MODEL_PROVIDER_GROUPS_MIGRATION_VERSION) {
       storeModelProviderGroups(parsed);
+      writePref(OUTPUT_TOKEN_AUTO_MIGRATION_NOTICE_PREF_KEY, true);
     }
     return parsed;
   }
   if (getMigrationVersion() >= MODEL_PROVIDER_GROUPS_MIGRATION_VERSION) {
     return [];
   }
-  storeModelProviderGroups([]);
-  return [];
+  return migrateLegacyModelProviderGroups();
+}
+
+/** Deep copy of plain JSON-shaped data (groups and runtime entries). */
+function clonePlainData<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((entry) => clonePlainData(entry)) as T;
+  }
+  if (value && typeof value === "object") {
+    const copy: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value)) {
+      copy[key] = clonePlainData(entry);
+    }
+    return copy as T;
+  }
+  return value;
+}
+
+// One click in a chat panel reads the provider groups 15-25 times. Parsing
+// and normalizing the stored JSON each time showed up in click latency, so
+// reads reuse the last result while the stored value and its migration
+// version are unchanged. Callers get their own copy and may mutate it.
+let cachedGroupsKey: string | null = null;
+let cachedGroups: ModelProviderGroup[] = [];
+
+function readModelProviderGroupsCacheKey(): string | null {
+  // Only a migrated, non-empty value is a pure function of the stored
+  // string; the legacy and pre-migration paths write prefs and stay uncached.
+  if (getMigrationVersion() < MODEL_PROVIDER_GROUPS_MIGRATION_VERSION) {
+    return null;
+  }
+  const raw = readStringPref(MODEL_PROVIDER_GROUPS_PREF_KEY);
+  return raw.trim() ? raw : null;
+}
+
+function readModelProviderGroupsShared(): {
+  key: string | null;
+  groups: ModelProviderGroup[];
+} {
+  const key = readModelProviderGroupsCacheKey();
+  if (key !== null && key === cachedGroupsKey) {
+    return { key, groups: cachedGroups };
+  }
+  const groups = ensureModelProviderGroups();
+  // Migration may have rewritten the stored value; key on what is stored now.
+  const storedKey = readModelProviderGroupsCacheKey();
+  if (storedKey !== null) {
+    cachedGroupsKey = storedKey;
+    cachedGroups = clonePlainData(groups);
+  } else {
+    cachedGroupsKey = null;
+    cachedGroups = [];
+  }
+  return { key: storedKey, groups };
 }
 
 export function getModelProviderGroups(): ModelProviderGroup[] {
-  return ensureModelProviderGroups();
+  return clonePlainData(readModelProviderGroupsShared().groups);
 }
 
-export function setModelProviderGroups(groups: ModelProviderGroup[]): void {
+/** Consume the one-time notice emitted after resetting stored caps to Auto. */
+export function consumeOutputTokenAutoMigrationNotice(): boolean {
+  const pending =
+    getZoteroPrefs()?.get?.(
+      prefKey(OUTPUT_TOKEN_AUTO_MIGRATION_NOTICE_PREF_KEY),
+      true,
+    ) === true;
+  if (pending) writePref(OUTPUT_TOKEN_AUTO_MIGRATION_NOTICE_PREF_KEY, false);
+  return pending;
+}
+
+export function setModelProviderGroups(
+  groups: ModelProviderGroup[],
+  options: {
+    /**
+     * False saves now and leaves the notification to a later
+     * notifyModelProviderGroupsChanged() (settings text fields coalesce
+     * keystrokes this way).
+     */
+    notify?: boolean;
+  } = {},
+): void {
   storeModelProviderGroups(normalizeModelProviderGroups(groups));
+  if (options.notify !== false) notifyModelProviderGroupsChanged();
+}
+
+export function notifyModelProviderGroupsChanged(): void {
+  for (const listener of modelProviderGroupListeners) listener();
+}
+
+export function subscribeModelProviderGroups(listener: () => void): () => void {
+  modelProviderGroupListeners.add(listener);
+  return () => modelProviderGroupListeners.delete(listener);
+}
+
+// The `apiBase` field is repurposed as a local "Codex CLI Path" under
+// `codex_app_server`. When toggling between that mode and the others, drop
+// the stored value if it doesn't fit the new role so the user never sees a
+// stale URL under the path label, or a Windows path under the API URL label.
+export function migrateApiBaseForAuthModeChange(
+  previousAuthMode: ModelProviderAuthMode,
+  nextAuthMode: ModelProviderAuthMode,
+  apiBase: string,
+): string {
+  if (nextAuthMode === "codex_auth") return CODEX_DIRECT_RESPONSES_URL;
+  if (previousAuthMode === "codex_auth") {
+    return "";
+  }
+  const trimmed = apiBase.trim();
+  if (!trimmed) return apiBase;
+  const looksLikeUrl = /^https?:\/\//i.test(trimmed);
+  if (
+    nextAuthMode === "codex_app_server" &&
+    previousAuthMode !== "codex_app_server" &&
+    looksLikeUrl
+  ) {
+    return "";
+  }
+  if (
+    previousAuthMode === "codex_app_server" &&
+    nextAuthMode !== "codex_app_server" &&
+    !looksLikeUrl
+  ) {
+    return "";
+  }
+  return apiBase;
 }
 
 export function createEmptyProviderGroup(): ModelProviderGroup {
@@ -351,67 +1020,138 @@ export function createProviderModelEntry(
   };
 }
 
+export function createCodexDirectModelRow(model = ""): CodexDirectModelRow {
+  return { id: createId("model"), model: model.trim() };
+}
+
+export function createWebChatTargetRow(
+  model = "chatgpt.com",
+): WebChatTargetRow {
+  return { id: createId("model"), model: model.trim() };
+}
+
+let cachedRuntimeEntriesGroupsKey: string | null = null;
+let cachedRuntimeEntriesCodexSnapshot: unknown = null;
+let cachedRuntimeEntries: RuntimeModelEntry[] = [];
+
 export function getRuntimeModelEntries(): RuntimeModelEntry[] {
-  const groups = getModelProviderGroups();
+  const { key, groups } = readModelProviderGroupsShared();
+  // Codex Direct rows read the live catalog snapshot, which is replaced (never
+  // mutated) when it changes, so its identity is part of the cache key.
+  const codexSnapshot = getCodexDirectCatalogSnapshot();
+  if (
+    key !== null &&
+    key === cachedRuntimeEntriesGroupsKey &&
+    codexSnapshot === cachedRuntimeEntriesCodexSnapshot
+  ) {
+    return clonePlainData(cachedRuntimeEntries);
+  }
+  const entries = buildRuntimeModelEntries(groups);
+  cachedRuntimeEntriesGroupsKey = key;
+  cachedRuntimeEntriesCodexSnapshot = codexSnapshot;
+  cachedRuntimeEntries = key !== null ? entries : [];
+  // Entries may share nested objects with the cached groups; never hand
+  // those out.
+  return clonePlainData(entries);
+}
+
+function buildRuntimeModelEntries(
+  groups: readonly ModelProviderGroup[],
+): RuntimeModelEntry[] {
   const entries: RuntimeModelEntry[] = [];
 
   for (const [groupIndex, group] of groups.entries()) {
     const authMode = normalizeProviderAuthMode(group.authMode);
-    const baseProviderLabel = deriveProviderLabel(
-      group.apiBase,
-      groupIndex + 1,
-    );
-    // [webchat] Use "ChatGPT Web" (or target label) as provider label
-    const providerLabel =
-      authMode === "webchat"
-        ? `${baseProviderLabel} (web)`
-        : authMode === "codex_app_server"
-          ? "Codex App Server"
-          : authMode === "copilot_auth"
-            ? `${baseProviderLabel} (copilot auth)`
-            : baseProviderLabel;
-    const normalizedCounts = new Map<string, number>();
-    const models = [...group.models];
-    if (authMode === "codex_app_server") {
-      const configured = new Set(models.map((entry) => entry.model.trim()));
-      for (const model of getCachedCodexModels()) {
-        if (!configured.has(model.model)) {
-          models.push({
-            id: `${group.id}:codex:${model.model}`,
-            model: model.model,
-            temperature: DEFAULT_TEMPERATURE,
-            maxTokens: DEFAULT_MAX_TOKENS,
-          });
-        }
+    if (group.authMode === "codex_auth") {
+      const snapshot = getCodexDirectCatalogSnapshot();
+      for (const row of group.models) {
+        const modelName = row.model.trim();
+        if (!modelName) continue;
+        const catalogModel =
+          snapshot.status === "ready"
+            ? snapshot.models.find(
+                (model) =>
+                  model.model.toLowerCase() === modelName.toLowerCase(),
+              )
+            : undefined;
+        entries.push({
+          entryId: row.id,
+          groupId: group.id,
+          model: modelName,
+          apiBase: CODEX_DIRECT_RESPONSES_URL,
+          apiKey: "",
+          authMode: "codex_auth",
+          providerProtocol: "codex_responses",
+          providerLabel: "Codex Direct (Legacy)",
+          providerOrder: groupIndex,
+          displayModelLabel: catalogModel?.displayName || modelName,
+          advanced: normalizeAdvancedModelConfig(undefined, authMode),
+          catalogAvailability:
+            snapshot.status !== "ready"
+              ? "unverified"
+              : catalogModel
+                ? "available"
+                : "saved-unavailable",
+        });
       }
+      continue;
     }
-    for (const modelEntry of models) {
+    if (group.authMode === "webchat") {
+      const providerLabel = `${deriveProviderLabel("", groupIndex + 1)} (web)`;
+      for (const modelEntry of group.models) {
+        const modelName = modelEntry.model.trim();
+        if (!modelName) continue;
+        entries.push({
+          entryId: modelEntry.id,
+          groupId: group.id,
+          model: modelName,
+          apiBase: "",
+          apiKey: "",
+          authMode: "webchat",
+          providerProtocol: "web_sync",
+          providerLabel,
+          providerOrder: groupIndex,
+          displayModelLabel: `web/${modelName}`,
+        });
+      }
+      continue;
+    }
+    const presetId = resolveProviderPresetId(group);
+    const baseProviderLabel =
+      presetId === "customized"
+        ? deriveProviderLabel(group.apiBase, groupIndex + 1)
+        : getProviderPreset(presetId).label;
+    const providerLabel =
+      authMode === "codex_app_server"
+        ? `${baseProviderLabel} (app server)`
+        : authMode === "copilot_auth"
+          ? `${baseProviderLabel} (copilot auth)`
+          : baseProviderLabel;
+    const normalizedCounts = new Map<string, number>();
+    for (const modelEntry of group.models) {
       const modelName = modelEntry.model.trim();
       if (!modelName) continue;
       const normalizedModel = modelName.toLowerCase();
       const duplicateCount = (normalizedCounts.get(normalizedModel) || 0) + 1;
       normalizedCounts.set(normalizedModel, duplicateCount);
-      // [webchat] Display as "web/chatgpt" etc.
       const baseModelLabel =
-        authMode === "webchat"
-          ? `web/${modelName}`
-          : authMode === "codex_app_server"
-            ? `codex/${modelName}`
-            : authMode === "copilot_auth"
-              ? `copilot/${modelName}`
-              : modelName;
+        authMode === "codex_app_server"
+          ? `codex-app/${modelName}`
+          : authMode === "copilot_auth"
+            ? `copilot/${modelName}`
+            : modelName;
+      const providerProtocol = resolveRuntimeProviderProtocol(
+        group,
+        modelEntry,
+      );
       entries.push({
         entryId: modelEntry.id,
         groupId: group.id,
         model: modelName,
         apiBase: normalizeApiBase(group.apiBase),
         apiKey: group.apiKey.trim(),
-        authMode,
-        providerProtocol: normalizeProviderProtocolForAuthMode({
-          protocol: modelEntry.providerProtocol || group.providerProtocol,
-          authMode,
-          apiBase: group.apiBase,
-        }),
+        authMode: group.authMode,
+        providerProtocol,
         providerLabel,
         providerOrder: groupIndex,
         displayModelLabel:
@@ -421,15 +1161,64 @@ export function getRuntimeModelEntries(): RuntimeModelEntry[] {
         advanced: normalizeAdvancedModelConfig(modelEntry),
       });
     }
+
+    // Live catalog models are deliberately NOT surfaced here.  The runtime
+    // list only contains models the user pinned in preferences; the catalog
+    // feeds capability resolution (limits, reasoning) and the preferences
+    // model picker instead.
   }
 
   return entries;
 }
 
+/**
+ * Catalog identity for a provider group, shared by the runtime refresh path
+ * and the preferences model picker so both read and write the same snapshot.
+ */
+export function buildProviderCatalogIdentity(
+  group: ModelProviderGroup,
+): ModelCatalogIdentity {
+  const presetId = resolveProviderPresetId(group);
+  return {
+    provider: presetId === "customized" ? undefined : presetId,
+    model: "",
+    apiBase: group.apiBase,
+    protocol: group.providerProtocol,
+    authMode: group.authMode,
+    apiKey: group.apiKey,
+    scope: group.id,
+  };
+}
+
+/** Refresh live /models catalogs for all configured API-key provider groups. */
+export async function refreshConfiguredProviderModelCatalogs(options?: {
+  force?: boolean;
+  timeoutMs?: number;
+}): Promise<void> {
+  const groups = getModelProviderGroups();
+  await refreshConfiguredModelCatalogs(
+    groups
+      // Copilot and codex tokens need dedicated exchanges and webchat has no
+      // HTTP catalog; the generic /models fetch would fail (or 401-spam) them.
+      // On-demand ModelDiscovery providers (e.g. SiliconFlow) only fetch when
+      // the user opens the preferences model selector or clicks Refresh.
+      .filter(
+        (group) =>
+          !CATALOG_EXCLUDED_AUTH_MODES.has(group.authMode) &&
+          !hasModelDiscoveryAdapter({
+            provider: resolveProviderPresetId(group),
+            apiBase: group.apiBase,
+          }),
+      )
+      .map((group) => buildProviderCatalogIdentity(group)),
+    options,
+  );
+}
+
 export function getModelEntryById(
   entryId: string | undefined | null,
 ): RuntimeModelEntry | null {
-  const normalizedId = normalizeString(entryId);
+  const normalizedId = trimmedString(entryId);
   if (!normalizedId) return null;
   return (
     getRuntimeModelEntries().find((entry) => entry.entryId === normalizedId) ||
@@ -447,10 +1236,20 @@ export function getDefaultProviderGroup(): ModelProviderGroup | null {
   return groups[0] || null;
 }
 
+export function getFirstSelectableModelEntryId(
+  groups: readonly ModelProviderGroup[],
+): string {
+  for (const group of groups) {
+    const entry = group.models.find((model) => model.model.trim());
+    if (entry) return entry.id;
+  }
+  return "";
+}
+
 export function getLastUsedModelEntryId(): string {
-  return getStringPref(LAST_USED_MODEL_ENTRY_ID_PREF_KEY).trim();
+  return readStringPref(LAST_USED_MODEL_ENTRY_ID_PREF_KEY).trim();
 }
 
 export function setLastUsedModelEntryId(entryId: string): void {
-  setPref(LAST_USED_MODEL_ENTRY_ID_PREF_KEY, entryId.trim());
+  writePref(LAST_USED_MODEL_ENTRY_ID_PREF_KEY, entryId.trim());
 }

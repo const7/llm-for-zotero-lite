@@ -4,7 +4,12 @@ import {
   MAX_EDITABLE_SHORTCUTS,
 } from "./constants";
 import type { CustomShortcut } from "./types";
-import { shortcutTextCache } from "./state";
+import {
+  shortcutTextCache,
+  shortcutMoveModeState,
+  shortcutRenderItemState,
+  shortcutEscapeListenerAttached,
+} from "./state";
 import {
   getShortcutOverrides,
   setShortcutOverrides,
@@ -17,221 +22,236 @@ import {
   getShortcutOrder,
   setShortcutOrder,
   createCustomShortcutId,
+  migrateShortcutDefaultsIfNeeded,
+  normalizeShortcutOrderForVisibleIds,
   resetShortcutsToDefault,
 } from "./prefHelpers";
 import { setStatus } from "./textUtils";
+import {
+  recordShortcutEditsClearedByUser,
+  recordShortcutsDeletedByUser,
+} from "./shortcutSync";
+import { showShortcutEditDialog } from "./shortcutEditDialog";
+import { showStandaloneConfirmationDialog } from "./standaloneConfirmationDialog";
+import { isChineseLocale, t } from "../../utils/i18n";
 
-type PromptShortcut = {
-  id: string;
-  kind: "builtin" | "custom";
-  label: string;
-  prompt?: string;
-  file?: string;
-};
+const shortcutRenderGeneration = new WeakMap<Element, number>();
 
-async function loadShortcutText(file: string): Promise<string> {
-  if (shortcutTextCache.has(file)) {
-    return shortcutTextCache.get(file)!;
-  }
-  const uri = `chrome://${config.addonRef}/content/shortcuts/${file}`;
-  const fetchFn = ztoolkit.getGlobal("fetch") as typeof fetch;
-  const res = await fetchFn(uri);
-  if (!res.ok) {
-    throw new Error(`Failed to load ${file}`);
-  }
-  const text = await res.text();
-  shortcutTextCache.set(file, text);
-  return text;
-}
-
-function getPromptShortcuts(): PromptShortcut[] {
-  const overrides = getShortcutOverrides();
-  const labelOverrides = getShortcutLabelOverrides();
-  const deletedIds = new Set(getDeletedShortcutIds());
-  const shortcuts: PromptShortcut[] = [];
-
-  for (const shortcut of BUILTIN_SHORTCUT_FILES) {
-    if (deletedIds.has(shortcut.id)) continue;
-    shortcuts.push({
-      id: shortcut.id,
-      kind: "builtin",
-      label: (labelOverrides[shortcut.id] || shortcut.label).trim(),
-      prompt: (overrides[shortcut.id] || "").trim() || undefined,
-      file: shortcut.file,
-    });
-  }
-
-  for (const shortcut of getCustomShortcuts()) {
-    shortcuts.push({
-      id: shortcut.id,
-      kind: "custom",
-      label: shortcut.label.trim() || "Custom",
-      prompt: shortcut.prompt.trim(),
-    });
-  }
-
-  const shortcutIds = shortcuts.map((shortcut) => shortcut.id);
-  const shortcutIdSet = new Set(shortcutIds);
-  const savedOrder = getShortcutOrder();
-  const normalizedOrder = [
-    ...savedOrder.filter((id) => shortcutIdSet.has(id)),
-    ...shortcutIds.filter((id) => !savedOrder.includes(id)),
-  ];
-  const order = new Map(normalizedOrder.map((id, index) => [id, index]));
-  return shortcuts
-    .sort(
-      (a, b) =>
-        (order.get(a.id) ?? Number.MAX_SAFE_INTEGER) -
-        (order.get(b.id) ?? Number.MAX_SAFE_INTEGER),
-    )
-    .slice(0, MAX_EDITABLE_SHORTCUTS);
-}
-
-async function resolveShortcutPrompt(
-  shortcut: PromptShortcut,
-): Promise<string> {
-  if (shortcut.prompt) return shortcut.prompt;
-  if (!shortcut.file) return "";
-  try {
-    return (await loadShortcutText(shortcut.file)).trim();
-  } catch {
-    return "";
-  }
-}
-
-function positionMenu(body: Element, menu: HTMLElement, x: number, y: number) {
-  const win = body.ownerDocument?.defaultView;
-  if (!win) return;
-  const margin = 8;
-  menu.style.display = "grid";
-  menu.style.visibility = "hidden";
-  menu.style.position = "fixed";
-  menu.style.maxHeight = `${Math.max(120, win.innerHeight - margin * 2)}px`;
-  menu.style.overflowY = "auto";
-
-  const rect = menu.getBoundingClientRect();
-  const maxLeft = Math.max(margin, win.innerWidth - rect.width - margin);
-  const maxTop = Math.max(margin, win.innerHeight - rect.height - margin);
-  menu.style.left = `${Math.round(Math.min(Math.max(margin, x), maxLeft))}px`;
-  menu.style.top = `${Math.round(Math.min(Math.max(margin, y), maxTop))}px`;
-  menu.style.visibility = "visible";
-}
-
-function closeMenu(menu: HTMLElement | null) {
+export function closeShortcutMenu(menu: HTMLDivElement | null): void {
   if (!menu) return;
   menu.style.display = "none";
+  menu.dataset.menuKind = "";
   menu.dataset.shortcutId = "";
   menu.dataset.shortcutKind = "";
 }
 
-function getShortcutFromButton(
-  shortcuts: PromptShortcut[],
-  button: HTMLButtonElement | null,
-): PromptShortcut | null {
-  const id = button?.dataset.shortcutId || "";
-  return shortcuts.find((shortcut) => shortcut.id === id) || null;
+export function isShortcutMenuVisible(menu: HTMLDivElement | null): boolean {
+  return Boolean(menu && menu.style.display !== "none");
 }
 
-function getShortcutButton(
-  container: HTMLElement,
-  target: EventTarget | null,
-): HTMLButtonElement | null {
-  const node = target as Node | null;
-  const element =
-    node && node.nodeType === 1
-      ? (node as Element)
-      : (node as any)?.parentElement || null;
-  const button = element?.closest?.(
-    ".llm-prompt-shortcut-btn",
-  ) as HTMLButtonElement | null;
-  return button && container.contains(button) ? button : null;
+async function fetchShortcutFile(path: string): Promise<string | null> {
+  if (shortcutTextCache.has(path)) {
+    return shortcutTextCache.get(path)!;
+  }
+  const uri = `chrome://${config.addonRef}/content/shortcuts/${path}`;
+  const fetchFn = ztoolkit.getGlobal("fetch") as typeof fetch;
+  try {
+    const res = await fetchFn(uri);
+    if (!res.ok) return null;
+    const text = await res.text();
+    shortcutTextCache.set(path, text);
+    return text;
+  } catch {
+    return null;
+  }
 }
 
-function getAddButton(
-  container: HTMLElement,
-  target: EventTarget | null,
-): HTMLButtonElement | null {
-  const node = target as Node | null;
-  const element =
-    node && node.nodeType === 1
-      ? (node as Element)
-      : (node as any)?.parentElement || null;
-  const button = element?.closest?.(
-    ".llm-prompt-shortcut-add",
-  ) as HTMLButtonElement | null;
-  return button && container.contains(button) ? button : null;
+/**
+ * Load a built-in shortcut prompt in the plugin's UI language, falling back
+ * to the English file when no localized copy exists.
+ */
+export async function loadShortcutText(file: string): Promise<string> {
+  if (isChineseLocale()) {
+    const localized = await fetchShortcutFile(`zh-CN/${file}`);
+    if (localized !== null) return localized;
+  }
+  const text = await fetchShortcutFile(file);
+  if (text === null) {
+    throw new Error(`Failed to load ${file}`);
+  }
+  return text;
 }
 
 export async function renderShortcuts(
   body: Element,
   item?: Zotero.Item | null,
+  mode?: "paper" | "library",
 ) {
+  const renderGeneration = (shortcutRenderGeneration.get(body) || 0) + 1;
+  shortcutRenderGeneration.set(body, renderGeneration);
+  const isCurrentRender = () =>
+    shortcutRenderGeneration.get(body) === renderGeneration;
+  shortcutRenderItemState.set(body, item);
+
+  // Library chat mode: no shortcut buttons (actions available via / menu).
+  if (mode === "library") {
+    const container = body.querySelector(
+      "#llm-shortcuts",
+    ) as HTMLDivElement | null;
+    if (container) container.innerHTML = "";
+    return;
+  }
+
   const container = body.querySelector(
     "#llm-shortcuts",
   ) as HTMLDivElement | null;
   const menu = body.querySelector(
     "#llm-shortcut-menu",
   ) as HTMLDivElement | null;
-  const editBtn = body.querySelector(
+  const menuEdit = body.querySelector(
     "#llm-shortcut-menu-edit",
   ) as HTMLButtonElement | null;
-  const deleteBtn = body.querySelector(
+  const menuDelete = body.querySelector(
     "#llm-shortcut-menu-delete",
   ) as HTMLButtonElement | null;
-  const addBtn = body.querySelector(
+  const menuAdd = body.querySelector(
     "#llm-shortcut-menu-add",
   ) as HTMLButtonElement | null;
-  const resetBtn = body.querySelector(
+  const menuMove = body.querySelector(
+    "#llm-shortcut-menu-move",
+  ) as HTMLButtonElement | null;
+  const menuReset = body.querySelector(
     "#llm-shortcut-menu-reset",
   ) as HTMLButtonElement | null;
   if (!container) return;
 
-  const shortcuts = getPromptShortcuts();
-  const canSend = Boolean(item);
-  container.replaceChildren();
+  migrateShortcutDefaultsIfNeeded();
 
-  for (const shortcut of shortcuts) {
-    const button = body.ownerDocument!.createElementNS(
-      "http://www.w3.org/1999/xhtml",
-      "button",
-    ) as HTMLButtonElement;
-    button.className = "llm-shortcut-btn llm-prompt-shortcut-btn";
-    button.type = "button";
-    button.textContent = shortcut.label;
-    button.title = shortcut.label;
-    button.disabled = !canSend;
-    button.dataset.shortcutId = shortcut.id;
-    button.dataset.shortcutKind = shortcut.kind;
-    container.appendChild(button);
+  const moveMode = shortcutMoveModeState.get(body) === true;
+  const overrides = getShortcutOverrides();
+  const labelOverrides = getShortcutLabelOverrides();
+  const deletedIds = new Set(getDeletedShortcutIds());
+  const builtins = BUILTIN_SHORTCUT_FILES.filter(
+    (shortcut) => !deletedIds.has(shortcut.id),
+  );
+  const customShortcuts = getCustomShortcuts();
+
+  const availableCustomSlots = Math.max(
+    0,
+    MAX_EDITABLE_SHORTCUTS - builtins.length,
+  );
+  const visibleCustomShortcuts = customShortcuts.slice(0, availableCustomSlots);
+  const editableShortcutsRaw: Array<{
+    id: string;
+    kind: "builtin" | "custom";
+    prompt: string;
+    label: string;
+    defaultLabel: string;
+  }> = [];
+
+  for (const shortcut of builtins) {
+    let promptText = (overrides[shortcut.id] || "").trim();
+    if (!promptText) {
+      try {
+        promptText = (await loadShortcutText(shortcut.file)).trim();
+        if (!isCurrentRender()) return;
+      } catch {
+        if (!isCurrentRender()) return;
+        promptText = "";
+      }
+    }
+    const labelText = (labelOverrides[shortcut.id] || shortcut.label).trim();
+    editableShortcutsRaw.push({
+      id: shortcut.id,
+      kind: "builtin",
+      prompt: promptText,
+      label: labelText || shortcut.label,
+      defaultLabel: shortcut.label,
+    });
   }
 
-  const addShortcutButton = body.ownerDocument!.createElementNS(
-    "http://www.w3.org/1999/xhtml",
-    "button",
-  ) as HTMLButtonElement;
-  addShortcutButton.className = "llm-shortcut-btn llm-prompt-shortcut-add";
-  addShortcutButton.type = "button";
-  addShortcutButton.textContent = "+";
-  addShortcutButton.title = "Add prompt preset";
-  container.appendChild(addShortcutButton);
+  for (const shortcut of visibleCustomShortcuts) {
+    const label = shortcut.label.trim() || "Custom Shortcut";
+    editableShortcutsRaw.push({
+      id: shortcut.id,
+      kind: "custom",
+      prompt: shortcut.prompt.trim(),
+      label,
+      defaultLabel: label,
+    });
+  }
+  const currentVisibleIds = editableShortcutsRaw.map((shortcut) => shortcut.id);
+  const currentVisibleSet = new Set(currentVisibleIds);
+  const savedOrder = getShortcutOrder();
+  const normalizedOrder = normalizeShortcutOrderForVisibleIds(
+    savedOrder,
+    currentVisibleIds,
+  );
+  if (
+    normalizedOrder.length !== savedOrder.length ||
+    normalizedOrder.some((id, index) => id !== savedOrder[index])
+  ) {
+    setShortcutOrder(normalizedOrder);
+  }
+  if (!isCurrentRender()) return;
+  container.innerHTML = "";
+  const orderIndex = new Map(
+    normalizedOrder.map((shortcutId, index) => [shortcutId, index]),
+  );
+  const editableShortcuts = editableShortcutsRaw.sort(
+    (a, b) =>
+      (orderIndex.get(a.id) ?? Number.MAX_SAFE_INTEGER) -
+      (orderIndex.get(b.id) ?? Number.MAX_SAFE_INTEGER),
+  );
+  const orderedEditableIds = editableShortcuts.map((shortcut) => shortcut.id);
+  const canAddShortcut = editableShortcuts.length < MAX_EDITABLE_SHORTCUTS;
+  let draggingShortcutId = "";
+  let draggingButton: HTMLButtonElement | null = null;
 
-  const renderAgain = async () => renderShortcuts(body, item);
+  const setMoveMode = async (next: boolean) => {
+    shortcutMoveModeState.set(body, next);
+    await renderShortcuts(body, item);
+  };
 
-  const addShortcut = async () => {
-    if (shortcuts.length >= MAX_EDITABLE_SHORTCUTS) {
-      const status = body.querySelector("#llm-status") as HTMLElement | null;
-      if (status) {
-        setStatus(
-          status,
-          `Maximum ${MAX_EDITABLE_SHORTCUTS} prompt presets allowed`,
-          "error",
-        );
-      }
-      return;
+  const removeShortcut = async (
+    shortcutId: string,
+    kind: "builtin" | "custom",
+  ) => {
+    if (kind === "custom") {
+      const nextCustomShortcuts = getCustomShortcuts().filter(
+        (shortcut) => shortcut.id !== shortcutId,
+      );
+      setCustomShortcuts(nextCustomShortcuts);
+      recordShortcutsDeletedByUser([shortcutId]);
+    } else {
+      const nextDeletedIds = new Set(getDeletedShortcutIds());
+      nextDeletedIds.add(shortcutId);
+      setDeletedShortcutIds(Array.from(nextDeletedIds));
+
+      const nextOverrides = getShortcutOverrides();
+      delete nextOverrides[shortcutId];
+      setShortcutOverrides(nextOverrides);
+
+      const nextLabelOverrides = getShortcutLabelOverrides();
+      delete nextLabelOverrides[shortcutId];
+      setShortcutLabelOverrides(nextLabelOverrides);
+      recordShortcutEditsClearedByUser(shortcutId, ["prompt", "label"]);
     }
 
-    const updated = await openShortcutEditDialog("", "", "Add Shortcut");
+    const nextOrder = getShortcutOrder().filter((id) => id !== shortcutId);
+    setShortcutOrder(nextOrder);
+    await renderShortcuts(body, item);
+  };
+
+  const addShortcut = async () => {
+    const updated = await openShortcutEditDialog(
+      body.ownerDocument as Document,
+      "",
+      "",
+      "Add Shortcut",
+    );
     if (!updated) return;
+
     const prompt = updated.prompt.trim();
     if (!prompt) {
       const status = body.querySelector("#llm-status") as HTMLElement | null;
@@ -239,284 +259,557 @@ export async function renderShortcuts(
       return;
     }
 
-    const shortcut: CustomShortcut = {
-      id: createCustomShortcutId(),
-      label: updated.label.trim() || "Custom",
-      prompt,
-    };
-    setCustomShortcuts([...getCustomShortcuts(), shortcut]);
-    setShortcutOrder([...getShortcutOrder(), shortcut.id]);
-    await renderAgain();
-  };
-
-  container.onclick = async (event: Event) => {
-    const addButton = getAddButton(container, event.target);
-    if (addButton) {
-      event.preventDefault();
-      event.stopPropagation();
-      await addShortcut();
+    const currentDeleted = new Set(getDeletedShortcutIds());
+    const visibleBuiltinCount = BUILTIN_SHORTCUT_FILES.filter(
+      (shortcut) => !currentDeleted.has(shortcut.id),
+    ).length;
+    const currentCustomShortcuts = getCustomShortcuts();
+    if (
+      visibleBuiltinCount + currentCustomShortcuts.length >=
+      MAX_EDITABLE_SHORTCUTS
+    ) {
+      const status = body.querySelector("#llm-status") as HTMLElement | null;
+      if (status) {
+        setStatus(
+          status,
+          `Maximum ${MAX_EDITABLE_SHORTCUTS} editable shortcuts allowed`,
+          "error",
+        );
+      }
       return;
     }
 
-    const button = getShortcutButton(container, event.target);
-    if (!button || !item) return;
-    event.preventDefault();
-    event.stopPropagation();
+    const nextCustomShortcut: CustomShortcut = {
+      id: createCustomShortcutId(),
+      label: updated.label.trim() || "Custom Shortcut",
+      prompt,
+    };
+    const nextCustomShortcuts = [...currentCustomShortcuts, nextCustomShortcut];
+    setCustomShortcuts(nextCustomShortcuts);
+    const currentOrder = getShortcutOrder().filter((id) =>
+      currentVisibleSet.has(id),
+    );
+    setShortcutOrder([...currentOrder, nextCustomShortcut.id]);
+    await renderShortcuts(body, item);
+  };
 
-    const shortcut = getShortcutFromButton(shortcuts, button);
-    const prompt = shortcut ? await resolveShortcutPrompt(shortcut) : "";
-    if (!prompt) return;
+  const positionShortcutMenu = (x: number, y: number) => {
+    if (!menu) return;
+    const win = body.ownerDocument?.defaultView;
+    if (!win) return;
 
+    const viewportMargin = 8;
+    menu.style.position = "fixed";
+    menu.style.display = "grid";
+    menu.style.visibility = "hidden";
+    menu.style.maxHeight = `${Math.max(120, win.innerHeight - viewportMargin * 2)}px`;
+    menu.style.overflowY = "auto";
+
+    const menuRect = menu.getBoundingClientRect();
+    const maxLeft = win.innerWidth - menuRect.width - viewportMargin;
+    const maxTop = win.innerHeight - menuRect.height - viewportMargin;
+    const left = Math.min(
+      Math.max(viewportMargin, x),
+      Math.max(viewportMargin, maxLeft),
+    );
+    const top = Math.min(
+      Math.max(viewportMargin, y),
+      Math.max(viewportMargin, maxTop),
+    );
+
+    menu.style.left = `${Math.round(left)}px`;
+    menu.style.top = `${Math.round(top)}px`;
+    menu.style.visibility = "visible";
+  };
+
+  const openMenuForShortcut = (
+    event: MouseEvent,
+    shortcutId: string,
+    shortcutKind: "builtin" | "custom",
+  ) => {
+    if (
+      !menu ||
+      !menuEdit ||
+      !menuDelete ||
+      !menuAdd ||
+      !menuMove ||
+      !menuReset
+    ) {
+      return;
+    }
+    menu.dataset.menuKind = "shortcut";
+    menu.dataset.shortcutId = shortcutId;
+    menu.dataset.shortcutKind = shortcutKind;
+    // The row lets the pointer through its empty space (see .llm-shortcuts),
+    // so a button's menu is the only place that offers the row's actions.
+    menuEdit.style.display = "flex";
+    menuDelete.style.display = "flex";
+    menuAdd.style.display = "flex";
+    menuMove.style.display = "flex";
+    menuReset.style.display = "flex";
+    menuAdd.disabled = !canAddShortcut;
+    menuMove.disabled = orderedEditableIds.length < 2;
+    menu.style.display = "grid";
+    positionShortcutMenu(event.clientX + 4, event.clientY + 4);
+  };
+
+  const openMenuForPanel = (event: { clientX: number; clientY: number }) => {
+    if (
+      !menu ||
+      !menuEdit ||
+      !menuDelete ||
+      !menuAdd ||
+      !menuMove ||
+      !menuReset
+    ) {
+      return;
+    }
+    menu.dataset.menuKind = "panel";
+    menu.dataset.shortcutId = "";
+    menu.dataset.shortcutKind = "";
+    menuEdit.style.display = "none";
+    menuDelete.style.display = "none";
+    menuAdd.style.display = "flex";
+    menuMove.style.display = "flex";
+    menuReset.style.display = "flex";
+    menuAdd.disabled = !canAddShortcut;
+    menuMove.disabled = orderedEditableIds.length < 2;
+    menu.style.display = "grid";
+    positionShortcutMenu(event.clientX + 4, event.clientY + 4);
+  };
+
+  for (const shortcut of editableShortcuts) {
+    const btn = body.ownerDocument!.createElementNS(
+      "http://www.w3.org/1999/xhtml",
+      "button",
+    ) as HTMLButtonElement;
+    btn.className = "llm-shortcut-btn";
+    btn.type = "button";
+    btn.textContent = "";
+    btn.dataset.shortcutId = shortcut.id;
+    btn.dataset.shortcutKind = shortcut.kind;
+    btn.dataset.prompt = shortcut.prompt;
+    btn.dataset.label = shortcut.label;
+    btn.dataset.defaultLabel = shortcut.defaultLabel;
+    btn.disabled = !moveMode && (!item || !shortcut.prompt);
+    btn.draggable = moveMode;
+    if (moveMode) btn.classList.add("llm-shortcut-move-mode");
+
+    if (moveMode) {
+      const handle = body.ownerDocument!.createElementNS(
+        "http://www.w3.org/1999/xhtml",
+        "span",
+      ) as HTMLSpanElement;
+      handle.className = "llm-shortcut-drag-handle";
+      handle.textContent = "≡";
+      handle.title = "Drag to reorder";
+      handle.draggable = false;
+      handle.addEventListener("click", (e: Event) => {
+        e.preventDefault();
+        e.stopPropagation();
+      });
+      btn.appendChild(handle);
+    }
+
+    const label = body.ownerDocument!.createElementNS(
+      "http://www.w3.org/1999/xhtml",
+      "span",
+    ) as HTMLSpanElement;
+    label.className = "llm-shortcut-label";
+    label.textContent = shortcut.label;
+    btn.appendChild(label);
+
+    container.appendChild(btn);
+  }
+
+  // With every shortcut deleted, the row has no button to carry the menu and
+  // its empty space lets the pointer through. An invisible button across the
+  // row keeps Add and Reset reachable by right click while the row looks
+  // empty, for people who want no shortcuts.
+  if (!editableShortcuts.length) {
+    const btn = body.ownerDocument!.createElementNS(
+      "http://www.w3.org/1999/xhtml",
+      "button",
+    ) as HTMLButtonElement;
+    btn.className = "llm-shortcut-btn llm-shortcut-empty-menu";
+    btn.type = "button";
+    btn.dataset.shortcutAction = "menu";
+    btn.setAttribute("aria-label", t("Add Shortcut"));
+    container.appendChild(btn);
+  }
+
+  const getShortcutButtonFromEventTarget = (
+    target: EventTarget | null,
+  ): HTMLButtonElement | null => {
+    const node = target as Node | null;
+    if (!node || typeof node !== "object") return null;
+    let element: Element | null = null;
+    if ((node as any).nodeType === 1) {
+      element = node as unknown as Element;
+    } else if ((node as any).nodeType === 3) {
+      element = (node as any).parentElement || null;
+    }
+    if (!element || typeof (element as any).closest !== "function") return null;
+    const btn = element.closest(
+      ".llm-shortcut-btn",
+    ) as HTMLButtonElement | null;
+    if (!btn || !container.contains(btn)) return null;
+    return btn;
+  };
+
+  container.onclick = (e: Event) => {
+    const mouseEvent = e as MouseEvent;
+    const btn = getShortcutButtonFromEventTarget(mouseEvent.target);
+    if (!btn) return;
+    mouseEvent.preventDefault();
+    mouseEvent.stopPropagation();
+    // The empty row's strip opens its menu on a right click only, so a
+    // left click on a row the user chose to leave empty does nothing.
+    if (btn.dataset.shortcutAction === "menu") return;
+    const shortcutId = btn.dataset.shortcutId || "";
+    if (!shortcutId || moveMode || !item) return;
+    const nextPrompt = (btn.dataset.prompt || "").trim();
+    if (!nextPrompt) return;
     const inputBox = body.querySelector(
       "#llm-input",
     ) as HTMLTextAreaElement | null;
     const sendBtn = body.querySelector("#llm-send") as HTMLButtonElement | null;
-    if (!inputBox || !sendBtn || sendBtn.disabled) return;
-
-    inputBox.value = prompt;
-    const EventCtor = body.ownerDocument?.defaultView?.Event || Event;
-    inputBox.dispatchEvent(new EventCtor("input", { bubbles: true }));
+    if (!inputBox || !sendBtn) return;
+    inputBox.value = nextPrompt;
     sendBtn.click();
   };
 
-  container.oncontextmenu = (event: Event) => {
-    if (!menu || !editBtn || !deleteBtn || !addBtn || !resetBtn) return;
-    const mouseEvent = event as MouseEvent;
-    event.preventDefault();
-    event.stopPropagation();
-
-    const button = getShortcutButton(container, mouseEvent.target);
-    const shortcut = getShortcutFromButton(shortcuts, button);
-    menu.dataset.shortcutId = shortcut?.id || "";
-    menu.dataset.shortcutKind = shortcut?.kind || "";
-    editBtn.style.display = shortcut ? "flex" : "none";
-    deleteBtn.style.display = shortcut ? "flex" : "none";
-    addBtn.style.display = "flex";
-    resetBtn.style.display = "flex";
-    addBtn.disabled = shortcuts.length >= MAX_EDITABLE_SHORTCUTS;
-    positionMenu(body, menu, mouseEvent.clientX + 4, mouseEvent.clientY + 4);
+  container.oncontextmenu = (e: Event) => {
+    const mouseEvent = e as MouseEvent;
+    const btn = getShortcutButtonFromEventTarget(mouseEvent.target);
+    mouseEvent.preventDefault();
+    mouseEvent.stopPropagation();
+    if (!btn || btn.dataset.shortcutAction === "menu") {
+      openMenuForPanel(mouseEvent);
+      return;
+    }
+    const shortcutId = btn.dataset.shortcutId || "";
+    const shortcutKind = btn.dataset.shortcutKind || "";
+    if (
+      shortcutId &&
+      (shortcutKind === "builtin" || shortcutKind === "custom")
+    ) {
+      openMenuForShortcut(mouseEvent, shortcutId, shortcutKind);
+    }
   };
 
-  if (menu && editBtn && deleteBtn && addBtn && resetBtn) {
-    editBtn.onclick = async (event: Event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      const shortcut = shortcuts.find(
-        (entry) => entry.id === (menu.dataset.shortcutId || ""),
+  container.ondragstart = (e: Event) => {
+    const dragEvent = e as DragEvent;
+    if (!moveMode) return;
+    const btn = getShortcutButtonFromEventTarget(dragEvent.target);
+    if (!btn) return;
+    const shortcutId = btn.dataset.shortcutId || "";
+    if (!shortcutId) {
+      dragEvent.preventDefault();
+      return;
+    }
+    draggingShortcutId = shortcutId;
+    draggingButton = btn;
+    btn.classList.add("llm-shortcut-dragging");
+    if (dragEvent.dataTransfer) {
+      dragEvent.dataTransfer.effectAllowed = "move";
+      dragEvent.dataTransfer.setData("text/plain", shortcutId);
+      const rect = btn.getBoundingClientRect();
+      dragEvent.dataTransfer.setDragImage(
+        btn,
+        Math.floor(rect.width / 2),
+        Math.floor(rect.height / 2),
       );
-      if (!shortcut) return;
+    }
+  };
 
-      const currentPrompt = await resolveShortcutPrompt(shortcut);
+  container.ondragenter = (e: Event) => {
+    const dragEvent = e as DragEvent;
+    if (!moveMode) return;
+    dragEvent.preventDefault();
+    const btn = getShortcutButtonFromEventTarget(dragEvent.target);
+    if (!btn) return;
+    const targetId = btn.dataset.shortcutId || "";
+    if (!draggingShortcutId || !targetId || draggingShortcutId === targetId) {
+      return;
+    }
+    btn.classList.add("llm-shortcut-drop-target");
+  };
+
+  container.ondragover = (e: Event) => {
+    const dragEvent = e as DragEvent;
+    if (!moveMode) return;
+    dragEvent.preventDefault();
+    if (dragEvent.dataTransfer) dragEvent.dataTransfer.dropEffect = "move";
+    const btn = getShortcutButtonFromEventTarget(dragEvent.target);
+    if (!btn) return;
+    const targetId = btn.dataset.shortcutId || "";
+    if (!draggingShortcutId || !targetId || draggingShortcutId === targetId) {
+      return;
+    }
+    btn.classList.add("llm-shortcut-drop-target");
+  };
+
+  container.ondragleave = (e: Event) => {
+    const dragEvent = e as DragEvent;
+    if (!moveMode) return;
+    const btn = getShortcutButtonFromEventTarget(dragEvent.target);
+    btn?.classList.remove("llm-shortcut-drop-target");
+  };
+
+  container.ondrop = async (e: Event) => {
+    const dragEvent = e as DragEvent;
+    if (!moveMode) return;
+    dragEvent.preventDefault();
+    const btn = getShortcutButtonFromEventTarget(dragEvent.target);
+    if (!btn) return;
+    btn.classList.remove("llm-shortcut-drop-target");
+    const targetId = btn.dataset.shortcutId || "";
+    if (!targetId || !draggingShortcutId || draggingShortcutId === targetId) {
+      return;
+    }
+    const sourceId =
+      draggingShortcutId ||
+      (dragEvent.dataTransfer
+        ? dragEvent.dataTransfer.getData("text/plain")
+        : "");
+    if (!sourceId) return;
+    const nextOrder = orderedEditableIds.slice();
+    const fromIndex = nextOrder.indexOf(sourceId);
+    const toIndex = nextOrder.indexOf(targetId);
+    if (fromIndex < 0 || toIndex < 0) return;
+    const [moved] = nextOrder.splice(fromIndex, 1);
+    nextOrder.splice(toIndex, 0, moved);
+    setShortcutOrder(nextOrder);
+    await renderShortcuts(body, item);
+  };
+
+  container.ondragend = () => {
+    draggingShortcutId = "";
+    if (draggingButton) {
+      draggingButton.classList.remove("llm-shortcut-dragging");
+      draggingButton = null;
+    }
+    const highlighted = container.querySelectorAll(".llm-shortcut-drop-target");
+    highlighted.forEach((el: Element) =>
+      (el as HTMLElement).classList.remove("llm-shortcut-drop-target"),
+    );
+  };
+
+  if (menu && menuEdit && menuDelete && menuAdd && menuMove && menuReset) {
+    menuEdit.onclick = async (e: Event) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (menu.dataset.menuKind !== "shortcut") return;
+      const shortcutId = menu.dataset.shortcutId || "";
+      const shortcutKind = menu.dataset.shortcutKind || "";
+      if (!shortcutId || !shortcutKind) return;
+      const target = container.querySelector(
+        `.llm-shortcut-btn[data-shortcut-id="${shortcutId}"]`,
+      ) as HTMLButtonElement | null;
+      const currentPrompt = target?.dataset.prompt || "";
+      const currentLabel = target?.dataset.label || "";
       const updated = await openShortcutEditDialog(
-        shortcut.label,
+        body.ownerDocument as Document,
+        currentLabel,
         currentPrompt,
       );
-      closeMenu(menu);
-      if (!updated) return;
-
+      if (!updated) {
+        menu.style.display = "none";
+        return;
+      }
       const nextPrompt = updated.prompt.trim();
       if (!nextPrompt) {
         const status = body.querySelector("#llm-status") as HTMLElement | null;
         if (status)
           setStatus(status, "Shortcut prompt cannot be empty", "error");
+        menu.style.display = "none";
         return;
       }
-      const nextLabel = updated.label.trim() || shortcut.label;
+      const nextLabel = updated.label.trim();
 
-      if (shortcut.kind === "custom") {
-        setCustomShortcuts(
-          getCustomShortcuts().map((entry) =>
-            entry.id === shortcut.id
-              ? { ...entry, label: nextLabel, prompt: nextPrompt }
-              : entry,
-          ),
+      if (shortcutKind === "custom") {
+        const nextCustomShortcuts = getCustomShortcuts().map((shortcut) =>
+          shortcut.id === shortcutId
+            ? {
+                ...shortcut,
+                label: nextLabel || shortcut.label || "Custom Shortcut",
+                prompt: nextPrompt,
+              }
+            : shortcut,
         );
+        setCustomShortcuts(nextCustomShortcuts);
       } else {
-        const overrides = getShortcutOverrides();
-        overrides[shortcut.id] = nextPrompt;
-        setShortcutOverrides(overrides);
+        const nextOverrides = getShortcutOverrides();
+        nextOverrides[shortcutId] = nextPrompt;
+        setShortcutOverrides(nextOverrides);
 
-        const labelOverrides = getShortcutLabelOverrides();
-        labelOverrides[shortcut.id] = nextLabel;
-        setShortcutLabelOverrides(labelOverrides);
+        const nextLabelOverrides = getShortcutLabelOverrides();
+        if (nextLabel) {
+          nextLabelOverrides[shortcutId] = nextLabel;
+        } else {
+          delete nextLabelOverrides[shortcutId];
+          recordShortcutEditsClearedByUser(shortcutId, ["label"]);
+        }
+        setShortcutLabelOverrides(nextLabelOverrides);
       }
 
-      await renderAgain();
+      menu.style.display = "none";
+      menu.dataset.menuKind = "";
+      menu.dataset.shortcutId = "";
+      menu.dataset.shortcutKind = "";
+      await renderShortcuts(body, item);
     };
 
-    deleteBtn.onclick = async (event: Event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      const shortcut = shortcuts.find(
-        (entry) => entry.id === (menu.dataset.shortcutId || ""),
-      );
-      closeMenu(menu);
-      if (!shortcut) return;
-
-      if (shortcut.kind === "custom") {
-        setCustomShortcuts(
-          getCustomShortcuts().filter((entry) => entry.id !== shortcut.id),
-        );
-      } else {
-        const deleted = new Set(getDeletedShortcutIds());
-        deleted.add(shortcut.id);
-        setDeletedShortcutIds(Array.from(deleted));
-
-        const overrides = getShortcutOverrides();
-        delete overrides[shortcut.id];
-        setShortcutOverrides(overrides);
-
-        const labels = getShortcutLabelOverrides();
-        delete labels[shortcut.id];
-        setShortcutLabelOverrides(labels);
+    menuDelete.onclick = async (e: Event) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (menu.dataset.menuKind !== "shortcut") return;
+      const shortcutId = menu.dataset.shortcutId || "";
+      const shortcutKind = menu.dataset.shortcutKind || "";
+      if (
+        !shortcutId ||
+        (shortcutKind !== "builtin" && shortcutKind !== "custom")
+      ) {
+        return;
       }
-      setShortcutOrder(getShortcutOrder().filter((id) => id !== shortcut.id));
-      await renderAgain();
+      await removeShortcut(shortcutId, shortcutKind);
+      menu.style.display = "none";
+      menu.dataset.menuKind = "";
+      menu.dataset.shortcutId = "";
+      menu.dataset.shortcutKind = "";
     };
 
-    addBtn.onclick = async (event: Event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      closeMenu(menu);
+    menuAdd.onclick = async (e: Event) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!menu.dataset.menuKind || menuAdd.disabled) return;
+      menu.style.display = "none";
+      menu.dataset.menuKind = "";
+      menu.dataset.shortcutId = "";
+      menu.dataset.shortcutKind = "";
       await addShortcut();
     };
 
-    resetBtn.onclick = async (event: Event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      closeMenu(menu);
-      if (!(await openResetShortcutsDialog())) return;
-      resetShortcutsToDefault();
-      await renderAgain();
+    menuMove.onclick = async (e: Event) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!menu.dataset.menuKind || menuMove.disabled) return;
+      menu.style.display = "none";
+      menu.dataset.menuKind = "";
+      menu.dataset.shortcutId = "";
+      menu.dataset.shortcutKind = "";
+      const next = shortcutMoveModeState.get(body) !== true;
+      await setMoveMode(next);
     };
 
-    const panelRoot = body.querySelector("#llm-main") as HTMLElement | null;
-    if (panelRoot && !panelRoot.dataset.shortcutMenuCloseAttached) {
-      panelRoot.dataset.shortcutMenuCloseAttached = "true";
-      panelRoot.addEventListener("click", () => closeMenu(menu));
-      panelRoot.addEventListener("keydown", (event: KeyboardEvent) => {
-        if (event.key === "Escape") closeMenu(menu);
+    menuReset.onclick = async (e: Event) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!menu.dataset.menuKind) return;
+      const shouldReset = await openResetShortcutsDialog(
+        body.ownerDocument as Document,
+      );
+      if (!shouldReset) {
+        menu.style.display = "none";
+        menu.dataset.menuKind = "";
+        menu.dataset.shortcutId = "";
+        menu.dataset.shortcutKind = "";
+        return;
+      }
+      const resetIds = [
+        ...BUILTIN_SHORTCUT_FILES.map((shortcut) => shortcut.id),
+        ...getCustomShortcuts().map((shortcut) => shortcut.id),
+      ];
+      resetShortcutsToDefault();
+      recordShortcutsDeletedByUser(resetIds);
+      shortcutTextCache.clear();
+      shortcutMoveModeState.set(body, false);
+      menu.style.display = "none";
+      menu.dataset.menuKind = "";
+      menu.dataset.shortcutId = "";
+      menu.dataset.shortcutKind = "";
+      await renderShortcuts(body, item);
+    };
+
+    const bodyEl = body as HTMLElement;
+    if (!bodyEl.dataset.llmShortcutBodyClickAttached) {
+      bodyEl.dataset.llmShortcutBodyClickAttached = "true";
+      body.addEventListener("click", (e: Event) => {
+        const target = e.target as Node | null;
+        const targetEl = target as Element | null;
+        const clickedShortcutButton = Boolean(
+          targetEl?.closest(".llm-shortcut-btn"),
+        );
+        closeShortcutMenu(menu);
+        if (
+          shortcutMoveModeState.get(body) === true &&
+          !clickedShortcutButton
+        ) {
+          shortcutMoveModeState.set(body, false);
+          const latestItem = shortcutRenderItemState.get(body);
+          void renderShortcuts(body, latestItem);
+        }
+        if (shortcutMoveModeState.get(body) === true && !target) {
+          shortcutMoveModeState.set(body, false);
+          const latestItem = shortcutRenderItemState.get(body);
+          void renderShortcuts(body, latestItem);
+        }
       });
+    }
+
+    const ownerDoc = body.ownerDocument;
+    if (ownerDoc && !shortcutEscapeListenerAttached.has(ownerDoc)) {
+      shortcutEscapeListenerAttached.add(ownerDoc);
+      ownerDoc.addEventListener(
+        "keydown",
+        (e: Event) => {
+          const keyEvent = e as KeyboardEvent;
+          if (keyEvent.key !== "Escape") return;
+          if (isShortcutMenuVisible(menu)) {
+            keyEvent.preventDefault();
+            closeShortcutMenu(menu);
+            return;
+          }
+          if (shortcutMoveModeState.get(body) !== true) return;
+          keyEvent.preventDefault();
+          shortcutMoveModeState.set(body, false);
+          const latestItem = shortcutRenderItemState.get(body);
+          void renderShortcuts(body, latestItem);
+        },
+        true,
+      );
     }
   }
 }
 
-async function openShortcutEditDialog(
+export async function openShortcutEditDialog(
+  doc: Document,
   initialLabel: string,
   initialPrompt: string,
   dialogTitle = "Edit Shortcut",
 ): Promise<{ label: string; prompt: string } | null> {
-  const dialogData: { [key: string]: any } = {
-    labelValue: initialLabel || "",
-    promptValue: initialPrompt || "",
-    loadCallback: () => {
-      return;
-    },
-    unloadCallback: () => {
-      return;
-    },
-  };
-
-  const dialog = new ztoolkit.Dialog(3, 2)
-    .addCell(0, 0, {
-      tag: "h2",
-      properties: { innerHTML: dialogTitle },
-      styles: { margin: "0 0 8px 0" },
-    })
-    .addCell(1, 0, {
-      tag: "label",
-      namespace: "html",
-      attributes: { for: "llm-shortcut-label-input" },
-      properties: { innerHTML: "Label" },
-    })
-    .addCell(
-      1,
-      1,
-      {
-        tag: "input",
-        namespace: "html",
-        id: "llm-shortcut-label-input",
-        attributes: {
-          "data-bind": "labelValue",
-          "data-prop": "value",
-          type: "text",
-        },
-        styles: {
-          width: "300px",
-        },
-      },
-      false,
-    )
-    .addCell(2, 0, {
-      tag: "label",
-      namespace: "html",
-      attributes: { for: "llm-shortcut-prompt-input" },
-      properties: { innerHTML: "Prompt" },
-    })
-    .addCell(
-      2,
-      1,
-      {
-        tag: "textarea",
-        namespace: "html",
-        id: "llm-shortcut-prompt-input",
-        attributes: {
-          "data-bind": "promptValue",
-          "data-prop": "value",
-          rows: "6",
-        },
-        styles: {
-          width: "300px",
-        },
-      },
-      false,
-    )
-    .addButton("Save", "save")
-    .addButton("Cancel", "cancel")
-    .setDialogData(dialogData)
-    .open(dialogTitle);
-
-  addon.data.dialog = dialog;
-  await dialogData.unloadLock.promise;
-  addon.data.dialog = undefined;
-
-  if (dialogData._lastButtonId !== "save") return null;
-
-  return {
-    label: dialogData.labelValue || "",
-    prompt: dialogData.promptValue || "",
-  };
+  return await showShortcutEditDialog(doc, {
+    title: t(dialogTitle),
+    initialLabel: initialLabel || "",
+    initialPrompt: initialPrompt || "",
+    labelText: t("Label"),
+    promptText: t("Prompt"),
+    confirmLabel: t("Save"),
+    cancelLabel: t("Cancel"),
+  });
 }
 
-async function openResetShortcutsDialog(): Promise<boolean> {
-  const dialogData: { [key: string]: any } = {
-    loadCallback: () => {
-      return;
-    },
-    unloadCallback: () => {
-      return;
-    },
-  };
-
-  const dialog = new ztoolkit.Dialog(1, 1)
-    .addCell(0, 0, {
-      tag: "div",
-      namespace: "html",
-      properties: {
-        innerHTML: "Reset all prompt presets to default settings?",
-      },
-      styles: {
-        width: "320px",
-        lineHeight: "1.45",
-      },
-    })
-    .addButton("Reset", "reset")
-    .addButton("Cancel", "cancel")
-    .setDialogData(dialogData)
-    .open("Reset Prompt Presets");
-
-  addon.data.dialog = dialog;
-  await dialogData.unloadLock.promise;
-  addon.data.dialog = undefined;
-  return dialogData._lastButtonId === "reset";
+export async function openResetShortcutsDialog(
+  doc: Document,
+): Promise<boolean> {
+  return await showStandaloneConfirmationDialog(doc, {
+    title: t("Reset Shortcuts"),
+    message: t(
+      "Reset all shortcuts to their default labels, prompts, order, and visibility?",
+    ),
+    confirmLabel: t("Reset"),
+    cancelLabel: t("Cancel"),
+    destructive: true,
+  });
 }

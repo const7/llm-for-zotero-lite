@@ -1,7 +1,10 @@
+import { appLogger } from "../../../../core/logging";
 import {
   MAX_SELECTED_IMAGES,
   MAX_UPLOAD_PDF_SIZE_BYTES,
 } from "../../constants";
+import type { PdfSupport } from "../../../../providers";
+import { FULL_PDF_UNSUPPORTED_MESSAGE } from "../../pdfSupportMessages";
 import type { ChatAttachment } from "../../types";
 
 type StatusLevel = "ready" | "warning" | "error";
@@ -9,19 +12,30 @@ type StatusLevel = "ready" | "warning" | "error";
 type FileIntakeControllerDeps = {
   body: Element;
   getItem: () => Zotero.Item | null;
+  captureOwnership?: (
+    item: Zotero.Item,
+    operation: string,
+  ) => (() => boolean) | null;
   getCurrentModel: () => string;
-  isImageContextUnsupportedModel: (modelName: string) => boolean;
+  getCurrentPdfSupport: () => PdfSupport;
+  isScreenshotUnsupportedModel: (modelName: string) => boolean;
   optimizeImageDataUrl: (win: Window, dataUrl: string) => Promise<string>;
   persistAttachmentBlob: (
     fileName: string,
     bytes: Uint8Array,
   ) => Promise<{ storedPath: string; contentHash: string }>;
+  /** The panel's compose-context image list (a store slot or a Map). */
   selectedImageCache: {
     get(key: number): string[] | undefined;
     set(key: number, value: string[]): unknown;
     delete(key: number): boolean;
   };
-  selectedFileAttachmentCache: Map<number, ChatAttachment[]>;
+  /** The panel's compose-context file list (a store slot or a Map). */
+  selectedFileAttachmentCache: {
+    get(key: number): ChatAttachment[] | undefined;
+    set(key: number, value: ChatAttachment[]): unknown;
+    delete(key: number): boolean;
+  };
   updateImagePreview: () => void;
   updateFilePreview: () => void;
   scheduleAttachmentGc: () => void;
@@ -183,7 +197,11 @@ export function createFileIntakeController(deps: FileIntakeControllerDeps): {
   const processIncomingFiles = async (incomingFiles: File[]) => {
     const item = deps.getItem();
     if (!item || !incomingFiles.length) return;
-    const imageUnsupported = deps.isImageContextUnsupportedModel(
+    const ownership = deps.captureOwnership
+      ? deps.captureOwnership(item, "file-intake")
+      : () => true;
+    if (!ownership) return;
+    const imageUnsupported = deps.isScreenshotUnsupportedModel(
       deps.getCurrentModel(),
     );
     const nextImages = [...(deps.selectedImageCache.get(item.id) || [])];
@@ -192,9 +210,11 @@ export function createFileIntakeController(deps: FileIntakeControllerDeps): {
     ];
     let addedCount = 0;
     let replacedCount = 0;
+    let blockedPdfCount = 0;
     let rejectedPdfCount = 0;
     let skippedImageCount = 0;
     let failedPersistCount = 0;
+    const pdfSupport = deps.getCurrentPdfSupport();
 
     for (const [index, file] of incomingFiles.entries()) {
       const fileName =
@@ -202,6 +222,10 @@ export function createFileIntakeController(deps: FileIntakeControllerDeps): {
       const lowerName = fileName.toLowerCase();
       const isPdf =
         file.type === "application/pdf" || lowerName.endsWith(".pdf");
+      if (isPdf && pdfSupport !== "native") {
+        blockedPdfCount += 1;
+        continue;
+      }
       if (isPdf && file.size > MAX_UPLOAD_PDF_SIZE_BYTES) {
         rejectedPdfCount += 1;
         continue;
@@ -222,10 +246,11 @@ export function createFileIntakeController(deps: FileIntakeControllerDeps): {
           const optimizedDataUrl = panelWindow
             ? await deps.optimizeImageDataUrl(panelWindow, dataUrl)
             : dataUrl;
+          if (!ownership()) return;
           nextImages.push(optimizedDataUrl);
           addedCount += 1;
         } catch (err) {
-          ztoolkit.log("LLM: Failed to read image upload", err);
+          appLogger.warn("LLM: Failed to read image upload", err);
         }
         continue;
       }
@@ -238,8 +263,9 @@ export function createFileIntakeController(deps: FileIntakeControllerDeps): {
       ) {
         try {
           textContent = await readFileAsText(deps.body, normalizedFile);
+          if (!ownership()) return;
         } catch (err) {
-          ztoolkit.log("LLM: Failed to read text upload", err);
+          appLogger.warn("LLM: Failed to read text upload", err);
         }
       }
 
@@ -247,15 +273,17 @@ export function createFileIntakeController(deps: FileIntakeControllerDeps): {
       let contentHash: string | undefined;
       try {
         const buffer = await readFileAsArrayBuffer(deps.body, normalizedFile);
+        if (!ownership()) return;
         const persisted = await deps.persistAttachmentBlob(
           fileName,
           new Uint8Array(buffer),
         );
+        if (!ownership()) return;
         storedPath = persisted.storedPath;
         contentHash = persisted.contentHash;
       } catch (err) {
         failedPersistCount += 1;
-        ztoolkit.log("LLM: Failed to persist uploaded attachment", err);
+        appLogger.warn("LLM: Failed to persist uploaded attachment", err);
         continue;
       }
 
@@ -288,6 +316,7 @@ export function createFileIntakeController(deps: FileIntakeControllerDeps): {
       }
     }
 
+    if (!ownership()) return;
     if (nextImages.length) {
       deps.selectedImageCache.set(item.id, nextImages);
     }
@@ -304,12 +333,19 @@ export function createFileIntakeController(deps: FileIntakeControllerDeps): {
     if (!deps.setStatusMessage) return;
     if (
       (addedCount > 0 || replacedCount > 0) &&
-      (rejectedPdfCount > 0 || skippedImageCount > 0 || failedPersistCount > 0)
+      (blockedPdfCount > 0 ||
+        rejectedPdfCount > 0 ||
+        skippedImageCount > 0 ||
+        failedPersistCount > 0)
     ) {
       const replaceText =
         replacedCount > 0 ? `, replaced ${replacedCount}` : "";
+      const blockedText =
+        blockedPdfCount > 0
+          ? `, skipped ${blockedPdfCount} unsupported PDF(s)`
+          : "";
       deps.setStatusMessage(
-        `Uploaded ${addedCount} attachment(s)${replaceText}, skipped ${rejectedPdfCount} PDF(s) > 50MB, ${skippedImageCount} image(s), ${failedPersistCount} file(s) not persisted`,
+        `Uploaded ${addedCount} attachment(s)${replaceText}${blockedText}, skipped ${rejectedPdfCount} PDF(s) > 50MB, ${skippedImageCount} image(s), ${failedPersistCount} file(s) not persisted`,
         "warning",
       );
       return;
@@ -323,6 +359,10 @@ export function createFileIntakeController(deps: FileIntakeControllerDeps): {
       );
       return;
     }
+    if (blockedPdfCount > 0) {
+      deps.setStatusMessage(FULL_PDF_UNSUPPORTED_MESSAGE, "error");
+      return;
+    }
     if (rejectedPdfCount > 0) {
       deps.setStatusMessage(
         `PDF exceeds 50MB limit (${rejectedPdfCount} file(s) skipped)`,
@@ -332,7 +372,7 @@ export function createFileIntakeController(deps: FileIntakeControllerDeps): {
     }
     if (failedPersistCount > 0) {
       deps.setStatusMessage(
-        `Failed to persist ${failedPersistCount} file(s) to local attachment storage`,
+        `Failed to persist ${failedPersistCount} file(s) to local chat-attachments`,
         "error",
       );
     }

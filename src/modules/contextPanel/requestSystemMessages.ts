@@ -4,6 +4,7 @@ import type { ContextAssemblyStrategy } from "./types";
 export function buildContextPlanSystemMessages(params: {
   strategy: ContextAssemblyStrategy;
   assistantInstruction?: string;
+  coverageReceiptText?: string;
   inputCapEffects?: InputCapEffects;
 }): string[] {
   const messages: string[] = [];
@@ -20,16 +21,34 @@ export function buildContextPlanSystemMessages(params: {
       ].join(" "),
     );
   }
+  if (params.strategy === "paper-exhaustive-full") {
+    messages.push(
+      "This turn explicitly requested a full-text read. Use the full-text reading receipt as the authority for coverage and never claim complete coverage when the receipt is partial.",
+    );
+  }
 
   const assistantInstruction = (params.assistantInstruction || "").trim();
   if (assistantInstruction) {
     messages.push(assistantInstruction);
   }
 
+  const coverageReceiptText = (params.coverageReceiptText || "").trim();
+  if (coverageReceiptText) {
+    messages.push(
+      [
+        coverageReceiptText,
+        "Use this receipt to calibrate the answer's certainty and coverage.",
+        "If coverage is partial, say which parts are grounded and which would need closer reading.",
+      ].join("\n"),
+    );
+  }
+
   const effects = params.inputCapEffects;
   if (
     (params.strategy === "paper-first-full" ||
-      params.strategy === "paper-manual-full") &&
+      params.strategy === "paper-cache-full" ||
+      params.strategy === "paper-manual-full" ||
+      params.strategy === "paper-exhaustive-full") &&
     effects &&
     (effects.documentContextTrimmed || effects.documentContextDropped)
   ) {

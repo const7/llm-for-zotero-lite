@@ -1,5 +1,5 @@
 /**
- * Shared normalization helpers for temperature and max-tokens values.
+ * Shared normalization helpers for temperature and explicit output limits.
  *
  * Accepts both `number` and `string` inputs so the same function can be used
  * by the LLM client (numbers), the preferences UI (strings), and the context
@@ -7,7 +7,7 @@
  */
 
 import {
-  DEFAULT_MAX_TOKENS,
+  DEFAULT_CUSTOM_OUTPUT_TOKEN_LIMIT,
   DEFAULT_TEMPERATURE,
   DEFAULT_INPUT_TOKEN_CAP,
   MAX_ALLOWED_TOKENS,
@@ -22,13 +22,36 @@ export function normalizeTemperature(value?: number | string): number {
   return Math.min(2, Math.max(0, parsed));
 }
 
-/** Clamp a max-tokens value to [1, MAX_ALLOWED_TOKENS], falling back to DEFAULT_MAX_TOKENS. */
+/**
+ * Resolve the temperature to send to a Gemini model, or undefined to omit it.
+ *
+ * Google's Gemini 3 guidance is to leave temperature at its server-side
+ * default of 1.0 — lower values cause looping and degraded reasoning — so for
+ * Gemini 3+ models an unset temperature is omitted from the payload instead
+ * of falling back to DEFAULT_TEMPERATURE.  Explicit user values are always
+ * respected, and older Gemini generations keep the existing default.
+ */
+export function resolveGeminiTemperature(
+  model: string | undefined,
+  value?: number | string,
+): number | undefined {
+  const parsed =
+    typeof value === "string" ? Number.parseFloat(value) : Number(value);
+  if (Number.isFinite(parsed)) return Math.min(2, Math.max(0, parsed));
+  const generation = /(^|[/:@])gemini-(\d+)/i.exec(model || "");
+  if (generation && Number.parseInt(generation[2], 10) >= 3) return undefined;
+  return DEFAULT_TEMPERATURE;
+}
+
+/** Normalize a user-selected Custom output limit. */
 export function normalizeMaxTokens(value?: number | string): number {
   const parsed =
     typeof value === "string"
       ? Number.parseInt(value, 10)
       : Math.floor(Number(value));
-  if (!Number.isFinite(parsed) || parsed < 1) return DEFAULT_MAX_TOKENS;
+  if (!Number.isFinite(parsed) || parsed < 1) {
+    return DEFAULT_CUSTOM_OUTPUT_TOKEN_LIMIT;
+  }
   return Math.min(parsed, MAX_ALLOWED_TOKENS);
 }
 

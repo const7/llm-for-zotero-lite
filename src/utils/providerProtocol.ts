@@ -1,15 +1,16 @@
-import { isResponsesBase } from "./apiHelpers";
+import { isGeminiBase, isResponsesBase } from "./apiHelpers";
 import { WEBCHAT_TARGETS } from "../webchat/types";
 
 export type ProviderProtocol =
-  | "codex_app_server"
+  | "codex_responses"
   | "responses_api"
   | "openai_chat_compat"
   | "anthropic_messages"
   | "gemini_native"
+  | "ollama_native"
   | "web_sync"; // [webchat]
 
-type ProviderProtocolSpec = {
+export type ProviderProtocolSpec = {
   id: ProviderProtocol;
   label: string;
   helperText: string;
@@ -20,19 +21,18 @@ type ProviderProtocolSpec = {
   reasoning: boolean;
 };
 
-type ProviderCapabilityClass =
-  | "file_input_and_tools"
-  | "tools_only"
+export type AgentCapabilityClass =
+  | "full_agent"
+  | "agent_without_file_upload"
   | "chat_only";
 
 export const PROVIDER_PROTOCOL_SPECS: ProviderProtocolSpec[] = [
   {
-    id: "codex_app_server",
-    label: "Codex App Server",
-    helperText:
-      "Use local Codex with temporary sessions. Chat history stays in Zotero.",
+    id: "codex_responses",
+    label: "Codex Responses",
+    helperText: "Use ChatGPT/Codex auth with the Codex Responses endpoint.",
     streaming: true,
-    toolCalls: false,
+    toolCalls: true,
     multimodal: true,
     fileInputs: false,
     reasoning: true,
@@ -82,6 +82,18 @@ export const PROVIDER_PROTOCOL_SPECS: ProviderProtocolSpec[] = [
     reasoning: true,
   },
   {
+    id: "ollama_native",
+    label: "Ollama Native",
+    helperText:
+      "Use Ollama's native /api/chat endpoint. Keeps thinking separate from the " +
+      "answer and can turn it off, which the OpenAI-compatible endpoint cannot.",
+    streaming: true,
+    toolCalls: true,
+    multimodal: true,
+    fileInputs: false,
+    reasoning: true,
+  },
+  {
     id: "web_sync",
     label: "Web Sync (ChatGPT / DeepSeek)",
     helperText: `Relay questions to ${WEBCHAT_TARGETS.map((wt) => wt.label).join(", ")} via the browser extension web-sync bridge.`,
@@ -114,22 +126,67 @@ export function getProviderProtocolSpec(
   return found;
 }
 
-function inferProviderProtocolFromEndpoint(params: {
+function getApiBasePathname(apiBase: string | undefined): string {
+  const cleaned = (apiBase || "").trim().replace(/\/+$/, "");
+  if (!cleaned) return "";
+  try {
+    const parsed = new URL(cleaned);
+    return (parsed.pathname.replace(/\/+$/, "") || "/").toLowerCase();
+  } catch (_err) {
+    return cleaned.replace(/[?#].*$/, "").toLowerCase();
+  }
+}
+
+function isAnthropicMessagesBase(apiBase: string | undefined): boolean {
+  const pathname = getApiBasePathname(apiBase);
+  if (!pathname) return false;
+  return (
+    pathname === "/messages" ||
+    pathname.endsWith("/v1/messages") ||
+    pathname.endsWith("/anthropic") ||
+    pathname.endsWith("/anthropic/v1") ||
+    pathname.endsWith("/anthropic/v1/messages")
+  );
+}
+
+function isOpenAIChatCompletionsBase(apiBase: string | undefined): boolean {
+  const pathname = getApiBasePathname(apiBase);
+  return Boolean(pathname && pathname.endsWith("/chat/completions"));
+}
+
+export function inferLegacyProviderProtocol(params: {
   authMode?: string;
   apiBase?: string;
 }): ProviderProtocol {
-  if (params.authMode === "codex_app_server") {
-    return "codex_app_server";
+  if (
+    params.authMode === "codex_auth" ||
+    params.authMode === "codex_app_server"
+  ) {
+    return "codex_responses";
   }
   if (params.authMode === "copilot_auth") {
     return "openai_chat_compat";
   }
-  return isResponsesBase(params.apiBase || "")
-    ? "responses_api"
-    : "openai_chat_compat";
+  if (isResponsesBase(params.apiBase || "")) {
+    return "responses_api";
+  }
+  if (isGeminiBase(params.apiBase || "")) {
+    // Gemini URLs default to the native generateContent protocol unless the
+    // user pointed at the OpenAI-compatibility sub-path explicitly.
+    return getApiBasePathname(params.apiBase).includes("/openai")
+      ? "openai_chat_compat"
+      : "gemini_native";
+  }
+  if (isAnthropicMessagesBase(params.apiBase)) {
+    return "anthropic_messages";
+  }
+  if (isOpenAIChatCompletionsBase(params.apiBase)) {
+    return "openai_chat_compat";
+  }
+  return "openai_chat_compat";
 }
 
-function normalizeProviderProtocol(
+export function normalizeProviderProtocol(
   value: unknown,
   fallback: ProviderProtocol = "openai_chat_compat",
 ): ProviderProtocol {
@@ -143,11 +200,14 @@ export function normalizeProviderProtocolForAuthMode(params: {
   fallback?: ProviderProtocol;
   model?: string;
 }): ProviderProtocol {
-  const inferred = inferProviderProtocolFromEndpoint(params);
+  const inferred = inferLegacyProviderProtocol(params);
   const fallback = params.fallback || inferred;
   const normalized = normalizeProviderProtocol(params.protocol, fallback);
-  if (params.authMode === "codex_app_server") {
-    return "codex_app_server";
+  if (
+    params.authMode === "codex_auth" ||
+    params.authMode === "codex_app_server"
+  ) {
+    return "codex_responses";
   }
   if (params.authMode === "copilot_auth") {
     // Copilot supports both responses_api and openai_chat_compat
@@ -158,24 +218,26 @@ export function normalizeProviderProtocolForAuthMode(params: {
   if (params.authMode === "webchat") {
     return "web_sync";
   }
-  if (normalized === "codex_app_server") {
-    return fallback === "codex_app_server" ? inferred : fallback;
+  if (normalized === "codex_responses") {
+    return fallback === "codex_responses" ? inferred : fallback;
   }
   return normalized;
 }
 
-export function getProviderCapabilityClass(params: {
+export function getAgentCapabilityClass(params: {
   toolCalls: boolean;
   fileInputs: boolean;
-}): ProviderCapabilityClass {
+}): AgentCapabilityClass {
   if (!params.toolCalls) return "chat_only";
-  return params.fileInputs ? "file_input_and_tools" : "tools_only";
+  return params.fileInputs ? "full_agent" : "agent_without_file_upload";
 }
 
-export function describeProviderCapabilityClass(
-  capabilityClass: ProviderCapabilityClass,
+export function describeAgentCapabilityClass(
+  capabilityClass: AgentCapabilityClass,
 ): string {
-  if (capabilityClass === "file_input_and_tools") return "file input + tools";
-  if (capabilityClass === "tools_only") return "tools only";
+  if (capabilityClass === "full_agent") return "full agent";
+  if (capabilityClass === "agent_without_file_upload") {
+    return "agent without file upload";
+  }
   return "chat-only";
 }

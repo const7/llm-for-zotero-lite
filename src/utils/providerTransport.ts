@@ -3,8 +3,20 @@ import {
   RESPONSES_ENDPOINT,
   buildHeaders,
   resolveEndpoint,
+  resolveOllamaNativeEndpoint,
 } from "./apiHelpers";
+import {
+  createProviderOperationId,
+  resolveProviderSessionId,
+} from "./providerSessionId";
+import { version } from "../../package.json";
 import type { ModelProviderAuthMode } from "./modelProviders";
+import { detectProviderPreset } from "./providerPresets";
+import {
+  diagnoseConnectionFailure,
+  isFetchNetworkError,
+  ProviderConnectionError,
+} from "./connectionDiagnosis";
 import type { ProviderProtocol } from "./providerProtocol";
 
 const ANTHROPIC_VERSION = "2023-06-01";
@@ -46,11 +58,26 @@ function isBigModelHost(parsed: ParsedApiBase | null): boolean {
   return Boolean(parsed && parsed.hostname === "open.bigmodel.cn");
 }
 
+function isDeepSeekHost(parsed: ParsedApiBase | null): boolean {
+  return Boolean(parsed && parsed.hostname === "api.deepseek.com");
+}
+
+function isQwenHost(parsed: ParsedApiBase | null): boolean {
+  return Boolean(
+    parsed &&
+    (parsed.hostname === "dashscope.aliyuncs.com" ||
+      parsed.hostname === "dashscope-intl.aliyuncs.com" ||
+      parsed.hostname === "dashscope-us.aliyuncs.com"),
+  );
+}
+
 function rewriteApiBasePath(parsed: ParsedApiBase, pathname: string): string {
   return `${parsed.origin}${pathname}`;
 }
 
-function normalizeOpenAICompatibleBase(apiBase: string): string {
+export { resolveOllamaNativeEndpoint };
+
+export function normalizeOpenAICompatibleBase(apiBase: string): string {
   const cleaned = trimTrailingSlash(apiBase);
   const parsed = parseApiBase(cleaned);
   if (!parsed) return cleaned;
@@ -77,6 +104,45 @@ function normalizeOpenAICompatibleBase(apiBase: string): string {
     }
   }
 
+  if (isDeepSeekHost(parsed)) {
+    if (
+      parsed.pathname === "/" ||
+      parsed.pathname === "/anthropic" ||
+      parsed.pathname === "/anthropic/v1" ||
+      parsed.pathname === "/anthropic/v1/messages"
+    ) {
+      return rewriteApiBasePath(parsed, "/v1");
+    }
+  }
+
+  if (isQwenHost(parsed)) {
+    if (
+      parsed.pathname === "/" ||
+      parsed.pathname === "/api/v2/apps/protocols/compatible-mode/v1" ||
+      parsed.pathname === "/api/v2/apps/protocols/compatible-mode/v1/responses"
+    ) {
+      return rewriteApiBasePath(parsed, "/compatible-mode/v1");
+    }
+  }
+
+  return cleaned;
+}
+
+function normalizeQwenResponsesBase(apiBase: string): string {
+  const cleaned = trimTrailingSlash(apiBase);
+  const parsed = parseApiBase(cleaned);
+  if (!parsed || !isQwenHost(parsed)) return cleaned;
+  if (
+    parsed.pathname === "/" ||
+    parsed.pathname === "/compatible-mode/v1" ||
+    parsed.pathname === "/compatible-mode/v1/chat/completions" ||
+    parsed.pathname === "/compatible-mode/v1/responses"
+  ) {
+    return rewriteApiBasePath(
+      parsed,
+      "/api/v2/apps/protocols/compatible-mode/v1",
+    );
+  }
   return cleaned;
 }
 
@@ -107,10 +173,20 @@ function normalizeAnthropicCompatibleBase(apiBase: string): string {
     }
   }
 
+  if (isDeepSeekHost(parsed)) {
+    if (
+      parsed.pathname === "/" ||
+      parsed.pathname === "/v1" ||
+      parsed.pathname === "/v1/chat/completions"
+    ) {
+      return rewriteApiBasePath(parsed, "/anthropic");
+    }
+  }
+
   return cleaned;
 }
 
-function normalizeAnthropicMessagesBase(apiBase: string): string {
+export function normalizeAnthropicMessagesBase(apiBase: string): string {
   const cleaned = normalizeAnthropicCompatibleBase(apiBase);
   if (!cleaned) return "";
   return cleaned.replace(/\/messages$/i, "");
@@ -125,7 +201,7 @@ export function resolveAnthropicMessagesEndpoint(apiBase: string): string {
   return `${cleaned}/v1/messages`;
 }
 
-function normalizeGeminiNativeBase(apiBase: string): string {
+export function normalizeGeminiNativeBase(apiBase: string): string {
   const cleaned = trimTrailingSlash(apiBase);
   if (!cleaned) return "";
   let normalized = cleaned;
@@ -169,16 +245,19 @@ export function resolveProviderTransportEndpoint(params: {
   stream?: boolean;
   authMode?: ModelProviderAuthMode;
 }): string {
-  if (params.protocol === "codex_app_server") {
-    throw new Error("Codex App Server does not use an HTTP endpoint.");
-  }
-  if (params.protocol === "responses_api") {
+  if (
+    params.protocol === "codex_responses" ||
+    params.protocol === "responses_api"
+  ) {
     // Copilot uses /responses (no /v1 prefix)
     if (params.authMode === "copilot_auth" || isCopilotHost(params.apiBase)) {
       const base = trimTrailingSlash(params.apiBase);
       return `${base}/responses`;
     }
-    return resolveEndpoint(params.apiBase, RESPONSES_ENDPOINT);
+    return resolveEndpoint(
+      normalizeQwenResponsesBase(params.apiBase),
+      RESPONSES_ENDPOINT,
+    );
   }
   if (params.protocol === "openai_chat_compat") {
     if (params.authMode === "copilot_auth" || isCopilotHost(params.apiBase)) {
@@ -193,6 +272,9 @@ export function resolveProviderTransportEndpoint(params: {
   if (params.protocol === "anthropic_messages") {
     return resolveAnthropicMessagesEndpoint(params.apiBase);
   }
+  if (params.protocol === "ollama_native") {
+    return resolveOllamaNativeEndpoint(params.apiBase);
+  }
   return resolveGeminiNativeEndpoint({
     apiBase: params.apiBase,
     model: params.model || "",
@@ -200,12 +282,88 @@ export function resolveProviderTransportEndpoint(params: {
   });
 }
 
-export function buildProviderTransportHeaders(params: {
+/** Identity belongs to a conversation or to one standalone operation, never a retry. */
+export type ProviderRequestScope =
+  | { conversationKey: number | string }
+  | { operationId: string };
+
+export function createProviderRequestScope(
+  conversationKey?: number | string | null,
+): ProviderRequestScope {
+  if (
+    conversationKey !== undefined &&
+    conversationKey !== null &&
+    String(conversationKey).trim()
+  ) {
+    return { conversationKey };
+  }
+  return { operationId: createProviderOperationId() };
+}
+
+/**
+ * Shared HTTP dispatch boundary for configurable model inference. Requirements
+ * are applied to the actual destination, after protocol/auth headers are built.
+ * Callers cannot opt out by forgetting to identify the provider or its headers.
+ */
+/**
+ * Send one provider request. When it fails before any HTTP reply, the error
+ * names the cause (certificate, refused connection, unknown host, ...) instead
+ * of the browser's bare "NetworkError when attempting to fetch resource."
+ */
+export async function sendProviderRequest(params: {
+  url: string;
+  scope: ProviderRequestScope;
+  fetchFn: typeof fetch;
+  init: RequestInit;
+}): Promise<Response> {
+  try {
+    return await sendProviderRequestOnce(params);
+  } catch (error) {
+    if (!isFetchNetworkError(error) || params.init.signal?.aborted) throw error;
+    const failure = await diagnoseConnectionFailure(
+      params.url,
+      params.init.signal,
+    );
+    if (!failure) throw error;
+    throw new ProviderConnectionError(failure, error as Error);
+  }
+}
+
+async function sendProviderRequestOnce(params: {
+  url: string;
+  scope: ProviderRequestScope;
+  fetchFn: typeof fetch;
+  init: RequestInit;
+}): Promise<Response> {
+  const preset = detectProviderPreset(params.url);
+  if (preset !== "opencode" && preset !== "opencode_go") {
+    return params.fetchFn(params.url, params.init);
+  }
+  const sessionId =
+    "conversationKey" in params.scope
+      ? await resolveProviderSessionId(params.scope.conversationKey)
+      : params.scope.operationId;
+  if (!sessionId?.trim()) {
+    throw new Error(
+      "OpenCode requires a stable request session; no request was sent.",
+    );
+  }
+  // Preserve authentication and protocol headers, but always own routing headers.
+  const headers = Object.fromEntries(
+    new Headers(params.init.headers).entries(),
+  );
+  headers["x-opencode-session"] = sessionId;
+  headers["user-agent"] = `llm-for-zotero/${version}`;
+  return params.fetchFn(params.url, { ...params.init, headers });
+}
+
+export function buildProviderAuthHeaders(params: {
   protocol: ProviderProtocol;
   apiKey: string;
   authMode?: ModelProviderAuthMode;
 }): Record<string, string> {
   if (
+    params.protocol === "codex_responses" ||
     params.protocol === "responses_api" ||
     params.protocol === "openai_chat_compat"
   ) {
@@ -227,6 +385,16 @@ export function buildProviderTransportHeaders(params: {
       "x-api-key": params.apiKey,
       "anthropic-version": ANTHROPIC_VERSION,
     };
+  }
+  if (params.protocol === "ollama_native") {
+    // Ollama serves unauthenticated; a key is only present when the user has
+    // put it behind a reverse proxy, so send the header only when set.
+    return params.apiKey
+      ? {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${params.apiKey}`,
+        }
+      : { "Content-Type": "application/json" };
   }
   return {
     "Content-Type": "application/json",

@@ -14,8 +14,6 @@ import { detectProviderPreset } from "../../utils/providerPresets";
  */
 
 export function matches(params: ProviderParams): boolean {
-  const proto = (params.protocol || "").toLowerCase();
-  if (proto === "anthropic_messages" || proto === "gemini_native") return true;
   // Only match for actual first-party provider endpoints
   const preset = detectProviderPreset(params.apiBase || "");
   return (
@@ -26,7 +24,10 @@ export function matches(params: ProviderParams): boolean {
   );
 }
 
-export const capabilities: Omit<ProviderCapabilities, "multimodal"> = {
+export const capabilities: Omit<
+  ProviderCapabilities,
+  "multimodal" | "promptCache"
+> = {
   tier: "native",
   label: "Native API",
   pdf: "native",

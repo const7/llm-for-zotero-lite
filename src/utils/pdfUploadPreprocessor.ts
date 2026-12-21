@@ -6,6 +6,9 @@
  * a separate file upload step before the PDF can be referenced in messages.
  */
 
+import { appLogger } from "../core/logging";
+import { buildManualMultipartBody, type MultipartField } from "./multipart";
+
 type UploadResult = {
   systemMessageContent: string;
   label: string;
@@ -17,7 +20,7 @@ function getFetch(): typeof fetch {
 
 // ── Provider detection ──────────────────────────────────────────────────────
 
-type PdfUploadProvider = "qwen" | "kimi" | null;
+export type PdfUploadProvider = "qwen" | "kimi" | null;
 
 export function detectPdfUploadProvider(apiBase: string): PdfUploadProvider {
   const normalized = (apiBase || "").toLowerCase();
@@ -36,55 +39,20 @@ export function detectPdfUploadProvider(apiBase: string): PdfUploadProvider {
   return null;
 }
 
-// ── Multipart form builder (Zotero-compatible) ──────────────────────────────
-
-/**
- * Build a multipart/form-data body manually since Zotero's FormData
- * may not work reliably with fetch for file uploads.
- */
-function buildMultipartBody(
-  fields: Array<
-    | { name: string; value: string }
-    | { name: string; filename: string; contentType: string; data: Uint8Array }
-  >,
-): { contentType: string; body: Uint8Array } {
-  const boundary = `----FormBoundary${Date.now()}${Math.random().toString(36).slice(2)}`;
-  const encoder = new TextEncoder();
-  const parts: Uint8Array[] = [];
-
-  for (const field of fields) {
-    if ("data" in field) {
-      // File field
-      const safeName = (field.name || "").replace(/[\r\n"]/g, "_");
-      const safeFilename = (field.filename || "").replace(/[\r\n"]/g, "_");
-      const safeContentType = (
-        field.contentType || "application/octet-stream"
-      ).replace(/[\r\n"]/g, "_");
-      const header = `--${boundary}\r\nContent-Disposition: form-data; name="${safeName}"; filename="${safeFilename}"\r\nContent-Type: ${safeContentType}\r\n\r\n`;
-      parts.push(encoder.encode(header));
-      parts.push(field.data);
-      parts.push(encoder.encode("\r\n"));
-    } else {
-      // Text field
-      const part = `--${boundary}\r\nContent-Disposition: form-data; name="${field.name}"\r\n\r\n${field.value}\r\n`;
-      parts.push(encoder.encode(part));
-    }
-  }
-  parts.push(encoder.encode(`--${boundary}--\r\n`));
-
-  // Concatenate all parts
-  let totalLength = 0;
-  for (const p of parts) totalLength += p.length;
-  const body = new Uint8Array(totalLength);
-  let offset = 0;
-  for (const p of parts) {
-    body.set(p, offset);
-    offset += p.length;
-  }
-
+function buildPdfUploadMultipartBody(fields: MultipartField[]): {
+  contentType: string;
+  body: BodyInit;
+} {
+  const manual = buildManualMultipartBody(fields, {
+    boundaryPrefix: "FormBoundary",
+    fallbackName: "field",
+  });
   return {
-    contentType: `multipart/form-data; boundary=${boundary}`,
-    body,
+    contentType: manual.contentType,
+    body: manual.body.buffer.slice(
+      manual.body.byteOffset,
+      manual.body.byteOffset + manual.body.byteLength,
+    ) as ArrayBuffer,
   };
 }
 
@@ -119,7 +87,13 @@ async function uploadPdfToQwen(
   const fetchFn = getFetch();
   const base = normalizeQwenFileUploadBase(apiBase);
 
-  const { contentType, body } = buildMultipartBody([
+  appLogger.debug("LLM: Qwen PDF upload starting", {
+    base,
+    fileName,
+    size: pdfBytes.byteLength,
+  });
+
+  const { contentType, body } = buildPdfUploadMultipartBody([
     {
       name: "file",
       filename: fileName,
@@ -149,6 +123,7 @@ async function uploadPdfToQwen(
     id?: string;
     status?: string;
   };
+  appLogger.debug("LLM: Qwen PDF upload response", uploadData);
   const fileId = uploadData?.id;
   if (!fileId) {
     throw new Error("Qwen file upload returned no file ID");
@@ -171,7 +146,13 @@ async function uploadPdfToKimi(
   const fetchFn = getFetch();
   const base = apiBase.replace(/\/+$/, "");
 
-  const { contentType, body } = buildMultipartBody([
+  appLogger.debug("LLM: Kimi PDF upload starting", {
+    base,
+    fileName,
+    size: pdfBytes.byteLength,
+  });
+
+  const { contentType, body } = buildPdfUploadMultipartBody([
     {
       name: "file",
       filename: fileName,
@@ -201,11 +182,14 @@ async function uploadPdfToKimi(
     id?: string;
     status?: string;
   };
+  appLogger.debug("LLM: Kimi PDF upload response", uploadData);
   const fileId = uploadData?.id;
   if (!fileId) {
     throw new Error("Kimi file upload returned no file ID");
   }
 
+  // Extract file content
+  appLogger.debug("LLM: Kimi extracting file content", { fileId });
   const contentResponse = await fetchFn(`${base}/files/${fileId}/content`, {
     method: "GET",
     headers: {
@@ -221,6 +205,10 @@ async function uploadPdfToKimi(
   }
 
   const extractedText = await contentResponse.text();
+  appLogger.debug(
+    "LLM: Kimi extracted text length",
+    extractedText?.length || 0,
+  );
   if (!extractedText?.trim()) {
     throw new Error("Kimi returned empty extracted content");
   }

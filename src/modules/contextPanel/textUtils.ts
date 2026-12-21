@@ -1,60 +1,114 @@
-import { SELECTED_TEXT_MAX_LENGTH } from "./constants";
+import { appLogger } from "../../core/logging";
 import {
-  normalizeSelectedTextPaperContexts,
-  normalizeSelectedTextSource,
-} from "./normalizers";
-import type { PaperContextRef, SelectedTextSource } from "./types";
+  SELECTED_TEXT_MAX_LENGTH,
+  SIDECHAT_SELECTED_TEXT_MAX_LENGTH,
+} from "./constants";
+import { synthesizeSelectedTextContexts } from "../../services/context/normalizers";
+import type {
+  PaperContextRef,
+  ResolvedSelectedTextAnchor,
+  SelectedTextContext,
+  SelectedTextSource,
+} from "./types";
 import {
   buildPaperQuoteCitationGuidance,
   formatPaperCitationLabel,
   formatPaperSourceLabel,
-} from "./paperAttribution";
-export { normalizeSelectedTextSource } from "./normalizers";
+} from "../../services/paperContent/paperAttribution";
+import {
+  buildQuoteAnchorPromptBlock,
+  buildSelectedTextQuoteCitations,
+} from "../../services/quotes/quoteCitations";
+import {
+  formatSelectedTextLocator,
+  formatSelectedTextQuestionSuffix,
+  isPromptOnlySelectedTextQuestions,
+  joinSelectedTextQuestions,
+  renderSelectedTextAnchorContext,
+  SELECTED_TEXT_QUESTIONS_INSTRUCTION,
+} from "../../services/context/selectedTextAnchorFormatting";
+import { t } from "../../utils/i18n";
+import { sanitizeText } from "../../utils/textSanitization";
+import {
+  renderAttachedFilesPromptBlocks,
+  type PromptAttachedFile,
+} from "../../shared/attachedFilesPromptText";
+import {
+  selectionFragmentToMarkdown,
+  stripSelectionChrome,
+} from "./selectionMarkdown";
 
-const DEFAULT_SELECTED_TEXT_PROMPT = "Please explain this selected text.";
-const DEFAULT_FILE_ANALYSIS_PROMPT = "Please analyze attached files.";
+export const DEFAULT_SELECTED_TEXT_PROMPT =
+  "Please explain this selected text.";
+export const DEFAULT_FILE_ANALYSIS_PROMPT = "Please analyze attached files.";
 
-export function getSelectedTextSourceIcon(source: SelectedTextSource): string {
-  if (source === "model") return "🧠";
-  return "📋";
+/**
+ * The block that closes a selected-text prompt. When the prompt is only the
+ * chip questions (empty composer), each question already follows its quote,
+ * so a short instruction replaces the repeated "User question:" block.
+ */
+function formatUserQuestionBlock(
+  normalizedPrompt: string,
+  contexts: readonly Pick<SelectedTextContext, "userQuery">[],
+): string {
+  return isPromptOnlySelectedTextQuestions(
+    normalizedPrompt,
+    contexts,
+    sanitizeText,
+  )
+    ? SELECTED_TEXT_QUESTIONS_INSTRUCTION
+    : `User question:\n${normalizedPrompt}`;
 }
 
-export function sanitizeText(text: string) {
-  let out = "";
-  for (let i = 0; i < text.length; i++) {
-    const code = text.charCodeAt(i);
-    if (
-      code <= 0x08 ||
-      code === 0x0b ||
-      code === 0x0c ||
-      (code >= 0x0e && code <= 0x1f)
-    ) {
-      continue;
-    }
-    if (code >= 0xd800 && code <= 0xdbff) {
-      const next = text.charCodeAt(i + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        out += text[i] + text[i + 1];
-        i++;
-      } else {
-        out += "\uFFFD";
-      }
-      continue;
-    }
-    if (code >= 0xdc00 && code <= 0xdfff) {
-      out += "\uFFFD";
-      continue;
-    }
-    out += text[i];
-  }
-  return out;
+function buildQuestionWithSelectedNoteText(
+  selectedText: string,
+  userPrompt: string,
+  userQuery?: string,
+): string {
+  const normalizedPrompt = userPrompt.trim() || DEFAULT_SELECTED_TEXT_PROMPT;
+  return [
+    "Selected text from a Zotero note:",
+    `"""\n${selectedText}\n"""${formatSelectedTextQuestionSuffix(userQuery)}`,
+    "",
+    formatUserQuestionBlock(normalizedPrompt, [{ userQuery }]),
+  ].join("\n");
 }
 
-export function normalizeSelectedText(text: string): string {
-  return sanitizeText(text)
-    .replace(/\s+/g, " ")
+function buildQuestionWithNoteEditingText(
+  selectedText: string,
+  userPrompt: string,
+  userQuery?: string,
+): string {
+  const normalizedPrompt = userPrompt.trim() || DEFAULT_SELECTED_TEXT_PROMPT;
+  return [
+    "Selected text from the current Zotero note editor (editing focus):",
+    `"""\n${selectedText}\n"""${formatSelectedTextQuestionSuffix(userQuery)}`,
+    "The user selected this snippet inside the active note and wants help editing it in place.",
+    "",
+    formatUserQuestionBlock(normalizedPrompt, [{ userQuery }]),
+  ].join("\n");
+}
+
+export function normalizeSelectedText(
+  text: string,
+  source?: SelectedTextSource,
+): string {
+  const sanitized = sanitizeText(text);
+  // Editing needs the selected characters, including paragraph boundaries;
+  // a side-chat or Inline Ask transcript keeps its Q:/A: lines.
+  const isTranscript = source === "sidechat" || source === "inlineask";
+  const keepsLineBreaks = source === "note-edit" || isTranscript;
+  const normalized = keepsLineBreaks
+    ? sanitized.replace(/\r\n?/g, "\n")
+    : sanitized.replace(/\s+/g, " ");
+  return normalized
     .trim()
-    .slice(0, SELECTED_TEXT_MAX_LENGTH);
+    .slice(
+      0,
+      isTranscript
+        ? SIDECHAT_SELECTED_TEXT_MAX_LENGTH
+        : SELECTED_TEXT_MAX_LENGTH,
+    );
 }
 
 export function isLikelyCorruptedSelectedText(text: string): boolean {
@@ -122,12 +176,13 @@ export function isLikelyCorruptedSelectedText(text: string): boolean {
   return false;
 }
 
-function buildQuestionWithSelectedText(
+export function buildQuestionWithSelectedText(
   selectedText: string,
   userPrompt: string,
+  userQuery?: string,
 ): string {
   const normalizedPrompt = userPrompt.trim() || DEFAULT_SELECTED_TEXT_PROMPT;
-  return `Selected text from the PDF reader:\n"""\n${selectedText}\n"""\n\nUser question:\n${normalizedPrompt}`;
+  return `Selected text from the PDF reader:\n"""\n${selectedText}\n"""${formatSelectedTextQuestionSuffix(userQuery)}\n\n${formatUserQuestionBlock(normalizedPrompt, [{ userQuery }])}`;
 }
 
 export function buildQuestionWithSelectedTextContexts(
@@ -136,23 +191,33 @@ export function buildQuestionWithSelectedTextContexts(
   userPrompt: string,
   options?: {
     selectedTextPaperContexts?: (PaperContextRef | undefined)[];
+    selectedTextContexts?: SelectedTextContext[];
+    resolvedSelectedTextAnchors?: ResolvedSelectedTextAnchor[];
+    includeAnchorContext?: boolean;
     includePaperAttribution?: boolean;
   },
 ): string {
   const normalizedPrompt = userPrompt.trim() || DEFAULT_SELECTED_TEXT_PROMPT;
-  const normalizedTexts = selectedTexts
-    .map((text) => sanitizeText(text).trim())
-    .filter(Boolean);
-  if (!normalizedTexts.length) {
+  const contexts = synthesizeSelectedTextContexts({
+    selectedTextContexts: options?.selectedTextContexts,
+    selectedTexts,
+    selectedTextSources,
+    selectedTextPaperContexts: options?.selectedTextPaperContexts,
+    sanitizeText,
+  });
+  if (!contexts.length) {
     return `User question:\n${normalizedPrompt}`;
   }
-  const normalizedSources = normalizedTexts.map((_, index) =>
-    normalizeSelectedTextSource(selectedTextSources?.[index]),
+  const normalizedTexts = contexts.map((context) => context.text);
+  const normalizedSources = contexts.map((context) => context.source);
+  const selectedTextPaperContexts = contexts.map(
+    (context) => context.paperContext,
   );
-  const selectedTextPaperContexts = normalizeSelectedTextPaperContexts(
-    options?.selectedTextPaperContexts,
-    normalizedTexts.length,
-    { sanitizeText },
+  const anchorsByContextIndex = new Map(
+    (options?.resolvedSelectedTextAnchors || []).map((anchor) => [
+      anchor.contextIndex,
+      anchor,
+    ]),
   );
   const includePaperAttribution =
     options?.includePaperAttribution === true &&
@@ -160,14 +225,43 @@ export function buildQuestionWithSelectedTextContexts(
   if (
     normalizedTexts.length === 1 &&
     normalizedSources[0] === "pdf" &&
-    !includePaperAttribution
+    !includePaperAttribution &&
+    !formatSelectedTextLocator(contexts[0], anchorsByContextIndex.get(0))
   ) {
-    return buildQuestionWithSelectedText(normalizedTexts[0], normalizedPrompt);
+    return buildQuestionWithSelectedText(
+      normalizedTexts[0],
+      normalizedPrompt,
+      contexts[0].userQuery,
+    );
+  }
+  if (normalizedTexts.length === 1 && normalizedSources[0] === "note-edit") {
+    return buildQuestionWithNoteEditingText(
+      normalizedTexts[0],
+      normalizedPrompt,
+      contexts[0].userQuery,
+    );
+  }
+  if (normalizedTexts.length === 1 && normalizedSources[0] === "note") {
+    return buildQuestionWithSelectedNoteText(
+      normalizedTexts[0],
+      normalizedPrompt,
+      contexts[0].userQuery,
+    );
   }
   const contextBlocks = normalizedTexts.map((text, index) => {
     const source = normalizedSources[index];
     const sourceLabel =
-      source === "model" ? "model_response 🧠" : "pdf_reader 📋";
+      source === "model"
+        ? "model_response"
+        : source === "note"
+          ? "zotero_note"
+          : source === "note-edit"
+            ? "note_editor"
+            : source === "sidechat"
+              ? "side_chat_transcript"
+              : source === "inlineask"
+                ? "inline_ask_transcript"
+                : "pdf_reader";
     const paperLabel =
       includePaperAttribution && source === "pdf"
         ? formatPaperCitationLabel(selectedTextPaperContexts[index])
@@ -180,69 +274,81 @@ export function buildQuestionWithSelectedTextContexts(
     const citationPart = sourceCitationLabel
       ? ` [source_label=${sourceCitationLabel}]`
       : "";
-    return `Text Context ${index + 1} [source=${sourceLabel}]${paperPart}${citationPart}:\n"""\n${text}\n"""`;
+    const locator = formatSelectedTextLocator(
+      contexts[index],
+      anchorsByContextIndex.get(index),
+    );
+    const locatorPart = locator ? ` ${locator}` : "";
+    const questionPart = formatSelectedTextQuestionSuffix(
+      contexts[index].userQuery,
+    );
+    return `Text Context ${index + 1} [source=${sourceLabel}]${paperPart}${citationPart}${locatorPart}:\n"""\n${text}\n"""${questionPart}`;
   });
-  const guidance =
+  const selectedTextQuoteCitations = includePaperAttribution
+    ? buildSelectedTextQuoteCitations(
+        normalizedTexts,
+        normalizedSources,
+        selectedTextPaperContexts,
+      )
+    : [];
+  const anchorGuidance = buildQuoteAnchorPromptBlock(
+    selectedTextQuoteCitations,
+  );
+  const guidanceLines =
     includePaperAttribution &&
     selectedTextPaperContexts.some((entry) => !!entry)
-      ? `${buildPaperQuoteCitationGuidance().join("\n")}\n\n`
-      : "";
-  return `Selected text contexts with explicit sources:\n${guidance}${contextBlocks.join(
+      ? [
+          ...anchorGuidance,
+          ...(anchorGuidance.length ? [""] : []),
+          ...buildPaperQuoteCitationGuidance(),
+        ]
+      : [];
+  const guidance = guidanceLines.length
+    ? `${guidanceLines.join("\n")}\n\n`
+    : "";
+  const anchorContext = options?.includeAnchorContext
+    ? renderSelectedTextAnchorContext({
+        selectedTextContexts: contexts,
+        anchors: options.resolvedSelectedTextAnchors || [],
+      })
+    : "";
+  const question = `Selected text contexts with explicit sources:\n${guidance}${contextBlocks.join(
     "\n\n",
-  )}\n\nUser question:\n${normalizedPrompt}`;
+  )}\n\n${formatUserQuestionBlock(normalizedPrompt, contexts)}`;
+  return anchorContext ? `${question}\n\n${anchorContext}` : question;
 }
 
+/**
+ * The user-question text for a send. Composer text wins; with an empty
+ * composer, the questions attached to selected-text chips (in chip order,
+ * blank-line separated) replace the default selected-text prompt (D3).
+ */
 export function resolvePromptText(
   userInput: string,
   selectedText: string,
   hasAttachments: boolean,
+  selectedTextContexts?: readonly SelectedTextContext[],
 ): string {
   const normalizedInput = sanitizeText(userInput).trim();
   if (normalizedInput) return normalizedInput;
+  const chipQuestions = joinSelectedTextQuestions(
+    selectedTextContexts,
+    sanitizeText,
+  );
+  if (chipQuestions) return chipQuestions;
   if (sanitizeText(selectedText).trim()) return DEFAULT_SELECTED_TEXT_PROMPT;
   if (hasAttachments) return DEFAULT_FILE_ANALYSIS_PROMPT;
   return "";
 }
 
-type FileContextAttachment = {
-  id?: string;
-  name: string;
-  mimeType?: string;
-  sizeBytes: number;
-  textContent?: string;
-};
-
 export function buildModelPromptWithFileContext(
   baseQuestion: string,
-  fileAttachments: FileContextAttachment[],
+  fileAttachments: PromptAttachedFile[],
 ): string {
-  if (!fileAttachments.length) return baseQuestion;
-  const textBlocks: string[] = [];
-  const metaBlocks: string[] = [];
-  for (const attachment of fileAttachments) {
-    // PDF-paper attachments are sent as binary file_ref — skip text metadata
-    if (
-      typeof attachment.id === "string" &&
-      (attachment.id.startsWith("pdf-paper-") ||
-        attachment.id.startsWith("pdf-page-"))
-    )
-      continue;
-    metaBlocks.push(
-      `- ${attachment.name} (${attachment.mimeType || "application/octet-stream"}, ${(attachment.sizeBytes / 1024 / 1024).toFixed(2)} MB)`,
-    );
-    if (attachment.textContent) {
-      const clipped = attachment.textContent.slice(0, 12000);
-      textBlocks.push(`### ${attachment.name}\n${clipped}`);
-    }
-  }
-  const blocks: string[] = [baseQuestion];
-  if (metaBlocks.length) {
-    blocks.push(`\nAttached files:\n${metaBlocks.join("\n")}`);
-  }
-  if (textBlocks.length) {
-    blocks.push(`\nAttached file contents:\n${textBlocks.join("\n\n")}`);
-  }
-  return blocks.join("\n");
+  return [
+    baseQuestion,
+    ...renderAttachedFilesPromptBlocks(fileAttachments),
+  ].join("\n");
 }
 
 export function formatTime(timestamp: number) {
@@ -291,36 +397,283 @@ export function getAttachmentTypeLabel(entry: {
   return "FILE";
 }
 
+/**
+ * Sets the footer status line. The idle "Ready" line takes the plain style
+ * a freshly mounted panel shows; other messages keep their variant's colour.
+ */
 export function setStatus(
   statusEl: HTMLElement,
   text: string,
   variant: "ready" | "sending" | "error" | "warning",
 ) {
+  const idle = variant === "ready" && (text === "Ready" || text === t("Ready"));
+  if (idle) {
+    setNeutralStatus(statusEl, text);
+    return;
+  }
   statusEl.textContent = text;
   statusEl.className = `llm-status llm-status-${variant}`;
 }
 
-function formatTokenCount(tokens: number): string {
-  if (tokens < 0) return "0";
-  if (tokens < 1000) return `${tokens}`;
-  if (tokens < 10000)
-    return `${(tokens / 1000).toFixed(1).replace(/\.0$/, "")}k`;
-  return `${Math.round(tokens / 1000)}k`;
+/** A steady status label in the plain (mounted-panel) style. */
+export function setNeutralStatus(statusEl: HTMLElement, text: string) {
+  statusEl.textContent = text;
+  statusEl.className = "llm-status";
 }
 
-export function setTokenUsage(el: HTMLElement, sessionTokens: number): void {
-  el.textContent = `${formatTokenCount(Math.max(0, sessionTokens))} tokens`;
-  el.style.display = "inline";
+export function formatTokenCount(tokens: number): string {
+  if (tokens < 0) return "0";
+  if (tokens < 1000) return `${tokens}`;
+  if (tokens < 1_000_000) {
+    if (tokens < 10_000)
+      return `${(tokens / 1000).toFixed(1).replace(/\.0$/, "")}k`;
+    return `${Math.round(tokens / 1000)}k`;
+  }
+  if (tokens < 10_000_000)
+    return `${(tokens / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+  return `${Math.round(tokens / 1_000_000)}M`;
+}
+
+export type ContextUsagePresentation = Readonly<{
+  text: string;
+  title: string;
+  label: string;
+  summary: string;
+  detail: string;
+  warning: boolean;
+}>;
+
+export function buildContextUsagePresentation(params: {
+  sessionTokens: number;
+  contextWindow?: number;
+  estimated?: boolean;
+  cacheLines?: readonly string[];
+}): ContextUsagePresentation {
+  const normalizedTokens = Math.max(0, params.sessionTokens);
+  if (
+    typeof params.contextWindow !== "number" ||
+    !Number.isFinite(params.contextWindow) ||
+    params.contextWindow <= 0 ||
+    normalizedTokens <= 0
+  ) {
+    return {
+      text: "",
+      title: t("Context window usage unavailable"),
+      label: t("Context window:"),
+      summary: t("Usage unavailable"),
+      detail: t("Send a message to measure usage"),
+      warning: false,
+    };
+  }
+  const percentage = Math.max(
+    0,
+    Math.min(100, Math.round((normalizedTokens / params.contextWindow) * 100)),
+  );
+  const prefix = params.estimated
+    ? t("Estimated active context window usage")
+    : t("Active context window usage");
+  const title =
+    percentage > 80
+      ? `${prefix}: ${formatTokenCount(normalizedTokens)} / ${formatTokenCount(params.contextWindow)} input tokens — approaching limit, run /compact`
+      : `${prefix}: ${formatTokenCount(normalizedTokens)} / ${formatTokenCount(params.contextWindow)} input tokens`;
+  return {
+    text: `${formatTokenCount(normalizedTokens)} / ${formatTokenCount(params.contextWindow)} (${percentage}%)`,
+    title: params.cacheLines?.length
+      ? `${title}\n${params.cacheLines.join("\n")}`
+      : title,
+    label: t("Context window:"),
+    summary: `${percentage}% ${t("used")} (${100 - percentage}% ${t("left")})`,
+    detail: `${formatTokenCount(normalizedTokens)} / ${formatTokenCount(params.contextWindow)} ${t("tokens used")}`,
+    warning: percentage > 80,
+  };
+}
+
+export function setTokenUsage(
+  el: HTMLElement,
+  sessionTokens: number,
+  contextWindow?: number,
+  gaugeEl?: HTMLElement | null,
+  options: {
+    estimated?: boolean;
+    cacheReadTokens?: number;
+    cacheWriteTokens?: number;
+    cacheMissTokens?: number;
+    cacheHitRatio?: number;
+    cacheProvider?: string;
+  } = {},
+): void {
+  if (
+    typeof options.cacheHitRatio === "number" &&
+    Number.isFinite(options.cacheHitRatio)
+  ) {
+    const percent = Math.round(
+      Math.max(0, Math.min(1, options.cacheHitRatio)) * 100,
+    );
+    el.dataset.cache = `${t("Cache hit")} ${percent}%`;
+  } else {
+    delete el.dataset.cache;
+  }
+  const normalizedTokens = Math.max(0, sessionTokens);
+  if (
+    typeof contextWindow === "number" &&
+    Number.isFinite(contextWindow) &&
+    contextWindow > 0 &&
+    normalizedTokens > 0
+  ) {
+    const percentage = Math.max(
+      0,
+      Math.min(100, Math.round((normalizedTokens / contextWindow) * 100)),
+    );
+    const cacheLines: string[] = [];
+    if (
+      typeof options.cacheReadTokens === "number" &&
+      options.cacheReadTokens > 0
+    ) {
+      const provider = options.cacheProvider ? `${options.cacheProvider} ` : "";
+      cacheLines.push(
+        `${provider}cache read: ${formatTokenCount(options.cacheReadTokens)} input tokens`,
+      );
+    }
+    if (
+      typeof options.cacheMissTokens === "number" &&
+      options.cacheMissTokens > 0
+    ) {
+      cacheLines.push(
+        `Cache miss: ${formatTokenCount(options.cacheMissTokens)} input tokens`,
+      );
+    }
+    if (
+      typeof options.cacheWriteTokens === "number" &&
+      options.cacheWriteTokens > 0
+    ) {
+      cacheLines.push(
+        `Cache write: ${formatTokenCount(options.cacheWriteTokens)} input tokens`,
+      );
+    }
+    if (
+      typeof options.cacheHitRatio === "number" &&
+      Number.isFinite(options.cacheHitRatio)
+    ) {
+      cacheLines.push(
+        `Cache hit ratio: ${Math.round(options.cacheHitRatio * 100)}%`,
+      );
+    }
+    const presentation = buildContextUsagePresentation({
+      sessionTokens: normalizedTokens,
+      contextWindow,
+      estimated: options.estimated,
+      cacheLines,
+    });
+    el.textContent = presentation.text;
+    el.title = presentation.title;
+    el.dataset.label = presentation.label;
+    el.dataset.summary = presentation.summary;
+    el.dataset.detail = presentation.detail;
+    el.dataset.warning = presentation.warning ? "true" : "false";
+    el.style.display = "";
+    if (gaugeEl) {
+      gaugeEl.style.display = "inline-block";
+      gaugeEl.style.background = `conic-gradient(${percentage > 80 ? "#f39c12" : "var(--fill-secondary, #7c7c7c)"} ${percentage * 3.6}deg, color-mix(in srgb, var(--fill-secondary, #7c7c7c) 22%, transparent) 0deg)`;
+      gaugeEl.dataset.warning = presentation.warning ? "true" : "false";
+      gaugeEl.title = presentation.title;
+      gaugeEl.setAttribute("aria-label", presentation.title);
+    }
+    return;
+  }
+  const presentation = buildContextUsagePresentation({
+    sessionTokens: normalizedTokens,
+    contextWindow,
+    estimated: options.estimated,
+  });
+  el.textContent = presentation.text;
+  el.title = presentation.title;
+  el.dataset.label = presentation.label;
+  el.dataset.summary = presentation.summary;
+  el.dataset.detail = presentation.detail;
+  delete el.dataset.warning;
+  delete el.dataset.cache;
+  el.style.display = "";
+  if (gaugeEl) {
+    gaugeEl.style.display = "inline-block";
+    gaugeEl.style.background =
+      "color-mix(in srgb, var(--fill-secondary, #7c7c7c) 45%, transparent)";
+    delete gaugeEl.dataset.warning;
+    gaugeEl.title = presentation.title;
+    gaugeEl.setAttribute("aria-label", presentation.title);
+  }
 }
 
 export function clampNumber(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
+export function getCurrentLocalTimestamp(): string {
+  return new Intl.DateTimeFormat("en-US", {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    month: "2-digit",
+    day: "2-digit",
+    year: "numeric",
+    hour12: false,
+  }).format(new Date());
+}
+
+// Range.compareBoundaryPoints modes (the Range global is not always in scope).
+const RANGE_START_TO_START = 0;
+const RANGE_START_TO_END = 1;
+const RANGE_END_TO_END = 2;
+const RANGE_END_TO_START = 3;
+
 /**
- * Extract the selected text within a bubble, replacing KaTeX-rendered math
- * with its original LaTeX source wrapped in `$...$` (inline) or `$$...$$`
- * (display).
+ * Clones one selected range into a detached box, with UI chrome removed.
+ * A range that sits inside one code block gets a code wrapper, because the
+ * clone holds only text.
+ */
+function cloneRangeForMarkdown(
+  doc: Document,
+  container: HTMLElement,
+  range: Range,
+): HTMLElement {
+  const box = doc.createElement("div");
+  const host = range.commonAncestorContainer;
+  const hostEl = (
+    host.nodeType === 1 ? host : host.parentNode
+  ) as Element | null;
+  const codeBody = hostEl?.closest?.(".llm-codeblock-body, pre");
+  const fragment = range.cloneContents();
+  if (codeBody && container.contains(codeBody)) {
+    const source = codeBody
+      .closest(".llm-copyable")
+      ?.getAttribute("data-llm-copy-source");
+    const pre = doc.createElement("pre");
+    pre.appendChild(fragment);
+    const lang = codeBody
+      .closest("[data-code-lang]")
+      ?.getAttribute("data-code-lang");
+    if (lang) pre.setAttribute("data-code-lang", lang);
+    if (source) {
+      const wrap = doc.createElement("div");
+      wrap.className = "llm-copyable llm-copyable-code";
+      wrap.setAttribute("data-llm-copy-source", source);
+      wrap.appendChild(pre);
+      box.appendChild(wrap);
+    } else {
+      box.appendChild(pre);
+    }
+  } else {
+    box.appendChild(fragment);
+  }
+  stripSelectionChrome(box);
+  return box;
+}
+
+/**
+ * Extract the selected part of a bubble as Markdown. Gecko splits one visible
+ * selection into several ranges around nodes that cannot be selected (such as
+ * a code block's hover bar), so every range is read. Neighbouring ranges with
+ * only chrome between them become one segment; other gaps become a blank line.
+ * KaTeX-rendered math returns as its LaTeX source.
  */
 export function getSelectedTextWithinBubble(
   doc: Document,
@@ -344,35 +697,61 @@ export function getSelectedTextWithinBubble(
   }
 
   try {
-    const range = selection.getRangeAt(0);
-    const fragment = range.cloneContents();
-    const temp = doc.createElement("div");
-    temp.appendChild(fragment);
-
-    const katexEls = Array.from(temp.querySelectorAll(".katex")) as Element[];
-    for (const el of katexEls) {
-      const ann = el.querySelector('annotation[encoding="application/x-tex"]');
-      if (ann) {
-        const latex = (ann.textContent || "").trim();
-        const mathEl = ann.closest("math");
-        const isDisplay = mathEl?.getAttribute("display") === "block";
-        el.replaceWith(
-          doc.createTextNode(isDisplay ? `$$${latex}$$` : `$${latex}$`),
-        );
+    const bounds = doc.createRange();
+    bounds.selectNodeContents(container);
+    const ranges: Range[] = [];
+    for (let i = 0; i < selection.rangeCount; i++) {
+      const range = selection.getRangeAt(i).cloneRange();
+      if (range.collapsed) continue;
+      // Skip ranges outside the bubble; clip the others to it.
+      if (
+        range.compareBoundaryPoints(RANGE_END_TO_START, bounds) >= 0 ||
+        range.compareBoundaryPoints(RANGE_START_TO_END, bounds) <= 0
+      ) {
         continue;
       }
-      const mathml = el.querySelector(".katex-mathml");
-      if (mathml) mathml.remove();
+      if (range.compareBoundaryPoints(RANGE_START_TO_START, bounds) < 0) {
+        range.setStart(bounds.startContainer, bounds.startOffset);
+      }
+      if (range.compareBoundaryPoints(RANGE_END_TO_END, bounds) > 0) {
+        range.setEnd(bounds.endContainer, bounds.endOffset);
+      }
+      if (!range.collapsed) ranges.push(range);
+    }
+    ranges.sort((a, b) => a.compareBoundaryPoints(RANGE_START_TO_START, b));
+
+    const segments: Range[] = [];
+    for (const range of ranges) {
+      const prev = segments[segments.length - 1];
+      if (prev) {
+        const gap = doc.createRange();
+        gap.setStart(prev.endContainer, prev.endOffset);
+        if (range.compareBoundaryPoints(RANGE_START_TO_START, prev) >= 0) {
+          gap.setEnd(range.startContainer, range.startOffset);
+        }
+        const probe = doc.createElement("div");
+        probe.appendChild(gap.cloneContents());
+        stripSelectionChrome(probe);
+        if (!(probe.textContent || "").trim()) {
+          if (range.compareBoundaryPoints(RANGE_END_TO_END, prev) > 0) {
+            prev.setEnd(range.endContainer, range.endOffset);
+          }
+          continue;
+        }
+      }
+      segments.push(range);
     }
 
-    const strayMathml = Array.from(
-      temp.querySelectorAll(".katex-mathml"),
-    ) as Element[];
-    for (const el of strayMathml) el.remove();
-
-    return sanitizeText(temp.textContent || "").trim();
+    const parts = segments
+      .map((range) =>
+        selectionFragmentToMarkdown(
+          cloneRangeForMarkdown(doc, container, range),
+        ),
+      )
+      .filter(Boolean);
+    return sanitizeText(parts.join("\n\n").replace(/\n{3,}/g, "\n\n")).trim();
   } catch (err) {
-    ztoolkit.log("LLM: Selected text extraction failed:", err);
+    appLogger.warn("LLM: Selected text extraction failed:", err);
     return "";
   }
 }

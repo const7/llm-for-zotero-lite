@@ -1,0 +1,1911 @@
+import { appLogger } from "../../core/logging";
+import {
+  normalizeFigureCropRegion,
+  type FigureCropRegion,
+} from "../../shared/answerFigureRecipes";
+import {
+  ensureAttachmentBlobFromPath,
+  persistAttachmentBlob,
+} from "../../services/attachmentStorage";
+import {
+  getActiveReaderForSelectedTab,
+  getLastKnownSelectedTabId,
+  selectZoteroTab,
+} from "../../services/pdf/zoteroReaderTabs";
+import {
+  PDF_PAGE_MODEL_RENDER_SCALE,
+  capturePdfPageToBytes,
+} from "../../services/pdf/pdfJsPageRenderer";
+import type { PaperContextRef } from "../../shared/types";
+import {
+  warmPageTextCache,
+  warmPageTextCacheForAttachment,
+} from "../../services/pdf/livePdfSelectionLocator";
+import type {
+  PdfFigureCandidateSource,
+  PdfFigureRect,
+} from "../../services/pdf/pdfFigureGeometry";
+import {
+  getPdfFigureCropImageDirForCacheDir,
+  type ExtractedPdfFigure,
+  type ExpectedPdfFigure,
+} from "../../services/pdf/pdfFigureCropCache";
+import type { AgentRuntimeRequest, AgentToolArtifact } from "../types";
+import { PdfService, resolveContextItemFromPaperContext } from "./pdfService";
+import { ZoteroGateway } from "./zoteroGateway";
+import { findAttachment } from "../tools/shared";
+import { fileUrlToPath, joinLocalPath } from "../../utils/localPath";
+import {
+  resolvePdfFigureExtractionRuntime,
+  resolveSystemPdfFigurePdftoppmPath as resolvePdftoppmPath,
+  resolvePdfFigureRegionPdftoppmPath,
+  type PdfFigureExtractionRuntime,
+} from "./pdfFigureRuntimeService";
+import { collapseWhitespace, positiveIntOrUndefined } from "../../core/values";
+import {
+  getCloneInto,
+  getPdfRenderWindow,
+  getPdfViewerApplication,
+  getReaderDocument,
+  type WindowConstructors,
+  unwrapWrappedJsObject,
+} from "../../services/pdf/pdfPageCapture";
+
+export type PdfFigureHeadlessCropResult = {
+  bytes: Uint8Array;
+  rect: PdfFigureRect;
+  dpi: number;
+  warnings: string[];
+};
+
+type PdfFigurePageSize = {
+  width: number;
+  height: number;
+};
+
+const HEADLESS_FIGURE_CROP_DPI = 216;
+
+export type PdfVisualMode = "general" | "figure" | "equation";
+
+export type ParsedPageSelection = {
+  pageIndexes: number[];
+  displayValue: string;
+};
+
+export type ResolvedPdfTarget = {
+  source: "library" | "upload";
+  title: string;
+  mimeType: string;
+  storedPath: string;
+  paperContext?: PaperContextRef;
+  contextItemId?: number;
+  itemId?: number;
+  attachmentId?: string;
+  attachmentName?: string;
+};
+
+export type PdfPageCandidate = {
+  pageIndex: number;
+  pageLabel: string;
+  score: number;
+  reason: string;
+  excerpt?: string;
+};
+
+type ResolvePdfTargetInput = {
+  paperContext?: PaperContextRef;
+  itemId?: number;
+  contextItemId?: number;
+  attachmentId?: string;
+  name?: string;
+};
+
+type SearchPdfPagesParams = ResolvePdfTargetInput & {
+  request: AgentRuntimeRequest;
+  question: string;
+  pages?: number[];
+  mode?: PdfVisualMode;
+  topK?: number;
+};
+
+type PreparePdfPagesParams = ResolvePdfTargetInput & {
+  request: AgentRuntimeRequest;
+  pages: number[];
+  neighborPages?: number;
+};
+
+type PreparePdfFileParams = ResolvePdfTargetInput & {
+  request: AgentRuntimeRequest;
+};
+
+/** Which figures or tables a figure read targets, resolved from the call. */
+export type PdfFigureSelection = {
+  labels: string[];
+  includeSupplementary: boolean;
+  kind: "figures" | "tables" | "both";
+};
+
+export type SourcePdfFigureExtractionParams = ResolvePdfTargetInput & {
+  request: AgentRuntimeRequest;
+  paperContext?: PaperContextRef;
+  figureCacheDir: string;
+  mineruCacheDir?: string;
+  query: string;
+  selection: PdfFigureSelection;
+  pages?: number[];
+  dpi?: number;
+};
+
+export type SourcePdfFigureExtractionResult = {
+  figures: ExtractedPdfFigure[];
+  expectedFigures: ExpectedPdfFigure[];
+  missingFigures: ExpectedPdfFigure[];
+  warnings: string[];
+};
+
+/**
+ * Every page of a range from 1, in order. No cap: a read too large for the
+ * context returns its page map, as a page list given as an array does.
+ */
+function expandPageRange(
+  start: number,
+  end: number,
+  pushPage: (pageNumber: number) => void,
+): void {
+  const lower = Math.max(1, Math.min(start, end));
+  const upper = Math.max(lower, Math.max(start, end));
+  for (let page = lower; page <= upper; page += 1) {
+    pushPage(page);
+  }
+}
+
+/** A page number from 1, or a range of them (hyphen or dash). */
+const BARE_PAGE_TOKEN = /^(\d+)(?:\s*[-–—]\s*(\d+))?$/;
+
+/**
+ * Pages written as bare numbers, as a tool argument gives them: "4",
+ * "4-5" (hyphen or dash), "4, 5", or a comma list of those. Null for any
+ * other text, or for a page 0.
+ */
+function parseBarePageList(text: string): ParsedPageSelection | null {
+  const tokens = collapseWhitespace(text)
+    .split(",")
+    .map((token) => token.trim());
+  if (!tokens.length || tokens.some((token) => !BARE_PAGE_TOKEN.test(token)))
+    return null;
+  const pages = new Set<number>();
+  for (const token of tokens) {
+    const [, from, to] = token.match(BARE_PAGE_TOKEN)!;
+    const start = Number.parseInt(from, 10);
+    const end = to === undefined ? start : Number.parseInt(to, 10);
+    if (start < 1 || end < 1) return null;
+    expandPageRange(start, end, (page) => pages.add(page - 1));
+  }
+  const pageIndexes = Array.from(pages).sort((left, right) => left - right);
+  return {
+    pageIndexes,
+    displayValue: formatPageSelectionValue(pageIndexes),
+  };
+}
+
+function extractNumericPageRanges(text: string): number[] {
+  const normalized = collapseWhitespace(text).toLowerCase();
+  if (!normalized) return [];
+  const out: number[] = [];
+  const seen = new Set<number>();
+  const patterns = [
+    /\bpages?\s+([0-9][0-9,\s\-–toand]*)/gi,
+    /\bpp?\.?\s*([0-9][0-9,\s\-–toand]*)/gi,
+    /\bp\s*([0-9]+)\b/gi,
+  ];
+  const pushPage = (pageNumber: number) => {
+    const normalizedPage = Math.max(1, Math.floor(pageNumber));
+    if (seen.has(normalizedPage)) return;
+    seen.add(normalizedPage);
+    out.push(normalizedPage - 1);
+  };
+  const expandToken = (token: string) => {
+    const rangeMatch = token.match(/(\d+)\s*(?:-|–|to)\s*(\d+)/i);
+    if (rangeMatch) {
+      const start = Number.parseInt(rangeMatch[1], 10);
+      const end = Number.parseInt(rangeMatch[2], 10);
+      if (Number.isFinite(start) && Number.isFinite(end)) {
+        expandPageRange(start, end, pushPage);
+      }
+      return;
+    }
+    const single = Number.parseInt(token, 10);
+    if (Number.isFinite(single)) pushPage(single);
+  };
+  for (const pattern of patterns) {
+    let match: RegExpExecArray | null;
+    while ((match = pattern.exec(normalized))) {
+      const raw = match[1] || "";
+      raw
+        .split(/\s*(?:,|and)\s*/i)
+        .map((entry) => entry.trim())
+        .filter(Boolean)
+        .forEach(expandToken);
+    }
+  }
+  return out.sort((left, right) => left - right);
+}
+
+export function parsePageSelectionText(
+  text: string | undefined,
+): ParsedPageSelection | null {
+  const pageIndexes = extractNumericPageRanges(text || "");
+  if (!pageIndexes.length) return null;
+  return {
+    pageIndexes,
+    displayValue: formatPageSelectionValue(pageIndexes),
+  };
+}
+
+/**
+ * Pages a tool argument names, as 0-based indexes: page numbers from 1 as
+ * an array, a number, bare text ("4", "4-5", "4, 5"), or text with a page
+ * prefix ("pages 4-5", "pp. 4-5"). Null when it names none.
+ */
+export function parsePageSelectionValue(
+  value: unknown,
+): ParsedPageSelection | null {
+  if (Array.isArray(value)) {
+    const pageIndexes = value
+      .map((entry) => positiveIntOrUndefined(entry))
+      .filter((entry): entry is number => Number.isFinite(entry))
+      .map((entry) => Math.max(0, entry - 1));
+    if (!pageIndexes.length) return null;
+    const unique = Array.from(new Set(pageIndexes)).sort(
+      (left, right) => left - right,
+    );
+    return {
+      pageIndexes: unique,
+      displayValue: formatPageSelectionValue(unique),
+    };
+  }
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return {
+      pageIndexes: [Math.max(0, Math.floor(value) - 1)],
+      displayValue: `p${Math.max(1, Math.floor(value))}`,
+    };
+  }
+  if (typeof value !== "string") return null;
+  return parseBarePageList(value) ?? parsePageSelectionText(value);
+}
+
+export function formatPageSelectionValue(pageIndexes: number[]): string {
+  const normalized = Array.from(new Set(pageIndexes))
+    .filter((entry) => Number.isFinite(entry) && entry >= 0)
+    .sort((left, right) => left - right);
+  if (!normalized.length) return "";
+  const segments: string[] = [];
+  let rangeStart = normalized[0];
+  let previous = normalized[0];
+  const flush = () => {
+    if (rangeStart === previous) {
+      segments.push(`${rangeStart + 1}`);
+      return;
+    }
+    segments.push(`${rangeStart + 1}-${previous + 1}`);
+  };
+  for (let index = 1; index < normalized.length; index += 1) {
+    const current = normalized[index];
+    if (current === previous + 1) {
+      previous = current;
+      continue;
+    }
+    flush();
+    rangeStart = current;
+    previous = current;
+  }
+  flush();
+  return `p${segments.join(", p")}`;
+}
+
+function extractSearchTokens(text: string): string[] {
+  return collapseWhitespace(text)
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/)
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length >= 3);
+}
+
+function getPageLabel(pageIndex: number, pageLabel?: string): string {
+  const trimmed = collapseWhitespace(pageLabel);
+  return trimmed || `${pageIndex + 1}`;
+}
+
+function isPdfAttachment(item: Zotero.Item | null | undefined): boolean {
+  return Boolean(
+    item &&
+    item.isAttachment?.() &&
+    item.attachmentContentType === "application/pdf",
+  );
+}
+
+function getPdfPath(item: Zotero.Item | null | undefined): string {
+  if (!item) return "";
+  const directPath =
+    typeof (item as { getFilePath?: () => string | undefined }).getFilePath ===
+    "function"
+      ? collapseWhitespace(
+          (item as { getFilePath?: () => string | undefined }).getFilePath?.(),
+        )
+      : "";
+  if (directPath) return directPath;
+  const fallbackPath = collapseWhitespace(
+    (item as unknown as { attachmentPath?: string }).attachmentPath,
+  );
+  return fallbackPath;
+}
+
+function getFirstPdfAttachment(
+  item: Zotero.Item | null | undefined,
+): Zotero.Item | null {
+  const candidate = item || null;
+  if (isPdfAttachment(candidate)) return candidate;
+  if (!candidate || !candidate.isRegularItem?.()) return null;
+  const attachmentIds = candidate.getAttachments?.() || [];
+  for (const attachmentId of attachmentIds) {
+    const attachment = Zotero.Items.get(attachmentId) || null;
+    if (isPdfAttachment(attachment)) return attachment;
+  }
+  return null;
+}
+
+function getReaderItemId(reader: any): number {
+  const raw = Number(reader?._item?.id || reader?.itemID || 0);
+  return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0;
+}
+
+async function waitForReaderForItem(targetItemId: number): Promise<any | null> {
+  const normalizedTargetItemId = Math.floor(targetItemId);
+  const startedAt = Date.now();
+  while (Date.now() - startedAt < 2200) {
+    const activeReader = getActiveReaderForSelectedTab();
+    if (getReaderItemId(activeReader) === normalizedTargetItemId) {
+      return activeReader;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  return null;
+}
+
+async function navigateReaderToPage(
+  reader: any,
+  pageIndex: number,
+  pageLabel?: string,
+): Promise<boolean> {
+  if (typeof reader?.navigate !== "function") return false;
+  const normalizedPageIndex = Math.max(0, Math.floor(pageIndex));
+  const normalizedPageLabel = collapseWhitespace(pageLabel);
+  try {
+    await reader.navigate(
+      normalizedPageLabel
+        ? { pageIndex: normalizedPageIndex, pageLabel: normalizedPageLabel }
+        : { pageIndex: normalizedPageIndex },
+    );
+    return true;
+  } catch (_error) {
+    try {
+      await reader.navigate({ pageIndex: normalizedPageIndex });
+      return true;
+    } catch (_nextError) {
+      void _nextError;
+      return false;
+    }
+  }
+}
+
+/** Where to open a reader: a page, or one annotation by its key. */
+export type ReaderOpenLocation = {
+  pageIndex?: number;
+  pageLabel?: string;
+  annotationKey?: string;
+};
+
+/**
+ * The `Zotero.Reader` location object for a requested location.
+ *
+ * Zotero's reader selects an annotation by `annotationID`, which holds the
+ * annotation item's key. The `annotationKey` field in zotero-types is not read
+ * by the reader (checked in a real reader, W5-A).
+ */
+function toReaderApiLocation(
+  location: ReaderOpenLocation,
+): _ZoteroTypes.Reader.Location | undefined {
+  if (location.annotationKey) {
+    return {
+      annotationID: location.annotationKey,
+    } as unknown as _ZoteroTypes.Reader.Location;
+  }
+  const pageLabel = collapseWhitespace(location.pageLabel);
+  if (location.pageIndex !== undefined) {
+    return {
+      pageIndex: Math.max(0, Math.floor(location.pageIndex)),
+      ...(pageLabel ? { pageLabel } : {}),
+    };
+  }
+  return pageLabel ? { pageLabel } : undefined;
+}
+
+async function navigateReaderToLocation(
+  reader: any,
+  location: ReaderOpenLocation,
+): Promise<boolean> {
+  if (location.pageIndex !== undefined) {
+    return navigateReaderToPage(reader, location.pageIndex, location.pageLabel);
+  }
+  const apiLocation = toReaderApiLocation(location);
+  if (!apiLocation || typeof reader?.navigate !== "function") return false;
+  try {
+    await reader.navigate(apiLocation);
+    return true;
+  } catch (_error) {
+    void _error;
+    return false;
+  }
+}
+
+export async function openReaderForItem(
+  targetItemId: number,
+  location?: ReaderOpenLocation,
+): Promise<any | null> {
+  const activeReader = getActiveReaderForSelectedTab();
+  if (getReaderItemId(activeReader) === Math.floor(targetItemId)) {
+    if (location) {
+      await navigateReaderToLocation(activeReader, location);
+    }
+    return activeReader;
+  }
+  const readerApi = Zotero.Reader as
+    | {
+        open?: (
+          itemID: number,
+          location?: _ZoteroTypes.Reader.Location,
+        ) => Promise<void | _ZoteroTypes.ReaderInstance>;
+      }
+    | undefined;
+  if (typeof readerApi?.open === "function") {
+    const opened = await readerApi.open(
+      Math.floor(targetItemId),
+      location ? toReaderApiLocation(location) : undefined,
+    );
+    if (opened) return opened;
+  }
+  const waited = await waitForReaderForItem(targetItemId);
+  if (waited && location) {
+    await navigateReaderToLocation(waited, location);
+  }
+  return waited;
+}
+
+/**
+ * The PDF's page count from Zotero's PDF worker, which parses the file (the
+ * extraction stops after page 1). Null when the worker cannot tell, or when
+ * it has not answered within `timeoutMs`: the worker runs one job at a time,
+ * so a long extraction ahead of this one would otherwise delay the reader.
+ */
+export async function getPdfAttachmentPageCount(
+  attachmentId: number,
+  timeoutMs = 1500,
+): Promise<number | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const worker = (
+      Zotero as unknown as {
+        PDFWorker?: {
+          getFullText?: (
+            itemID: number,
+            maxPages: number,
+            isPriority?: boolean,
+          ) => Promise<{ totalPages?: number } | null>;
+        };
+      }
+    ).PDFWorker;
+    const pending = worker?.getFullText?.(Math.floor(attachmentId), 1, true);
+    if (!pending) return null;
+    const result = await Promise.race([
+      pending,
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), timeoutMs);
+      }),
+    ]);
+    const total = Number(result?.totalPages);
+    return Number.isFinite(total) && total > 0 ? Math.floor(total) : null;
+  } catch (_error) {
+    void _error;
+    return null;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+/**
+ * Waits for the reader to show the page labelled `expected`, as the viewer
+ * names it (its page label, or the page number when the PDF has no labels).
+ * `shown` is the label on screen at the end, empty when the PDF never loaded.
+ */
+export async function waitForReaderPageLabel(
+  reader: any,
+  expected: string,
+  timeoutMs = 3000,
+): Promise<{ verified: boolean; shown: string }> {
+  const wanted = collapseWhitespace(expected);
+  const startedAt = Date.now();
+  let shown = "";
+  do {
+    const viewer = getPdfViewerApplication(reader)?.pdfViewer;
+    if (viewer && Number(viewer.pagesCount) > 0) {
+      shown = collapseWhitespace(
+        viewer.currentPageLabel ?? String(viewer.currentPageNumber),
+      );
+      if (shown === wanted) return { verified: true, shown };
+    }
+    await new Promise((resolve) => setTimeout(resolve, 60));
+  } while (Date.now() - startedAt < timeoutMs);
+  return { verified: false, shown };
+}
+
+/**
+ * Switch back to the library/note tab after a PDF inspection.
+ *
+ * Uses selectZoteroTab from contextResolution which has robust fallback
+ * discovery for the Zotero.Tabs object (the same mechanism that powers
+ * getActiveReaderForSelectedTab).
+ *
+ * Zotero's reader lifecycle fires markAsLoaded → Tabs.select async after
+ * Reader.open() resolves. We schedule retries to win the race.
+ */
+function restoreNonReaderTab(savedTabId: string | number | null): void {
+  // savedTabId is captured before the PDF operation opens a reader tab.
+  // Falls back to "zotero-pane" (library tab) if no ID was available.
+  const targetTabId = savedTabId || "zotero-pane";
+  appLogger.debug(
+    `[LLM] restoreNonReaderTab: target="${targetTabId}" (saved=${savedTabId ?? "null"})`,
+  );
+  const doRestore = (label: string) => {
+    const ok = selectZoteroTab(targetTabId);
+    if (!ok) {
+      appLogger.warn(
+        `[LLM] restoreNonReaderTab(${label}): selectZoteroTab("${targetTabId}") failed`,
+      );
+    }
+  };
+  doRestore("immediate");
+  setTimeout(() => doRestore("deferred-500ms"), 500);
+  setTimeout(() => doRestore("deferred-1500ms"), 1500);
+  setTimeout(() => doRestore("deferred-3000ms"), 3000);
+}
+
+async function waitForPdfDocument(
+  reader: any,
+  timeoutMs = 2200,
+): Promise<any | null> {
+  const startedAt = Date.now();
+  while (Date.now() - startedAt < timeoutMs) {
+    const app = getPdfViewerApplication(reader);
+    if (app?.pdfDocument) return app;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  return null;
+}
+
+async function pathExists(path: string): Promise<boolean> {
+  const io = (globalThis as any).IOUtils;
+  if (io?.exists) {
+    try {
+      return Boolean(await io.exists(path));
+    } catch {
+      return false;
+    }
+  }
+  if (io?.stat) {
+    try {
+      await io.stat(path);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+async function loadSubprocessModule(): Promise<any | null> {
+  const CU = (globalThis as any).ChromeUtils;
+  if (CU?.importESModule) {
+    try {
+      const mod = CU.importESModule(
+        "resource://gre/modules/Subprocess.sys.mjs",
+      );
+      return mod.Subprocess || mod.default || mod;
+    } catch {
+      // Try the legacy module next.
+    }
+  }
+  if (CU?.import) {
+    try {
+      const mod = CU.import("resource://gre/modules/Subprocess.jsm");
+      return mod.Subprocess || mod;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+async function drainSubprocessPipe(pipe: any): Promise<string> {
+  if (!pipe?.readString) return "";
+  let result = "";
+  try {
+    while (true) {
+      const chunk = await pipe.readString();
+      if (!chunk) break;
+      result += chunk;
+    }
+  } catch {
+    // Pipe closed.
+  }
+  return result;
+}
+
+function getTempRoot(): string {
+  const pathUtils = (globalThis as any).PathUtils;
+  const fromPathUtils = collapseWhitespace(pathUtils?.tempDir);
+  if (fromPathUtils) return fromPathUtils;
+  const components = (globalThis as any).Components;
+  try {
+    const tempDir = (globalThis as any).Services?.dirsvc?.get(
+      "TmpD",
+      components?.interfaces?.nsIFile,
+    )?.path;
+    const normalized = collapseWhitespace(tempDir);
+    if (normalized) return normalized;
+  } catch {
+    // Fall through to POSIX temp.
+  }
+  return "/tmp";
+}
+
+async function makeTempDirectory(prefix: string): Promise<string> {
+  const io = (globalThis as any).IOUtils;
+  if (!io?.makeDirectory) {
+    throw new Error("IOUtils.makeDirectory is not available");
+  }
+  const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const dir = joinLocalPath(getTempRoot(), `${prefix}-${suffix}`);
+  await io.makeDirectory(dir, {
+    createAncestors: true,
+    ignoreExisting: false,
+  });
+  return dir;
+}
+
+async function readUtf8File(path: string): Promise<string> {
+  const io = (globalThis as any).IOUtils;
+  if (!io?.read) {
+    throw new Error("IOUtils file reading is not available");
+  }
+  const data = await io.read(path);
+  const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+  return new TextDecoder("utf-8").decode(bytes);
+}
+
+async function writeUtf8File(path: string, text: string): Promise<void> {
+  const io = (globalThis as any).IOUtils;
+  if (!io?.write) {
+    throw new Error("IOUtils file writing is not available");
+  }
+  await io.write(path, new TextEncoder().encode(text));
+}
+
+export function resolveAddonRootUri(): string {
+  const direct = collapseWhitespace((globalThis as any).rootURI);
+  if (direct) return direct;
+  const sandboxObject = collapseWhitespace(
+    (globalThis as any)._globalThis?.rootURI,
+  );
+  if (sandboxObject) return sandboxObject;
+  try {
+    if (typeof _globalThis !== "undefined") {
+      const sandboxGlobal = collapseWhitespace(_globalThis?.rootURI);
+      if (sandboxGlobal) return sandboxGlobal;
+    }
+  } catch {
+    // Fall through to the rootURI global.
+  }
+  try {
+    if (typeof rootURI !== "undefined") {
+      const rootGlobal = collapseWhitespace(rootURI);
+      if (rootGlobal) return rootGlobal;
+    }
+  } catch {
+    // The rootURI global is only present in Zotero's plugin sandbox.
+  }
+  return "";
+}
+
+function getAddonRootUri(): string {
+  return resolveAddonRootUri();
+}
+
+async function materializePackagedFigureExtractorScript(): Promise<{
+  scriptPath: string;
+  cleanupDir?: string;
+}> {
+  const rootUri = getAddonRootUri();
+  if (rootUri && /^file:/i.test(rootUri)) {
+    const rootPath = fileUrlToPath(rootUri);
+    if (rootPath) {
+      const scriptPath = joinLocalPath(
+        rootPath,
+        "scripts",
+        "pdf_figure_extract.py",
+      );
+      if (await pathExists(scriptPath)) {
+        return { scriptPath };
+      }
+    }
+  }
+  if (!rootUri) {
+    throw new Error("Could not locate the addon root URI");
+  }
+  const resourceUri = `${rootUri.replace(/\/?$/, "/")}scripts/pdf_figure_extract.py`;
+  const fetcher = (globalThis as any).fetch;
+  if (typeof fetcher !== "function") {
+    throw new Error("fetch is not available to load the packaged extractor");
+  }
+  const response = await fetcher(resourceUri);
+  if (!response?.ok) {
+    throw new Error(`Could not read packaged extractor from ${resourceUri}`);
+  }
+  const scriptText = await response.text();
+  const cleanupDir = await makeTempDirectory("llm-for-zotero-figure-extractor");
+  const scriptPath = joinLocalPath(cleanupDir, "pdf_figure_extract.py");
+  await writeUtf8File(scriptPath, scriptText);
+  return { scriptPath, cleanupDir };
+}
+
+function isPdfFigureCandidateSource(
+  value: unknown,
+): value is PdfFigureCandidateSource {
+  return (
+    value === "pdf-image-object" ||
+    value === "caption-bounded-region" ||
+    value === "rendered-ink" ||
+    value === "pdf-vector-object"
+  );
+}
+
+function rectFromRawFigure(value: unknown): PdfFigureRect {
+  const record =
+    value && typeof value === "object"
+      ? (value as Record<string, unknown>)
+      : {};
+  const left = Number(record.left);
+  const top = Number(record.top);
+  const width = Number(record.width);
+  const height = Number(record.height);
+  return {
+    left: Number.isFinite(left) ? left : 0,
+    top: Number.isFinite(top) ? top : 0,
+    width: Number.isFinite(width) ? width : 0,
+    height: Number.isFinite(height) ? height : 0,
+  };
+}
+
+function normalizeRawExpectedFigures(value: unknown): ExpectedPdfFigure[] {
+  const rawFigures = Array.isArray(value) ? value : [];
+  const figures: ExpectedPdfFigure[] = [];
+  for (const raw of rawFigures) {
+    if (!raw || typeof raw !== "object") continue;
+    const figure = raw as Record<string, unknown>;
+    const label = collapseWhitespace(figure.label);
+    if (!label) continue;
+    const pageNumber = Math.floor(Number(figure.pageNumber));
+    const captionPageNumber = Math.floor(Number(figure.captionPageNumber));
+    const confidence = Number(figure.confidence);
+    figures.push({
+      label,
+      baseLabel: collapseWhitespace(figure.baseLabel) || label,
+      pageNumber: Number.isFinite(pageNumber) ? pageNumber : undefined,
+      captionPageNumber: Number.isFinite(captionPageNumber)
+        ? captionPageNumber
+        : undefined,
+      status: collapseWhitespace(figure.status) || undefined,
+      cropPath: collapseWhitespace(figure.cropPath) || undefined,
+      source: collapseWhitespace(figure.source) || undefined,
+      confidence: Number.isFinite(confidence) ? confidence : undefined,
+    });
+  }
+  return figures;
+}
+
+function normalizeRawFigureExtractionResult(
+  value: unknown,
+): SourcePdfFigureExtractionResult {
+  const record =
+    value && typeof value === "object"
+      ? (value as Record<string, unknown>)
+      : {};
+  const rawFigures = Array.isArray(record.figures) ? record.figures : [];
+  const figures: ExtractedPdfFigure[] = [];
+  for (const raw of rawFigures) {
+    if (!raw || typeof raw !== "object") continue;
+    const figure = raw as Record<string, unknown>;
+    const id = collapseWhitespace(figure.id);
+    const label = collapseWhitespace(figure.label);
+    const cropPath = collapseWhitespace(figure.cropPath);
+    const pageNumber = Math.floor(Number(figure.pageNumber));
+    const confidence = Number(figure.confidence);
+    if (!id || !label || !cropPath || !Number.isFinite(pageNumber)) continue;
+    const source = isPdfFigureCandidateSource(figure.source)
+      ? figure.source
+      : "rendered-ink";
+    const crop = normalizeFigureCropRegion({
+      rect: figure.cropRect,
+      pageSize: figure.pageSize,
+      dpi: figure.renderDpi,
+    });
+    figures.push({
+      id,
+      label,
+      baseLabel: collapseWhitespace(figure.baseLabel) || label,
+      pageNumber,
+      captionPageNumber:
+        Math.floor(Number(figure.captionPageNumber)) || undefined,
+      cropPath,
+      captionText: collapseWhitespace(figure.captionText) || undefined,
+      panelHint: collapseWhitespace(figure.panelHint) || undefined,
+      rect: rectFromRawFigure(figure.rect),
+      ...(crop ? { crop } : {}),
+      confidence: Number.isFinite(confidence) ? confidence : 0,
+      source,
+      warnings: Array.isArray(figure.warnings)
+        ? figure.warnings
+            .map((warning) => collapseWhitespace(warning))
+            .filter(Boolean)
+        : [],
+      mineruImagePaths: [],
+    });
+  }
+  return {
+    figures,
+    expectedFigures: normalizeRawExpectedFigures(record.expectedFigures),
+    missingFigures: normalizeRawExpectedFigures(record.missingFigures),
+    warnings: Array.isArray(record.warnings)
+      ? record.warnings
+          .map((warning) => collapseWhitespace(warning))
+          .filter(Boolean)
+      : [],
+  };
+}
+
+function buildFigureExtractorEnvironment(params: {
+  runtime: PdfFigureExtractionRuntime;
+  workDir: string;
+}): Record<string, string> {
+  const environment: Record<string, string> = {
+    PATH: [
+      params.runtime.popplerBinDir,
+      ...(params.runtime.pathListSeparator === ":"
+        ? ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
+        : []),
+    ].join(params.runtime.pathListSeparator),
+    XDG_CACHE_HOME: params.workDir,
+  };
+  return environment;
+}
+
+async function removeTempDirectory(path: string): Promise<void> {
+  const io = (globalThis as any).IOUtils;
+  try {
+    await io?.remove?.(path, {
+      recursive: true,
+      ignoreAbsent: true,
+    });
+  } catch {
+    // Temporary cleanup failure should not invalidate the crop.
+  }
+}
+
+export class PdfPageService {
+  constructor(
+    private readonly pdfService: PdfService,
+    private readonly zoteroGateway: ZoteroGateway,
+  ) {}
+
+  async extractFiguresFromSourcePdf(
+    params: SourcePdfFigureExtractionParams,
+  ): Promise<SourcePdfFigureExtractionResult> {
+    const target = await this.resolveTarget(params);
+    if (target.source !== "library" || !target.contextItemId) {
+      throw new Error(
+        "Figure extraction is currently supported for Zotero library PDFs.",
+      );
+    }
+    if (!target.storedPath) {
+      throw new Error("Could not resolve the source PDF file path");
+    }
+    const Subprocess = await loadSubprocessModule();
+    if (!Subprocess?.call) {
+      throw new Error("Subprocess is not available for figure extraction");
+    }
+    const materialized = await materializePackagedFigureExtractorScript();
+    const cropDir = getPdfFigureCropImageDirForCacheDir(params.figureCacheDir);
+    const pages = Array.isArray(params.pages)
+      ? params.pages
+          .filter((page) => Number.isFinite(page) && page >= 0)
+          .map((page) => `${Math.floor(page) + 1}`)
+          .join(",")
+      : "";
+    const runExtractor = async (
+      runtime: PdfFigureExtractionRuntime,
+    ): Promise<SourcePdfFigureExtractionResult> => {
+      const workDir = await makeTempDirectory("llm-for-zotero-raw-figures");
+      const jsonOut = joinLocalPath(workDir, "figures.json");
+      try {
+        const args = [
+          materialized.scriptPath,
+          "--pdf",
+          target.storedPath,
+          "--selection",
+          JSON.stringify(params.selection),
+          "--crop-dir",
+          cropDir,
+          "--out",
+          joinLocalPath(workDir, "work"),
+          "--json-out",
+          jsonOut,
+          "--dpi",
+          `${Math.max(72, Math.min(600, Math.floor(params.dpi || 216)))}`,
+          "--attachment-id",
+          `${target.contextItemId}`,
+          "--source-filename",
+          target.attachmentName || target.title || "paper.pdf",
+          "--poppler-bin",
+          runtime.popplerBinDir,
+          "--clean-out",
+        ];
+        if (params.mineruCacheDir) {
+          args.push("--mineru-dir", params.mineruCacheDir);
+        }
+        if (pages) {
+          args.push("--pages", pages);
+        }
+        const proc = await Subprocess.call({
+          command: runtime.pythonPath,
+          arguments: args,
+          stdout: "pipe",
+          stderr: "pipe",
+          environment: buildFigureExtractorEnvironment({ runtime, workDir }),
+          environmentAppend: true,
+        });
+        const [stdout, stderr] = await Promise.all([
+          drainSubprocessPipe(proc.stdout),
+          drainSubprocessPipe(proc.stderr),
+        ]);
+        const { exitCode } = await proc.wait();
+        if (exitCode !== 0) {
+          const message =
+            collapseWhitespace(stderr || stdout) || `exit code ${exitCode}`;
+          throw new Error(
+            `raw source-PDF figure extraction failed: ${message}`,
+          );
+        }
+        const jsonText = await readUtf8File(jsonOut);
+        return normalizeRawFigureExtractionResult(JSON.parse(jsonText));
+      } finally {
+        await removeTempDirectory(workDir);
+      }
+    };
+
+    try {
+      const runtime = await resolvePdfFigureExtractionRuntime();
+      return await runExtractor(runtime);
+    } finally {
+      if (materialized.cleanupDir) {
+        await removeTempDirectory(materialized.cleanupDir);
+      }
+    }
+  }
+
+  async resolveTarget(
+    params: ResolvePdfTargetInput & { request: AgentRuntimeRequest },
+  ): Promise<ResolvedPdfTarget> {
+    if (params.paperContext) {
+      const contextItem = resolveContextItemFromPaperContext(
+        params.paperContext,
+      );
+      const storedPath = getPdfPath(contextItem);
+      if (!contextItem || !storedPath) {
+        throw new Error("Could not resolve the PDF attachment for that paper");
+      }
+      return {
+        source: "library",
+        title: params.paperContext.attachmentTitle || params.paperContext.title,
+        mimeType: "application/pdf",
+        storedPath,
+        paperContext: params.paperContext,
+        contextItemId: contextItem.id,
+        itemId: params.paperContext.itemId,
+        attachmentName:
+          collapseWhitespace(
+            (contextItem as unknown as { attachmentFilename?: string })
+              .attachmentFilename,
+          ) || undefined,
+      };
+    }
+
+    const contextItemById = isPdfAttachment(
+      this.zoteroGateway.getItem(params.contextItemId),
+    )
+      ? (this.zoteroGateway.getItem(params.contextItemId) as Zotero.Item)
+      : null;
+    if (contextItemById) {
+      const paperContext =
+        this.pdfService.getPaperContextForItem(contextItemById);
+      const storedPath = getPdfPath(contextItemById);
+      if (!storedPath) {
+        throw new Error("Could not access the Zotero PDF file path");
+      }
+      return {
+        source: "library",
+        title:
+          paperContext?.attachmentTitle ||
+          paperContext?.title ||
+          contextItemById.getDisplayTitle?.() ||
+          `PDF ${contextItemById.id}`,
+        mimeType: "application/pdf",
+        storedPath,
+        paperContext: paperContext || undefined,
+        contextItemId: contextItemById.id,
+        itemId: paperContext?.itemId,
+        attachmentName:
+          collapseWhitespace(
+            (contextItemById as unknown as { attachmentFilename?: string })
+              .attachmentFilename,
+          ) || undefined,
+      };
+    }
+
+    const bibliographicItem = this.zoteroGateway.resolveMetadataItem({
+      request: params.request,
+      item: this.zoteroGateway.getItem(params.itemId),
+      itemId: params.itemId,
+    });
+    const bibliographicAttachment = getFirstPdfAttachment(bibliographicItem);
+    if (bibliographicAttachment) {
+      const paperContext = this.pdfService.getPaperContextForItem(
+        bibliographicAttachment,
+      );
+      const storedPath = getPdfPath(bibliographicAttachment);
+      if (!storedPath) {
+        throw new Error("Could not access the Zotero PDF file path");
+      }
+      return {
+        source: "library",
+        title:
+          paperContext?.attachmentTitle ||
+          paperContext?.title ||
+          bibliographicAttachment.getDisplayTitle?.() ||
+          `PDF ${bibliographicAttachment.id}`,
+        mimeType: "application/pdf",
+        storedPath,
+        paperContext: paperContext || undefined,
+        contextItemId: bibliographicAttachment.id,
+        itemId: paperContext?.itemId || bibliographicItem?.id,
+        attachmentName:
+          collapseWhitespace(
+            (
+              bibliographicAttachment as unknown as {
+                attachmentFilename?: string;
+              }
+            ).attachmentFilename,
+          ) || undefined,
+      };
+    }
+
+    const uploadedAttachment = findAttachment(params.request.attachments, {
+      attachmentId: params.attachmentId,
+      name: params.name,
+    });
+    if (
+      uploadedAttachment?.storedPath &&
+      uploadedAttachment.category === "pdf"
+    ) {
+      return {
+        source: "upload",
+        title: uploadedAttachment.name,
+        mimeType: uploadedAttachment.mimeType || "application/pdf",
+        storedPath: uploadedAttachment.storedPath,
+        attachmentId: uploadedAttachment.id,
+        attachmentName: uploadedAttachment.name,
+      };
+    }
+
+    const activeItem =
+      this.zoteroGateway.getItem(params.request.activeItemId) || null;
+    const activeContextItem =
+      this.zoteroGateway.getActiveContextItem(activeItem);
+    if (isPdfAttachment(activeContextItem)) {
+      const activePdfItem = activeContextItem as Zotero.Item;
+      const paperContext =
+        this.pdfService.getPaperContextForItem(activeContextItem);
+      const storedPath = getPdfPath(activeContextItem);
+      if (!storedPath) {
+        throw new Error("Could not access the active Zotero PDF file path");
+      }
+      return {
+        source: "library",
+        title:
+          paperContext?.attachmentTitle ||
+          paperContext?.title ||
+          activePdfItem.getDisplayTitle?.() ||
+          `PDF ${activePdfItem.id}`,
+        mimeType: "application/pdf",
+        storedPath,
+        paperContext: paperContext || undefined,
+        contextItemId: activePdfItem.id,
+        itemId: paperContext?.itemId,
+        attachmentName:
+          collapseWhitespace(
+            (activePdfItem as unknown as { attachmentFilename?: string })
+              .attachmentFilename,
+          ) || undefined,
+      };
+    }
+
+    throw new Error(
+      "Could not resolve a PDF target from the current request. Provide a paper context, PDF attachment, or active Zotero PDF.",
+    );
+  }
+
+  async searchPages(params: SearchPdfPagesParams): Promise<{
+    target: ResolvedPdfTarget;
+    pages: PdfPageCandidate[];
+    explicitSelection: boolean;
+  }> {
+    const savedTabId = getLastKnownSelectedTabId();
+    try {
+      const target = await this.resolveTarget(params);
+      const explicitPages =
+        Array.isArray(params.pages) && params.pages.length
+          ? Array.from(new Set(params.pages))
+              .filter((entry) => Number.isFinite(entry) && entry >= 0)
+              .map((entry) => Math.floor(entry))
+              .sort((left, right) => left - right)
+          : [];
+      if (explicitPages.length) {
+        return {
+          target,
+          pages: explicitPages.map((pageIndex) => ({
+            pageIndex,
+            pageLabel: `${pageIndex + 1}`,
+            score: 1,
+            reason: "User requested this page explicitly.",
+          })),
+          explicitSelection: true,
+        };
+      }
+      if (target.source !== "library" || !target.contextItemId) {
+        throw new Error(
+          "Automatic page search currently works with Zotero library PDFs. For uploaded PDFs, use whole-document PDF input on a Responses-capable model or ask for explicit pages.",
+        );
+      }
+      const reader = await openReaderForItem(target.contextItemId);
+      if (!reader) {
+        throw new Error(
+          "Could not open the Zotero PDF reader for this attachment",
+        );
+      }
+      const cache = await warmPageTextCache(reader);
+      const pages = cache?.pages || [];
+      if (!pages.length) {
+        throw new Error("Could not read page text from this PDF");
+      }
+      const tokens = extractSearchTokens(params.question);
+      const mode = params.mode || "general";
+      const scored = pages
+        .map((page) => {
+          const text = collapseWhitespace(page.text).toLowerCase();
+          let score = 0;
+          for (const token of tokens) {
+            if (!token) continue;
+            if (text.includes(token)) score += 2;
+          }
+          if (
+            mode === "figure" &&
+            /\b(fig|figure|panel|diagram|plot|chart)\b/.test(text)
+          ) {
+            score += 3;
+          }
+          if (
+            mode === "equation" &&
+            /\b(eq|equation|theorem|proof|formula)\b/.test(text)
+          ) {
+            score += 3;
+          }
+          if (score <= 0 && page.pageIndex < 2) {
+            score += 0.5;
+          }
+          return {
+            pageIndex: page.pageIndex,
+            pageLabel: getPageLabel(page.pageIndex, page.pageLabel),
+            score,
+            reason:
+              score > 0
+                ? `Matched ${Math.max(1, Math.floor(score / 2))} relevant signal${
+                    score < 3 ? "" : "s"
+                  } from the question.`
+                : "Fallback page because no strong match was found.",
+            excerpt: collapseWhitespace(page.text).slice(0, 220),
+          };
+        })
+        .sort(
+          (left, right) =>
+            right.score - left.score || left.pageIndex - right.pageIndex,
+        );
+      const topK = Math.max(1, Math.min(6, Math.floor(params.topK || 3)));
+      return {
+        target,
+        pages: scored.slice(0, topK),
+        explicitSelection: false,
+      };
+    } finally {
+      restoreNonReaderTab(savedTabId);
+    }
+  }
+
+  async readPageTexts(params: PreparePdfPagesParams): Promise<{
+    target: ResolvedPdfTarget;
+    pages: Array<{
+      pageIndex: number;
+      pageLabel: string;
+      text: string;
+    }>;
+  }> {
+    const target = await this.resolveTarget(params);
+    if (target.source !== "library" || !target.contextItemId) {
+      throw new Error(
+        "Text-only page reads are currently supported for Zotero library PDFs.",
+      );
+    }
+    const basePages = Array.from(new Set(params.pages))
+      .filter((entry) => Number.isFinite(entry) && entry >= 0)
+      .map((entry) => Math.floor(entry))
+      .sort((left, right) => left - right);
+    if (!basePages.length) {
+      throw new Error("At least one PDF page is required");
+    }
+    const neighborPages = Number.isFinite(params.neighborPages)
+      ? Math.max(0, Math.min(1, Math.floor(params.neighborPages as number)))
+      : 0;
+    const allPages = new Set<number>();
+    for (const pageIndex of basePages) {
+      allPages.add(pageIndex);
+      for (let offset = 1; offset <= neighborPages; offset += 1) {
+        allPages.add(Math.max(0, pageIndex - offset));
+        allPages.add(pageIndex + offset);
+      }
+    }
+    const orderedPages = Array.from(allPages).sort(
+      (left, right) => left - right,
+    );
+    const textCache = await warmPageTextCacheForAttachment(
+      target.contextItemId,
+    );
+    const textPages = textCache?.pages || [];
+    if (!textPages.length) {
+      throw new Error("Could not read page text from this PDF");
+    }
+    const textByPageIndex = new Map(
+      textPages.map((page) => [page.pageIndex, page]),
+    );
+    return {
+      target,
+      pages: orderedPages.map((pageIndex) => {
+        const entry = textByPageIndex.get(pageIndex);
+        return {
+          pageIndex,
+          pageLabel: getPageLabel(pageIndex, entry?.pageLabel),
+          text: collapseWhitespace(entry?.text),
+        };
+      }),
+    };
+  }
+
+  async preparePagesForModel(params: PreparePdfPagesParams): Promise<{
+    target: ResolvedPdfTarget;
+    pages: Array<{
+      pageIndex: number;
+      pageLabel: string;
+      imagePath: string;
+      contentHash: string;
+    }>;
+    artifacts: AgentToolArtifact[];
+    pageTexts: Record<number, string>;
+  }> {
+    const savedTabId = getLastKnownSelectedTabId();
+    try {
+      return await this._preparePagesForModelInner(params);
+    } finally {
+      restoreNonReaderTab(savedTabId);
+    }
+  }
+
+  private async _preparePagesForModelInner(
+    params: PreparePdfPagesParams,
+  ): Promise<{
+    target: ResolvedPdfTarget;
+    pages: Array<{
+      pageIndex: number;
+      pageLabel: string;
+      imagePath: string;
+      contentHash: string;
+    }>;
+    artifacts: AgentToolArtifact[];
+    pageTexts: Record<number, string>;
+  }> {
+    const target = await this.resolveTarget(params);
+    if (target.source !== "library" || !target.contextItemId) {
+      throw new Error(
+        "Rendering PDF pages is currently supported for Zotero library PDFs. Uploaded PDFs can be sent as whole files on supported models instead.",
+      );
+    }
+    const basePages = Array.from(new Set(params.pages))
+      .filter((entry) => Number.isFinite(entry) && entry >= 0)
+      .map((entry) => Math.floor(entry))
+      .sort((left, right) => left - right);
+    if (!basePages.length) {
+      throw new Error("At least one PDF page is required");
+    }
+    const neighborPages = Number.isFinite(params.neighborPages)
+      ? Math.max(0, Math.min(1, Math.floor(params.neighborPages as number)))
+      : 0;
+    const allPages = new Set<number>();
+    for (const pageIndex of basePages) {
+      allPages.add(pageIndex);
+      for (let offset = 1; offset <= neighborPages; offset += 1) {
+        allPages.add(Math.max(0, pageIndex - offset));
+        allPages.add(pageIndex + offset);
+      }
+    }
+    const orderedPages = Array.from(allPages).sort(
+      (left, right) => left - right,
+    );
+    const reader = await openReaderForItem(target.contextItemId, {
+      pageIndex: orderedPages[0],
+      pageLabel: `${orderedPages[0] + 1}`,
+    });
+    if (!reader) {
+      throw new Error(
+        "Could not open the Zotero PDF reader for this attachment",
+      );
+    }
+    const app = await waitForPdfDocument(reader);
+    if (!app?.pdfDocument) {
+      throw new Error("Could not access the PDF document for page rendering");
+    }
+    const preparedPages: Array<{
+      pageIndex: number;
+      pageLabel: string;
+      imagePath: string;
+      contentHash: string;
+    }> = [];
+    const artifacts: AgentToolArtifact[] = [];
+
+    for (const pageIndex of orderedPages) {
+      const pageLabel = `${pageIndex + 1}`;
+      await navigateReaderToPage(reader, pageIndex, pageLabel);
+      const bytes = await capturePdfPageToBytes(app, reader, pageIndex + 1, {
+        scale: PDF_PAGE_MODEL_RENDER_SCALE,
+      });
+      if (!bytes) {
+        throw new Error(`Could not render PDF page ${pageIndex + 1}`);
+      }
+      const persisted = await persistAttachmentBlob(
+        `${collapseWhitespace(target.attachmentName || target.title || "pdf")}-page-${pageIndex + 1}.png`,
+        bytes,
+      );
+      preparedPages.push({
+        pageIndex,
+        pageLabel,
+        imagePath: persisted.storedPath,
+        contentHash: persisted.contentHash,
+      });
+      artifacts.push({
+        kind: "image",
+        mimeType: "image/png",
+        storedPath: persisted.storedPath,
+        contentHash: persisted.contentHash,
+        title: `${target.title} — page ${pageLabel}`,
+        pageIndex,
+        pageLabel,
+        paperContext: target.paperContext,
+      });
+    }
+
+    const pageTexts: Record<number, string> = {};
+    try {
+      const textCache = await warmPageTextCache(reader);
+      const textPages = textCache?.pages || [];
+      for (const pageIndex of orderedPages) {
+        const entry = textPages.find(
+          (p: { pageIndex: number; text: string }) => p.pageIndex === pageIndex,
+        );
+        if (entry?.text) {
+          pageTexts[pageIndex] = collapseWhitespace(entry.text);
+        }
+      }
+    } catch {
+      // non-fatal — images are the primary source
+    }
+
+    return {
+      target,
+      pages: preparedPages,
+      artifacts,
+      pageTexts,
+    };
+  }
+
+  async captureActiveView(params: {
+    request: AgentRuntimeRequest;
+    neighborPages?: number;
+  }): Promise<{
+    target: ResolvedPdfTarget;
+    capturedPage: {
+      pageIndex: number;
+      pageLabel: string;
+      imagePath: string;
+      contentHash: string;
+    };
+    artifacts: AgentToolArtifact[];
+    pageText: string;
+  }> {
+    const reader = getActiveReaderForSelectedTab();
+    if (!reader) {
+      throw new Error(
+        "No active PDF reader is open. Please open a PDF in the Zotero reader first.",
+      );
+    }
+    const app = await waitForPdfDocument(reader, 1500);
+    if (!app?.pdfDocument) {
+      throw new Error(
+        "Could not access the PDF document in the active reader.",
+      );
+    }
+
+    const rawPageNumber = Number(
+      app?.pdfViewer?.currentPageNumber ||
+        app?.pdfViewer?.currentPageLabel ||
+        app?.page ||
+        1,
+    );
+    const currentPageIndex = Math.max(
+      0,
+      Number.isFinite(rawPageNumber) ? Math.floor(rawPageNumber) - 1 : 0,
+    );
+
+    const readerItemId = getReaderItemId(reader);
+    if (!readerItemId) {
+      throw new Error(
+        "Could not identify the active PDF item from the reader.",
+      );
+    }
+    const target = await this.resolveTarget({
+      request: params.request,
+      contextItemId: readerItemId,
+    });
+
+    const neighborPages = Number.isFinite(params.neighborPages)
+      ? Math.max(0, Math.min(1, Math.floor(params.neighborPages as number)))
+      : 0;
+    const allPages = new Set<number>();
+    allPages.add(currentPageIndex);
+    for (let offset = 1; offset <= neighborPages; offset += 1) {
+      allPages.add(Math.max(0, currentPageIndex - offset));
+      allPages.add(currentPageIndex + offset);
+    }
+    const orderedPages = Array.from(allPages).sort(
+      (left, right) => left - right,
+    );
+
+    const preparedPages: Array<{
+      pageIndex: number;
+      pageLabel: string;
+      imagePath: string;
+      contentHash: string;
+    }> = [];
+    const artifacts: AgentToolArtifact[] = [];
+
+    for (const pageIndex of orderedPages) {
+      const pageLabel = `${pageIndex + 1}`;
+      await navigateReaderToPage(reader, pageIndex, pageLabel);
+      const bytes = await capturePdfPageToBytes(app, reader, pageIndex + 1, {
+        scale: PDF_PAGE_MODEL_RENDER_SCALE,
+      });
+      if (!bytes) {
+        throw new Error(`Could not render PDF page ${pageIndex + 1}`);
+      }
+      const persisted = await persistAttachmentBlob(
+        `${collapseWhitespace(target.attachmentName || target.title || "pdf")}-page-${pageIndex + 1}.png`,
+        bytes,
+      );
+      preparedPages.push({
+        pageIndex,
+        pageLabel,
+        imagePath: persisted.storedPath,
+        contentHash: persisted.contentHash,
+      });
+      artifacts.push({
+        kind: "image",
+        mimeType: "image/png",
+        storedPath: persisted.storedPath,
+        contentHash: persisted.contentHash,
+        title: `${target.title} — page ${pageLabel}`,
+        pageIndex,
+        pageLabel,
+        paperContext: target.paperContext,
+      });
+    }
+
+    // Extract text layer for current page so callers can ground the model
+    // even when the image isn't rendered by the model provider.
+    let pageText = "";
+    try {
+      const textCache = await warmPageTextCache(reader);
+      const entry = textCache?.pages.find(
+        (p: { pageIndex: number; text: string }) =>
+          p.pageIndex === currentPageIndex,
+      );
+      pageText = collapseWhitespace(entry?.text ?? "");
+    } catch {
+      // non-fatal — image is the primary source
+    }
+
+    const capturedPage =
+      preparedPages.find((page) => page.pageIndex === currentPageIndex) ||
+      preparedPages[0];
+    return { target, capturedPage, artifacts, pageText };
+  }
+
+  async preparePdfFileForModel(params: PreparePdfFileParams): Promise<{
+    target: ResolvedPdfTarget;
+    artifact: AgentToolArtifact;
+  }> {
+    const target = await this.resolveTarget(params);
+    const stored = await ensureAttachmentBlobFromPath(
+      target.storedPath,
+      target.attachmentName || `${target.title}.pdf`,
+    );
+    return {
+      target: {
+        ...target,
+        storedPath: stored.storedPath,
+      },
+      artifact: {
+        kind: "file_ref",
+        mimeType: target.mimeType || "application/pdf",
+        storedPath: stored.storedPath,
+        contentHash: stored.contentHash,
+        name: target.attachmentName || `${target.title}.pdf`,
+        title: target.title,
+        paperContext: target.paperContext,
+      },
+    };
+  }
+}
+
+/**
+ * Render all pages of a Zotero PDF attachment as PNG images.
+ * Opens the PDF in a reader tab, renders up to maxPages, persists each as a
+ * blob, then restores the previous tab. Intended for sending PDF content to
+ * vision-only models that lack native PDF support.
+ */
+export async function renderAllPdfPages(
+  contextItemId: number,
+  opts?: { maxPages?: number },
+): Promise<{ storedPath: string; contentHash: string; pageIndex: number }[]> {
+  const maxPages = opts?.maxPages ?? 200;
+  const savedTabId = getLastKnownSelectedTabId();
+  try {
+    const reader = await openReaderForItem(contextItemId, {
+      pageIndex: 0,
+      pageLabel: "1",
+    });
+    if (!reader) throw new Error("Could not open PDF reader");
+    const app = await waitForPdfDocument(reader);
+    if (!app?.pdfDocument) throw new Error("Could not load PDF document");
+    const pdfDocument = unwrapWrappedJsObject(
+      app.pdfDocument as {
+        numPages?: number;
+        getPage?: (n: number) => Promise<unknown>;
+      },
+    );
+    const rawCount = Number(
+      pdfDocument?.numPages ??
+        (app as { pdfDocument?: { numPages?: number } })?.pdfDocument
+          ?.numPages ??
+        0,
+    );
+    const numPages = Math.min(
+      maxPages,
+      Number.isFinite(rawCount) && rawCount > 0 ? Math.floor(rawCount) : 0,
+    );
+    if (numPages <= 0) throw new Error("PDF has no pages");
+
+    const results: {
+      storedPath: string;
+      contentHash: string;
+      pageIndex: number;
+    }[] = [];
+    for (let i = 0; i < numPages; i++) {
+      await navigateReaderToPage(reader, i, `${i + 1}`);
+      const bytes = await capturePdfPageToBytes(app, reader, i + 1, {
+        scale: PDF_PAGE_MODEL_RENDER_SCALE,
+      });
+      if (!bytes) continue; // skip unrenderable pages
+      const persisted = await persistAttachmentBlob(`page-${i + 1}.png`, bytes);
+      results.push({
+        storedPath: persisted.storedPath,
+        contentHash: persisted.contentHash,
+        pageIndex: i,
+      });
+    }
+    return results;
+  } finally {
+    restoreNonReaderTab(savedTabId);
+  }
+}
+
+function normalizeCropRectForPdf(rect: PdfFigureRect): PdfFigureRect | null {
+  const left = Number(rect.left);
+  const top = Number(rect.top);
+  const width = Number(rect.width);
+  const height = Number(rect.height);
+  if (
+    !Number.isFinite(left) ||
+    !Number.isFinite(top) ||
+    !Number.isFinite(width) ||
+    !Number.isFinite(height) ||
+    width <= 0 ||
+    height <= 0
+  ) {
+    return null;
+  }
+  return {
+    left: Math.max(0, left),
+    top: Math.max(0, top),
+    width,
+    height,
+  };
+}
+
+export function buildPdftoppmCropArguments(params: {
+  pdfPath: string;
+  outputPrefix: string;
+  pageIndex: number;
+  rect: PdfFigureRect;
+  dpi?: number;
+  sourcePageSize?: PdfFigurePageSize;
+  renderedPageSize?: PdfFigurePageSize;
+}): { dpi: number; args: string[]; rect: PdfFigureRect } {
+  const rect = normalizeCropRectForPdf(params.rect);
+  if (!rect) throw new Error("Invalid PDF figure crop rectangle");
+  const dpi = Number.isFinite(params.dpi)
+    ? Math.max(72, Math.min(600, Math.floor(params.dpi as number)))
+    : HEADLESS_FIGURE_CROP_DPI;
+  const sourceWidth = Number(params.sourcePageSize?.width);
+  const sourceHeight = Number(params.sourcePageSize?.height);
+  const renderedWidth = Number(params.renderedPageSize?.width);
+  const renderedHeight = Number(params.renderedPageSize?.height);
+  const scaleX =
+    Number.isFinite(sourceWidth) &&
+    sourceWidth > 0 &&
+    Number.isFinite(renderedWidth) &&
+    renderedWidth > 0
+      ? renderedWidth / sourceWidth
+      : dpi / 72;
+  const scaleY =
+    Number.isFinite(sourceHeight) &&
+    sourceHeight > 0 &&
+    Number.isFinite(renderedHeight) &&
+    renderedHeight > 0
+      ? renderedHeight / sourceHeight
+      : dpi / 72;
+  const x = Math.max(0, Math.floor(rect.left * scaleX));
+  const y = Math.max(0, Math.floor(rect.top * scaleY));
+  const width = Math.max(1, Math.ceil(rect.width * scaleX));
+  const height = Math.max(1, Math.ceil(rect.height * scaleY));
+  const pageNumber = Math.max(1, Math.floor(params.pageIndex) + 1);
+  return {
+    dpi,
+    rect,
+    args: [
+      "-png",
+      "-r",
+      `${dpi}`,
+      "-f",
+      `${pageNumber}`,
+      "-l",
+      `${pageNumber}`,
+      "-x",
+      `${x}`,
+      "-y",
+      `${y}`,
+      "-W",
+      `${width}`,
+      "-H",
+      `${height}`,
+      params.pdfPath,
+      params.outputPrefix,
+    ],
+  };
+}
+
+async function readHeadlessCropOutput(
+  tempDir: string,
+  outputPrefix: string,
+): Promise<Uint8Array> {
+  const io = (globalThis as any).IOUtils;
+  if (!io?.getChildren || !io?.read) {
+    throw new Error("IOUtils file reading is not available");
+  }
+  const children = await io.getChildren(tempDir);
+  const pngPath = (children as string[])
+    .filter(
+      (path) =>
+        collapseWhitespace(path).startsWith(outputPrefix) &&
+        /\.png$/i.test(path),
+    )
+    .sort()[0];
+  if (!pngPath) {
+    throw new Error("pdftoppm did not produce a PNG crop");
+  }
+  const data = await io.read(pngPath);
+  return data instanceof Uint8Array ? data : new Uint8Array(data);
+}
+
+function readPngDimensions(bytes: Uint8Array): PdfFigurePageSize | null {
+  if (bytes.length < 24) return null;
+  const signature = [137, 80, 78, 71, 13, 10, 26, 10];
+  for (let index = 0; index < signature.length; index += 1) {
+    if (bytes[index] !== signature[index]) return null;
+  }
+  const width =
+    bytes[16] * 0x1000000 + bytes[17] * 0x10000 + bytes[18] * 0x100 + bytes[19];
+  const height =
+    bytes[20] * 0x1000000 + bytes[21] * 0x10000 + bytes[22] * 0x100 + bytes[23];
+  if (
+    !Number.isFinite(width) ||
+    !Number.isFinite(height) ||
+    width <= 0 ||
+    height <= 0
+  ) {
+    return null;
+  }
+  return { width, height };
+}
+
+/**
+ * Cuts a figure's recorded region (ExtractedPdfFigure.crop) from its PDF:
+ * the same box of the same page, scaled from the geometry's page size.
+ */
+export async function cropPdfFigureRegion(params: {
+  pdfPath: string;
+  pageIndex: number;
+  crop: FigureCropRegion;
+}): Promise<PdfFigureHeadlessCropResult | null> {
+  return cropPdfRegionWithPdftoppm({
+    pdfPath: params.pdfPath,
+    pageIndex: params.pageIndex,
+    rect: params.crop.rect,
+    dpi: params.crop.dpi,
+    sourcePageSize: params.crop.pageSize,
+    command: await resolvePdfFigureRegionPdftoppmPath(),
+  });
+}
+
+async function cropPdfRegionWithPdftoppm(params: {
+  pdfPath: string;
+  pageIndex: number;
+  rect: PdfFigureRect;
+  dpi?: number;
+  sourcePageSize?: PdfFigurePageSize;
+  /** The pdftoppm to run; by default a configured or system one. */
+  command?: string | null;
+}): Promise<PdfFigureHeadlessCropResult | null> {
+  const command =
+    params.command === undefined ? await resolvePdftoppmPath() : params.command;
+  if (!command) return null;
+  const Subprocess = await loadSubprocessModule();
+  if (!Subprocess?.call) return null;
+  const tempDir = await makeTempDirectory("llm-for-zotero-figure-crop");
+  try {
+    const dpi = Number.isFinite(params.dpi)
+      ? Math.max(72, Math.min(600, Math.floor(params.dpi as number)))
+      : HEADLESS_FIGURE_CROP_DPI;
+    let renderedPageSize: PdfFigurePageSize | undefined;
+    if (params.sourcePageSize) {
+      const pageNumber = Math.max(1, Math.floor(params.pageIndex) + 1);
+      const pagePrefix = joinLocalPath(tempDir, "page-size");
+      const pageProc = await Subprocess.call({
+        command,
+        arguments: [
+          "-png",
+          "-r",
+          `${dpi}`,
+          "-f",
+          `${pageNumber}`,
+          "-l",
+          `${pageNumber}`,
+          params.pdfPath,
+          pagePrefix,
+        ],
+        stdout: "pipe",
+        stderr: "pipe",
+        environment: {
+          XDG_CACHE_HOME: tempDir,
+        },
+        environmentAppend: true,
+      });
+      const [pageStdout, pageStderr] = await Promise.all([
+        drainSubprocessPipe(pageProc.stdout),
+        drainSubprocessPipe(pageProc.stderr),
+      ]);
+      const { exitCode: pageExitCode } = await pageProc.wait();
+      if (pageExitCode !== 0) {
+        const message =
+          collapseWhitespace(pageStderr || pageStdout) ||
+          `exit code ${pageExitCode}`;
+        throw new Error(`pdftoppm page-size render failed: ${message}`);
+      }
+      renderedPageSize =
+        readPngDimensions(await readHeadlessCropOutput(tempDir, pagePrefix)) ||
+        undefined;
+    }
+    const outputPrefix = joinLocalPath(tempDir, "figure");
+    const built = buildPdftoppmCropArguments({
+      pdfPath: params.pdfPath,
+      outputPrefix,
+      pageIndex: params.pageIndex,
+      rect: params.rect,
+      dpi,
+      sourcePageSize: params.sourcePageSize,
+      renderedPageSize,
+    });
+    const proc = await Subprocess.call({
+      command,
+      arguments: built.args,
+      stdout: "pipe",
+      stderr: "pipe",
+      environment: {
+        XDG_CACHE_HOME: tempDir,
+      },
+      environmentAppend: true,
+    });
+    const [stdout, stderr] = await Promise.all([
+      drainSubprocessPipe(proc.stdout),
+      drainSubprocessPipe(proc.stderr),
+    ]);
+    const { exitCode } = await proc.wait();
+    if (exitCode !== 0) {
+      const message =
+        collapseWhitespace(stderr || stdout) || `exit code ${exitCode}`;
+      throw new Error(`pdftoppm crop failed: ${message}`);
+    }
+    const bytes = await readHeadlessCropOutput(tempDir, outputPrefix);
+    return {
+      bytes,
+      rect: built.rect,
+      dpi: built.dpi,
+      warnings: [],
+    };
+  } finally {
+    await removeTempDirectory(tempDir);
+  }
+}

@@ -2,7 +2,7 @@
  * Webchat preloading screen.
  *
  * Shows an animated overlay on the chat area that verifies connectivity
- * to the relay server, Chrome extension, and ChatGPT tab before enabling
+ * to the relay server, Chrome extension, and selected provider tab before enabling
  * webchat mode.  Self-contained module for easy transfer to llm-for-zotero.
  */
 
@@ -10,9 +10,14 @@ import { createElement } from "../utils/domHelpers";
 import {
   relayGetExtensionLiveness,
   relayGetExtensionStatus,
+  relayGetExtensionReadinessError,
   relayClearExtensionStatus,
 } from "./relayServer";
-import { WEBCHAT_TARGETS } from "./types";
+import {
+  WEBCHAT_TARGETS,
+  getWebChatTargetByModelName,
+  isWebChatUrlForTarget,
+} from "./types";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -27,7 +32,7 @@ interface PreloadStep {
   label: string;
   check: () => boolean;
   maxAttempts: number;
-  failHint: string;
+  failHint: string | (() => string);
 }
 
 const STEPS: PreloadStep[] = [
@@ -49,27 +54,75 @@ const STEPS: PreloadStep[] = [
   },
 ];
 
+function resolveFailHint(step: PreloadStep): string {
+  return typeof step.failHint === "function" ? step.failHint() : step.failHint;
+}
+
+function describeChatSiteFailure(
+  targetHost?: string,
+  siteLabel = targetHost || "the selected chat site",
+): string {
+  const status = relayGetExtensionStatus();
+  const siteName = siteLabel;
+  const target = targetHost
+    ? getWebChatTargetByModelName(targetHost)
+    : undefined;
+  if (!status) {
+    return `Open ${siteName} in Chrome and wait for the extension heartbeat.`;
+  }
+  if (!status.chatTabAlive) {
+    return `Open ${siteName} in your Chrome browser.`;
+  }
+  const reportedUrl = status.url || status.chatUrl;
+  if (target && reportedUrl && !isWebChatUrlForTarget(reportedUrl, target.id)) {
+    return `The active extension tab is not ${target.label}; open ${target.hostname} instead.`;
+  }
+  if (target && !reportedUrl) {
+    return `Open ${target.hostname} in your Chrome browser and wait for the extension heartbeat.`;
+  }
+  if (status.contentScriptAlive === false) {
+    return "The Sync for Zotero content script is not responding; reload the chat tab or refresh the extension.";
+  }
+  const readinessError = relayGetExtensionReadinessError(target?.id);
+  if (readinessError) {
+    return readinessError;
+  }
+  if (status.sendControlState) {
+    return `Chat site is open, but the send control is ${status.sendControlState}.`;
+  }
+  const reason =
+    status.lastDiagnostic?.reasonCode || status.lastDiagnostic?.message;
+  if (reason) {
+    return `Latest extension diagnostic: ${reason}.`;
+  }
+  return `Open ${siteName} in your Chrome browser.`;
+}
+
 /** Build the chatsite step dynamically so it can filter by the target hostname. */
 function makeChatSiteStep(targetHost?: string): PreloadStep {
+  const target = targetHost
+    ? getWebChatTargetByModelName(targetHost)
+    : undefined;
   return {
     key: "chatsite",
     label: "Chat site tab",
     check: () => {
       const status = relayGetExtensionStatus();
       if (!status?.chatTabAlive) return false;
-      if (targetHost && status.chatUrl) {
-        try {
-          return new URL(status.chatUrl).hostname.includes(targetHost);
-        } catch {
-          /* fall through */
-        }
+      if (target) {
+        const reportedUrl = status.url || status.chatUrl;
+        if (!isWebChatUrlForTarget(reportedUrl, target.id)) return false;
       }
-      return !targetHost; // pass only when no specific target is required
+      return relayGetExtensionReadinessError(target?.id) === null;
     },
     maxAttempts: 30,
     failHint: targetHost
-      ? `Open ${targetHost} in your Chrome browser.`
-      : `Open the corresponding chat site (${WEBCHAT_TARGETS.map((wt) => wt.modelName).join(", ")}) in your Chrome browser.`,
+      ? () => describeChatSiteFailure(targetHost)
+      : () =>
+          describeChatSiteFailure(
+            undefined,
+            `the corresponding chat site (${WEBCHAT_TARGETS.map((wt) => wt.modelName).join(", ")})`,
+          ),
   };
 }
 
@@ -83,7 +136,7 @@ function el(
   cls: string,
   props?: Record<string, unknown>,
 ): HTMLElement {
-  return createElement(doc, tag, cls, props as any);
+  return createElement(doc, tag, cls, props as any) as HTMLElement;
 }
 
 function sleep(ms: number): Promise<void> {
@@ -205,7 +258,7 @@ export async function showWebChatPreloadScreen(
         // Mark step as failed
         ui.icon.className = "llm-webchat-preload-icon is-fail";
         ui.icon.textContent = "\u2717"; // ✗
-        errorMsg.textContent = step.failHint;
+        errorMsg.textContent = resolveFailHint(step);
         errorEl.style.display = "";
         return false;
       }

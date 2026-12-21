@@ -7,32 +7,45 @@
  * The Chrome extension polls these endpoints to pick up queries,
  * post streaming partials, and submit final responses.
  *
- * Endpoints:
- *   POST /llm-for-zotero-lite/webchat/submit_query
- *   GET  /llm-for-zotero-lite/webchat/poll_query
- *   GET  /llm-for-zotero-lite/webchat/poll_response
- *   POST /llm-for-zotero-lite/webchat/update_partial
- *   POST /llm-for-zotero-lite/webchat/submit_response
- *   GET  /llm-for-zotero-lite/webchat/poll_command
- *   POST /llm-for-zotero-lite/webchat/new_chat
- *   GET  /llm-for-zotero-lite/webchat/chat_history
- *   POST /llm-for-zotero-lite/webchat/chat_history
- *   POST /llm-for-zotero-lite/webchat/update_chat_history
- *   POST /llm-for-zotero-lite/webchat/update_chat_url
- *   POST /llm-for-zotero-lite/webchat/update_mode
- *   POST /llm-for-zotero-lite/webchat/load_chat
+ * Endpoints (extension-facing only; plugin calls relay* in-process):
+ *   GET  /llm-for-zotero/webchat/heartbeat
+ *   POST /llm-for-zotero/webchat/extension_status
+ *   GET  /llm-for-zotero/webchat/debug
+ *   GET  /llm-for-zotero/webchat/poll_query
+ *   POST /llm-for-zotero/webchat/claim_query
+ *   POST /llm-for-zotero/webchat/ack_query_phase
+ *   POST /llm-for-zotero/webchat/release_query
+ *   GET  /llm-for-zotero/webchat/poll_response
+ *   POST /llm-for-zotero/webchat/update_turn_state
+ *   POST /llm-for-zotero/webchat/update_partial
+ *   POST /llm-for-zotero/webchat/submit_response
+ *   GET  /llm-for-zotero/webchat/poll_command
+ *   GET  /llm-for-zotero/webchat/poll_stop
+ *   POST /llm-for-zotero/webchat/chat_history
+ *   POST /llm-for-zotero/webchat/update_chat_history
+ *   POST /llm-for-zotero/webchat/update_chat_url
+ *   POST /llm-for-zotero/webchat/update_mode
  */
 
-const PREFIX = "/llm-for-zotero-lite/webchat";
+import { appLogger } from "../core/logging";
+import {
+  getWebChatConversationId,
+  getWebChatTarget,
+  getWebChatTargetByUrl,
+  isWebChatUrlForTarget,
+} from "./types";
+import { positiveIntOrNull } from "../core/values";
+
+const PREFIX = "/llm-for-zotero/webchat";
 const PRE_SUBMIT_RECLAIM_MS = 120_000;
 const PIPELINE_TIMEOUT_MS = 180_000;
+export const ATTACHMENT_DELIVERY_CONTRACT_VERSION = 1;
 
 /**
  * Get the actual base URL of the embedded relay server.
  * Zotero's HTTP server port can vary (23119, 23120, etc.) so we read it dynamically.
  */
 export function getRelayBaseUrl(): string {
-  ensureWebChatRelayRegistered();
   const port = Zotero.Prefs.get("httpServer.port") || 23119;
   return `http://localhost:${port}${PREFIX}`;
 }
@@ -53,7 +66,7 @@ interface PendingCommand {
   target?: string;
 }
 
-interface ScrapedChatMessage {
+export interface ScrapedChatMessage {
   messageKey?: string;
   role: string;
   text: string;
@@ -70,10 +83,11 @@ export interface ScrapedTranscriptSnapshot {
   source: "network" | "dom" | null;
 }
 
-type RelayQueryPhase =
+export type RelayQueryPhase =
   | "pending"
   | "claimed"
   | "prompt_applied"
+  | "submit_started"
   | "submitted"
   | "streaming"
   | "done"
@@ -104,7 +118,34 @@ export type RelayTurnStatus =
   | "incomplete"
   | "error";
 
-interface RelayState {
+export interface RelayTurnDiagnostic {
+  reasonCode?: string | null;
+  phase?: RelayQueryPhase | RelayTurnStatus | string | null;
+  siteId?: string | null;
+  message?: string | null;
+  composerTextMatched?: boolean | null;
+  uploadDetected?: boolean | null;
+  sendControlState?: string | null;
+  clickAttempts?: number | null;
+  requestObserved?: boolean | null;
+  streamObserved?: boolean | null;
+  userTurnMatched?: boolean | null;
+  assistantTurnMatched?: boolean | null;
+  attachmentFilename?: string | null;
+  attachmentMethod?: string | null;
+  attachmentVerificationMs?: number | null;
+  attachmentPreviewVerified?: boolean | null;
+  attachmentRequested?: boolean | null;
+  attachmentFilenameConfirmed?: boolean | null;
+  attachmentReadyVerified?: boolean | null;
+  submittedAttachmentVerified?: boolean | null;
+  submittedAttachmentCount?: number | null;
+  submittedPdfCount?: number | null;
+  attachmentContractVerified?: boolean | null;
+  completionDetectionMs?: number | null;
+}
+
+export interface RelayState {
   status: "idle" | "pending" | "running" | "done" | "error";
   remote_chat_url: string | null;
   remote_chat_id: string | null;
@@ -119,9 +160,13 @@ interface RelayState {
     pdf_filename: string | null;
     images: string[] | null;
     chatgpt_mode: string | null;
-    /** Which webchat site to target: "chatgpt" | "deepseek". */
+    /** Which registered webchat site to target. */
     target: string | null;
+    /** Existing provider conversation that a follow-up must remain bound to. */
+    expected_chat_url: string | null;
+    expected_chat_id: string | null;
     force_new_chat: boolean;
+    delivery_contract_version: number;
     seq: number;
     attempt: number;
     phase: RelayQueryPhase;
@@ -129,6 +174,7 @@ interface RelayState {
   active_seq: number;
   active_attempt: number;
   running_since: number;
+  last_activity_at: number;
   partial_text: string | null;
   partial_thinking: string | null;
   answer_anchor_id: string | null;
@@ -136,6 +182,7 @@ interface RelayState {
   thinking_revision: number;
   run_state: RelayRunState | null;
   completion_reason: RelayCompletionReason | null;
+  last_diagnostic: RelayTurnDiagnostic | null;
   responses: Array<{
     seq: number;
     attempt?: number;
@@ -155,12 +202,17 @@ interface RelayState {
     baseline_transcript_count?: number;
     baseline_transcript_hash?: string | null;
     turn_status?: RelayTurnStatus | null;
+    diagnostic?: RelayTurnDiagnostic | null;
   }>;
   activeSessionId: string | null;
   pendingCommand: PendingCommand | null;
+  /** [webchat] Actual ChatGPT mode reported back by the extension. */
+  reported_mode: string | null;
   /** [webchat] Set by cancel button — polled separately so it works during active pipeline. */
   stopRequested: boolean;
-  /** [webchat] Active target site: "chatgpt" | "deepseek". Set by the plugin when submitting queries. */
+  stopRequestedSeq: number;
+  stopRequestedAttempt: number;
+  /** [webchat] Active registered target site, set when submitting queries. */
   active_target: string | null;
 }
 
@@ -169,12 +221,32 @@ interface RelayState {
 interface ExtensionStatus {
   chatTabAlive: boolean;
   chatUrl: string | null;
+  siteId: string | null;
+  url: string | null;
+  contentScriptAlive: boolean;
+  contentScriptAliveExplicit: boolean;
+  mainWorldInjected: boolean;
+  composerFound: boolean;
+  composerFoundExplicit: boolean;
+  sendControlState: string | null;
+  uploadControlFound: boolean;
+  networkHookActive: boolean;
+  supportedDeliveryContracts: number[];
+  supportedTargets: string[];
+  answerCapture: "dom" | "network" | null;
+  lastRequestAt: number | null;
+  lastStreamAt: number | null;
+  lastDiagnostic: RelayTurnDiagnostic | null;
   ts: number;
 }
 
-type RelayHistorySyncStatus = "ok" | "empty" | "invalid_source" | "timeout";
+export type RelayHistorySyncStatus =
+  | "ok"
+  | "empty"
+  | "invalid_source"
+  | "timeout";
 
-type RelayHistorySyncSource = "network" | "dom" | null;
+export type RelayHistorySyncSource = "network" | "dom" | null;
 
 export type RelayHistorySiteSyncEntry = {
   lastUpdatedAt: number;
@@ -213,7 +285,10 @@ if (!Z._webchatRelay) {
         images: null,
         chatgpt_mode: null,
         target: null,
+        expected_chat_url: null,
+        expected_chat_id: null,
         force_new_chat: false,
+        delivery_contract_version: 0,
         seq: 0,
         attempt: 0,
         phase: "pending",
@@ -221,6 +296,7 @@ if (!Z._webchatRelay) {
       active_seq: 0,
       active_attempt: 0,
       running_since: 0,
+      last_activity_at: 0,
       partial_text: null,
       partial_thinking: null,
       answer_anchor_id: null,
@@ -228,10 +304,14 @@ if (!Z._webchatRelay) {
       thinking_revision: 0,
       run_state: null,
       completion_reason: null,
+      last_diagnostic: null,
       responses: [],
       activeSessionId: null,
       pendingCommand: null,
+      reported_mode: null,
       stopRequested: false,
+      stopRequestedSeq: 0,
+      stopRequestedAttempt: 0,
       active_target: null,
     },
     mirroredHistory: [],
@@ -385,8 +465,7 @@ function normalizeHistorySiteHostname(
 ): string {
   return String(hostname || "")
     .trim()
-    .toLowerCase()
-    .replace(/^www\./, "");
+    .toLowerCase();
 }
 
 function normalizeHistorySyncStatus(
@@ -511,7 +590,10 @@ function resetState() {
     images: null,
     chatgpt_mode: null,
     target: null,
+    expected_chat_url: null,
+    expected_chat_id: null,
     force_new_chat: false,
+    delivery_contract_version: 0,
     seq: prevSeq,
     attempt: 0,
     phase: "pending",
@@ -519,6 +601,7 @@ function resetState() {
   S().active_seq = 0;
   S().active_attempt = 0;
   S().running_since = 0;
+  S().last_activity_at = 0;
   S().partial_text = null;
   S().partial_thinking = null;
   S().answer_anchor_id = null;
@@ -529,6 +612,10 @@ function resetState() {
   S().responses = [];
   S().activeSessionId = null;
   S().pendingCommand = null;
+  S().stopRequested = false;
+  S().stopRequestedSeq = 0;
+  S().stopRequestedAttempt = 0;
+  S().reported_mode = null;
   setScrapedTranscript(null);
 }
 
@@ -562,6 +649,228 @@ function parseBody(data: unknown): Record<string, unknown> {
   return {};
 }
 
+function normalizeSupportedDeliveryContracts(value: unknown): number[] {
+  if (!Array.isArray(value)) return [];
+  return Array.from(
+    new Set(
+      value
+        .map((entry) => Number(entry))
+        .filter((entry) => Number.isInteger(entry) && entry > 0),
+    ),
+  ).sort((a, b) => a - b);
+}
+
+function normalizeSupportedTargets(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return Array.from(
+    new Set(
+      value
+        .filter((entry): entry is string => typeof entry === "string")
+        .map((entry) => entry.trim().toLowerCase())
+        .filter(Boolean),
+    ),
+  ).sort();
+}
+
+function normalizeAnswerCapture(value: unknown): "dom" | "network" | null {
+  return value === "dom" || value === "network" ? value : null;
+}
+
+function extensionStatusMatchesTarget(
+  status: ExtensionStatus,
+  targetId: string,
+): boolean {
+  if (status.siteId && status.siteId !== targetId) return false;
+  const reportedUrls = [status.url, status.chatUrl].filter(
+    (value): value is string => Boolean(value),
+  );
+  return reportedUrls.every((url) => isWebChatUrlForTarget(url, targetId));
+}
+
+function validateTargetCapabilityForDispatch(
+  status: ExtensionStatus,
+  targetId: string | null | undefined,
+): string | null {
+  if (!targetId) return null;
+  const target = getWebChatTarget(targetId);
+  if (!target) return `Unknown WebChat target "${targetId}".`;
+
+  if (!extensionStatusMatchesTarget(status, targetId)) {
+    return `The active extension tab is not ${target.label}. Open ${target.hostname} and try again.`;
+  }
+
+  if (targetId === "gemini") {
+    const reportedUrl = status.url || status.chatUrl;
+    if (!reportedUrl || !isWebChatUrlForTarget(reportedUrl, "gemini")) {
+      return "Sync for Zotero has not reported a canonical Gemini URL for the active tab. Open gemini.google.com and try again.";
+    }
+    if (!status.supportedTargets.includes("gemini")) {
+      return "The installed Sync for Zotero browser extension does not advertise Gemini support. Update the extension, reload Gemini, and try again.";
+    }
+    if (status.answerCapture !== "dom") {
+      return "The installed Sync for Zotero browser extension has not advertised Gemini DOM answer capture. Update the extension, reload Gemini, and try again.";
+    }
+    if (
+      !status.contentScriptAliveExplicit ||
+      !status.composerFoundExplicit ||
+      !status.contentScriptAlive ||
+      !status.composerFound
+    ) {
+      return "Sync for Zotero must explicitly report a ready Gemini content script and composer. Reload Gemini and try again.";
+    }
+    return null;
+  }
+
+  // Legacy ChatGPT and DeepSeek extensions did not advertise these additive
+  // capability fields. Their existing network bridge remains authoritative.
+  if (!status.composerFound) {
+    return `The ${target.label} extension cannot find the chat composer. Wait for the page to finish loading or reload the tab.`;
+  }
+  if (!status.mainWorldInjected || !status.networkHookActive) {
+    return `The ${target.label} page network bridge is inactive. Reload the chat tab and try again.`;
+  }
+  return null;
+}
+
+function validateDeliveryContractForDispatch(
+  requestedVersion: number,
+  targetId?: string | null,
+): string | null {
+  if (targetId && !getWebChatTarget(targetId)) {
+    return `Unknown WebChat target "${targetId}".`;
+  }
+  // Legacy clients may omit the delivery contract for existing sites. Gemini
+  // is never inferred from that legacy shape and still requires an explicit
+  // target/capture advertisement.
+  if (requestedVersion === 0 && targetId !== "gemini") return null;
+  if (requestedVersion !== ATTACHMENT_DELIVERY_CONTRACT_VERSION) {
+    return `Unsupported WebChat delivery contract version ${requestedVersion}.`;
+  }
+  const extensionStatus = relayGetExtensionStatus();
+  if (!extensionStatus) {
+    return "Sync for Zotero has not reported a fresh delivery-contract capability. Reload the chat tab and try again.";
+  }
+  if (
+    extensionStatus.chatTabAlive !== true ||
+    extensionStatus.contentScriptAlive !== true
+  ) {
+    return "Sync for Zotero cannot verify a live chat tab and content script. Reload the chat tab and try again.";
+  }
+  if (!extensionStatus.supportedDeliveryContracts.includes(requestedVersion)) {
+    return `The installed Sync for Zotero browser extension is too old: it does not support WebChat delivery contract ${requestedVersion}. Update the Sync for Zotero extension in your browser, then reload the chat tab and try again.`;
+  }
+  return validateTargetCapabilityForDispatch(extensionStatus, targetId);
+}
+
+function resolveExpectedChatBinding(
+  input: Record<string, unknown>,
+  targetId: string | null,
+  forceNewChat: boolean,
+): {
+  expectedChatUrl: string | null;
+  expectedChatId: string | null;
+  error?: string;
+} {
+  if (forceNewChat) {
+    return { expectedChatUrl: null, expectedChatId: null };
+  }
+
+  const hasExplicitUrl = Object.prototype.hasOwnProperty.call(
+    input,
+    "expected_chat_url",
+  );
+  const hasExplicitId = Object.prototype.hasOwnProperty.call(
+    input,
+    "expected_chat_id",
+  );
+  if (hasExplicitUrl || hasExplicitId) {
+    const rawExpectedChatUrl = input.expected_chat_url;
+    const rawExpectedChatId = input.expected_chat_id;
+    for (const [label, value] of [
+      ["URL", rawExpectedChatUrl],
+      ["ID", rawExpectedChatId],
+    ] as const) {
+      if (value === null || value === undefined) continue;
+      if (typeof value !== "string" || !value.trim()) {
+        return {
+          expectedChatUrl: null,
+          expectedChatId: null,
+          error: `WebChat conversation binding ${label} is malformed.`,
+        };
+      }
+    }
+    const expectedChatUrl =
+      typeof rawExpectedChatUrl === "string"
+        ? rawExpectedChatUrl.trim()
+        : undefined;
+    let expectedChatId =
+      typeof rawExpectedChatId === "string"
+        ? rawExpectedChatId.trim()
+        : undefined;
+    if (!expectedChatUrl && !expectedChatId) {
+      return { expectedChatUrl: null, expectedChatId: null };
+    }
+    if (!targetId) {
+      return {
+        expectedChatUrl: null,
+        expectedChatId: null,
+        error:
+          "WebChat conversation binding requires a registered target before dispatch.",
+      };
+    }
+    if (expectedChatUrl) {
+      const derivedChatId = getWebChatConversationId(expectedChatUrl, targetId);
+      if (!derivedChatId) {
+        return {
+          expectedChatUrl: null,
+          expectedChatId: null,
+          error:
+            "WebChat conversation binding URL is not a recognized conversation for the selected target.",
+        };
+      }
+      if (expectedChatId && expectedChatId !== derivedChatId) {
+        return {
+          expectedChatUrl: null,
+          expectedChatId: null,
+          error:
+            "WebChat conversation binding URL and ID do not identify the same conversation.",
+        };
+      }
+      expectedChatId = derivedChatId;
+    }
+    const validIdPattern =
+      targetId === "gemini" ? /^[a-f0-9]{16}$/ : /^[A-Za-z0-9_-]+$/;
+    if (expectedChatId && !validIdPattern.test(expectedChatId)) {
+      return {
+        expectedChatUrl: null,
+        expectedChatId: null,
+        error: "WebChat conversation binding ID is invalid.",
+      };
+    }
+    return {
+      expectedChatUrl: expectedChatUrl || null,
+      expectedChatId: expectedChatId || null,
+    };
+  }
+
+  const derivedChatId = getWebChatConversationId(S().remote_chat_url, targetId);
+  if (!targetId || !S().remote_chat_url || !derivedChatId) {
+    return { expectedChatUrl: null, expectedChatId: null };
+  }
+  if (S().remote_chat_id && S().remote_chat_id !== derivedChatId) {
+    return {
+      expectedChatUrl: null,
+      expectedChatId: null,
+      error:
+        "WebChat conversation binding state has conflicting URL and ID values.",
+    };
+  }
+  return {
+    expectedChatUrl: S().remote_chat_url,
+    expectedChatId: derivedChatId,
+  };
+}
+
 function isPreSubmitPhase(phase: RelayQueryPhase): boolean {
   return phase === "claimed" || phase === "prompt_applied";
 }
@@ -578,14 +887,16 @@ function phaseOrder(phase: RelayQueryPhase): number {
       return 1;
     case "prompt_applied":
       return 2;
-    case "submitted":
+    case "submit_started":
       return 3;
-    case "streaming":
+    case "submitted":
       return 4;
-    case "done":
+    case "streaming":
       return 5;
-    case "error":
+    case "done":
       return 6;
+    case "error":
+      return 7;
     default:
       return 0;
   }
@@ -610,6 +921,7 @@ function expireStaleClaimIfNeeded(): void {
   S().active_seq = 0;
   S().active_attempt = 0;
   S().running_since = 0;
+  S().last_activity_at = 0;
   S().partial_text = null;
   S().partial_thinking = null;
   S().answer_anchor_id = null;
@@ -667,6 +979,154 @@ function normalizeTurnStatus(
     : fallback;
 }
 
+function readNullableString(value: unknown): string | null {
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+function readNullableBoolean(value: unknown): boolean | null {
+  return typeof value === "boolean" ? value : null;
+}
+
+function normalizeTurnDiagnostic(
+  body: Record<string, unknown>,
+  fallback: RelayTurnDiagnostic | null = null,
+): RelayTurnDiagnostic | null {
+  const raw =
+    body.diagnostic && typeof body.diagnostic === "object"
+      ? { ...(body.diagnostic as Record<string, unknown>), ...body }
+      : body;
+  const diagnostic: RelayTurnDiagnostic = {
+    reasonCode: readNullableString(raw.reasonCode),
+    phase: readNullableString(raw.phase),
+    siteId: readNullableString(raw.siteId),
+    message: readNullableString(raw.message),
+    composerTextMatched: readNullableBoolean(raw.composerTextMatched),
+    uploadDetected: readNullableBoolean(raw.uploadDetected),
+    sendControlState: readNullableString(raw.sendControlState),
+    clickAttempts:
+      raw.clickAttempts == null
+        ? null
+        : Math.max(0, Math.floor(Number(raw.clickAttempts) || 0)),
+    requestObserved: readNullableBoolean(raw.requestObserved),
+    streamObserved: readNullableBoolean(raw.streamObserved),
+    userTurnMatched: readNullableBoolean(raw.userTurnMatched),
+    assistantTurnMatched: readNullableBoolean(raw.assistantTurnMatched),
+    attachmentFilename: readNullableString(raw.attachmentFilename),
+    attachmentMethod: readNullableString(raw.attachmentMethod),
+    attachmentVerificationMs:
+      raw.attachmentVerificationMs == null
+        ? null
+        : Math.max(0, Math.floor(Number(raw.attachmentVerificationMs) || 0)),
+    attachmentPreviewVerified: readNullableBoolean(
+      raw.attachmentPreviewVerified,
+    ),
+    attachmentRequested: readNullableBoolean(raw.attachmentRequested),
+    attachmentFilenameConfirmed: readNullableBoolean(
+      raw.attachmentFilenameConfirmed,
+    ),
+    attachmentReadyVerified: readNullableBoolean(raw.attachmentReadyVerified),
+    submittedAttachmentVerified: readNullableBoolean(
+      raw.submittedAttachmentVerified,
+    ),
+    submittedAttachmentCount:
+      raw.submittedAttachmentCount == null
+        ? null
+        : Math.max(0, Math.floor(Number(raw.submittedAttachmentCount) || 0)),
+    submittedPdfCount:
+      raw.submittedPdfCount == null
+        ? null
+        : Math.max(0, Math.floor(Number(raw.submittedPdfCount) || 0)),
+    attachmentContractVerified: readNullableBoolean(
+      raw.attachmentContractVerified,
+    ),
+    completionDetectionMs:
+      raw.completionDetectionMs == null
+        ? null
+        : Math.max(0, Math.floor(Number(raw.completionDetectionMs) || 0)),
+  };
+  const hasValue = Object.values(diagnostic).some(
+    (value) => value !== null && value !== undefined,
+  );
+  return hasValue ? diagnostic : fallback;
+}
+
+function applyTurnDiagnostic(body: Record<string, unknown>): void {
+  const diagnostic = normalizeTurnDiagnostic(body, S().last_diagnostic);
+  if (diagnostic) {
+    S().last_diagnostic = diagnostic;
+  }
+}
+
+function validateTerminalDeliveryContract(
+  body: Record<string, unknown>,
+  diagnostic: RelayTurnDiagnostic | null,
+): string | null {
+  if (body.error) return null;
+  const requestedVersion = Math.max(
+    0,
+    Math.floor(Number(S().query.delivery_contract_version) || 0),
+  );
+  if (requestedVersion === 0) return null;
+  if (requestedVersion !== ATTACHMENT_DELIVERY_CONTRACT_VERSION) {
+    return `Unsupported WebChat delivery contract version ${requestedVersion}.`;
+  }
+  if (!diagnostic) {
+    return "WebChat returned no terminal delivery receipt.";
+  }
+  if (diagnostic.composerTextMatched !== true) {
+    return "WebChat did not verify the submitted prompt in the composer.";
+  }
+  if (diagnostic.userTurnMatched !== true) {
+    return "WebChat did not verify the submitted user turn.";
+  }
+  if (diagnostic.assistantTurnMatched !== true) {
+    return "WebChat did not bind the response to the submitted user turn.";
+  }
+
+  const pdfRequested = Boolean(S().query.pdf_base64);
+  if (diagnostic.attachmentRequested !== pdfRequested) {
+    return "WebChat attachment mode did not match the Zotero request.";
+  }
+  if (diagnostic.attachmentContractVerified !== true) {
+    return "WebChat did not verify the terminal attachment contract.";
+  }
+
+  if (!pdfRequested) {
+    if (diagnostic.submittedPdfCount !== 0) {
+      return "A prompt-only WebChat turn contained an unexpected PDF.";
+    }
+    return null;
+  }
+
+  const expectedFilename = String(S().query.pdf_filename || "").trim();
+  if (!expectedFilename) {
+    return "The Zotero PDF request did not include a filename.";
+  }
+  if (diagnostic.attachmentFilename !== expectedFilename) {
+    return "The WebChat receipt did not identify the requested Zotero PDF.";
+  }
+  // Presence tier: the upload must have been detected, confirmed in the
+  // composer, and carried by the submitted turn. Sites shorten, translate,
+  // and re-render file names, so the name-level fields
+  // (attachmentFilenameConfirmed, attachmentReadyVerified,
+  // submittedAttachmentVerified, submittedPdfCount) stay advisory — they
+  // are recorded in the diagnostic but insisting on them would reject
+  // deliveries that worked.
+  if (
+    diagnostic.uploadDetected !== true ||
+    diagnostic.attachmentPreviewVerified !== true ||
+    !Number.isFinite(diagnostic.submittedAttachmentCount) ||
+    Number(diagnostic.submittedAttachmentCount) < 1
+  ) {
+    return `WebChat could not prove delivery of "${expectedFilename}".`;
+  }
+  return null;
+}
+
+function deriveRemoteChatIdFromUrl(url: string | null): string | null {
+  return getWebChatConversationId(url);
+}
+
 function applyRemoteTurnMetadata(body: Record<string, unknown>): void {
   if ("remote_chat_url" in body) {
     S().remote_chat_url =
@@ -713,6 +1173,7 @@ function resetPerTurnTracking(): void {
   S().thinking_revision = 0;
   S().run_state = null;
   S().completion_reason = null;
+  S().last_diagnostic = null;
   if (S().turn_status !== "navigating") {
     S().turn_status =
       S().remote_chat_url || S().remote_chat_id ? "ready" : null;
@@ -721,16 +1182,116 @@ function resetPerTurnTracking(): void {
 
 function isRunningExpired(): boolean {
   if (S().status !== "running" || S().running_since <= 0) return false;
-  const elapsed = Date.now() - S().running_since;
+  const activityAt = S().last_activity_at || S().running_since;
+  const elapsed = Date.now() - activityAt;
   if (isPreSubmitPhase(S().query.phase)) {
     return elapsed > PRE_SUBMIT_RECLAIM_MS;
   }
   return elapsed > PIPELINE_TIMEOUT_MS;
 }
 
+export function describeWebChatPipelineTimeout(
+  diagnostic: RelayTurnDiagnostic | null,
+): { reasonCode: string; message: string } {
+  const timeoutSeconds = Math.floor(PIPELINE_TIMEOUT_MS / 1000);
+  if (diagnostic?.attachmentContractVerified === true) {
+    if (diagnostic.attachmentRequested === true) {
+      return {
+        reasonCode: "provider_timeout_after_verified_pdf_delivery",
+        message:
+          `The web provider made no verified progress for ${timeoutSeconds} seconds. ` +
+          "PDF upload and submission were verified; no final answer was accepted.",
+      };
+    }
+    if (diagnostic.attachmentRequested === false) {
+      return {
+        reasonCode: "provider_timeout_after_verified_prompt_delivery",
+        message:
+          `The web provider made no verified progress for ${timeoutSeconds} seconds. ` +
+          "The prompt-only submission was verified with zero PDFs; no final answer was accepted.",
+      };
+    }
+  }
+  return {
+    reasonCode: "pipeline_timeout_unverified_delivery",
+    message:
+      `The WebChat pipeline made no verified progress for ${timeoutSeconds} seconds. ` +
+      "Delivery and the final response were not fully verified.",
+  };
+}
+
+function expireRunningPipelineIfNeeded(): boolean {
+  const activityAt = S().last_activity_at || S().running_since;
+  if (
+    S().status !== "running" ||
+    activityAt <= 0 ||
+    Date.now() - activityAt <= PIPELINE_TIMEOUT_MS
+  ) {
+    return false;
+  }
+
+  const timeout = describeWebChatPipelineTimeout(S().last_diagnostic);
+  const diagnostic: RelayTurnDiagnostic = {
+    ...(S().last_diagnostic || {}),
+    reasonCode: timeout.reasonCode,
+    phase: "error",
+    message: timeout.message,
+  };
+  S().status = "error";
+  S().query.phase = "error";
+  S().run_state = "error";
+  S().completion_reason = "timeout";
+  S().turn_status = "error";
+  S().last_diagnostic = diagnostic;
+  S().stopRequested = true;
+  S().stopRequestedSeq = S().active_seq;
+  S().stopRequestedAttempt = S().active_attempt;
+  S().responses.push({
+    seq: S().active_seq,
+    attempt: S().active_attempt || undefined,
+    error: timeout.message,
+    timestamp: new Date().toISOString(),
+    run_state: "error",
+    completion_reason: "timeout",
+    remote_chat_url: S().remote_chat_url,
+    remote_chat_id: S().remote_chat_id,
+    user_turn_key: S().user_turn_key,
+    assistant_turn_key: S().assistant_turn_key,
+    baseline_transcript_count: S().baseline_transcript_count,
+    baseline_transcript_hash: S().baseline_transcript_hash,
+    turn_status: "error",
+    diagnostic,
+  });
+  return true;
+}
+
 // ---------------------------------------------------------------------------
 // Endpoint definitions
 // ---------------------------------------------------------------------------
+
+const ALLOWED_EXTENSION_ORIGIN_RE = /^(?:chrome|moz)-extension:\/\/[^/\s]+$/i;
+
+/**
+ * Validate the HTTP Origin header for WebChat relay endpoints.
+ * Allows requests with no Origin header (e.g. MV3 service-worker GETs or
+ * non-browser callers) and browser extension origins (`chrome-extension://`,
+ * `moz-extension://`), while rejecting arbitrary web pages (`http://`,
+ * `https://`, `null`, etc.) to block cross-site localhost attacks.
+ */
+export function isAllowedRelayOrigin(
+  headers: Record<string, string> | undefined | null,
+): boolean {
+  if (!headers || typeof headers !== "object") return true;
+  let origin: string | undefined;
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === "origin") {
+      origin = value;
+      break;
+    }
+  }
+  if (origin === undefined || origin.trim() === "") return true;
+  return ALLOWED_EXTENSION_ORIGIN_RE.test(origin.trim());
+}
 
 function createEndpoint(
   methods: string[],
@@ -743,6 +1304,9 @@ function createEndpoint(
     supportedDataTypes = ["application/json"];
     init = async (opts: EndpointOptions): Promise<EndpointResponse> => {
       try {
+        if (!isAllowedRelayOrigin(opts?.headers)) {
+          return jsonReply({ error: "forbidden_origin" }, 403);
+        }
         return await handler(opts);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -751,48 +1315,6 @@ function createEndpoint(
     };
   };
 }
-
-// POST /submit_query
-const SubmitQueryEndpoint = createEndpoint(["POST"], (opts) => {
-  const body = parseBody(opts.data);
-  expireStaleClaimIfNeeded();
-
-  if (S().status === "pending" || S().status === "running") {
-    if (S().status === "running" && isRunningExpired()) {
-      S().status = "error";
-      S().query.phase = "error";
-    } else {
-      return jsonReply({ error: "pipeline_busy", status: S().status });
-    }
-  }
-
-  // Clear stale state
-  S().responses = [];
-  S().active_seq = 0;
-  S().partial_text = null;
-  S().partial_thinking = null;
-  resetPerTurnTracking();
-
-  S().query.seq += 1;
-  S().query.prompt = (body.prompt as string) || "";
-  S().query.pdf_base64 = (body.pdf_base64 as string) || null;
-  S().query.pdf_filename = (body.pdf_filename as string) || null;
-  S().query.images = (body.images as string[]) || null;
-  S().query.chatgpt_mode = (body.chatgpt_mode as string) || null;
-  S().query.force_new_chat = body.force_new_chat === true;
-  S().query.attempt = 0;
-  S().query.phase = "pending";
-  S().status = "pending";
-
-  // If this query requests a new chat, clear any pending NEW_CHAT command
-  // to prevent the extension from double-navigating (the query's force_new_chat
-  // flag will handle navigation in runPipeline).
-  if (body.force_new_chat && S().pendingCommand?.type === "NEW_CHAT") {
-    S().pendingCommand = null;
-  }
-
-  return jsonReply({ ok: true, seq: S().query.seq });
-});
 
 // GET /poll_query
 const PollQueryEndpoint = createEndpoint(["GET"], () => {
@@ -820,6 +1342,7 @@ const ClaimQueryEndpoint = createEndpoint(["POST"], (opts) => {
   S().active_attempt = S().query.attempt;
   S().query.phase = "claimed";
   S().running_since = Date.now();
+  S().last_activity_at = S().running_since;
   S().partial_text = null;
   S().partial_thinking = null;
   resetPerTurnTracking();
@@ -842,17 +1365,26 @@ const AckQueryPhaseEndpoint = createEndpoint(["POST"], (opts) => {
   if (!attemptMatches(body)) {
     return jsonReply({ ok: false, reason: "attempt_mismatch" });
   }
+  if (S().status !== "running") {
+    return jsonReply({ ok: false, reason: "attempt_not_running" });
+  }
   if (phaseOrder(nextPhase) < phaseOrder(S().query.phase)) {
     return jsonReply({ ok: false, reason: "phase_regression" });
   }
 
   S().query.phase = nextPhase;
+  applyTurnDiagnostic(body);
   if (nextPhase === "claimed" || nextPhase === "prompt_applied") {
     S().running_since = Date.now();
   }
-  if (nextPhase === "submitted" || nextPhase === "streaming") {
+  if (
+    nextPhase === "submit_started" ||
+    nextPhase === "submitted" ||
+    nextPhase === "streaming"
+  ) {
     S().running_since = Date.now();
   }
+  S().last_activity_at = Date.now();
   if (nextPhase === "submitted" && !S().run_state) {
     S().run_state = "submitted";
   }
@@ -882,6 +1414,7 @@ const ReleaseQueryEndpoint = createEndpoint(["POST"], (opts) => {
   S().active_seq = 0;
   S().active_attempt = 0;
   S().running_since = 0;
+  S().last_activity_at = 0;
   S().partial_text = null;
   S().partial_thinking = null;
   resetPerTurnTracking();
@@ -892,21 +1425,7 @@ const ReleaseQueryEndpoint = createEndpoint(["POST"], (opts) => {
 // GET /poll_response
 const PollResponseEndpoint = createEndpoint(["GET"], () => {
   expireStaleClaimIfNeeded();
-  // Passive timeout
-  if (
-    S().status === "running" &&
-    S().running_since > 0 &&
-    Date.now() - S().running_since > PIPELINE_TIMEOUT_MS
-  ) {
-    S().status = "error";
-    S().query.phase = "error";
-    S().responses.push({
-      seq: S().active_seq,
-      attempt: S().active_attempt || undefined,
-      error: "Server-side timeout: pipeline running for > 180s",
-      timestamp: new Date().toISOString(),
-    });
-  }
+  expireRunningPipelineIfNeeded();
 
   return jsonReply({
     status: S().status,
@@ -925,7 +1444,9 @@ const PollResponseEndpoint = createEndpoint(["GET"], () => {
     baseline_transcript_count: S().baseline_transcript_count,
     baseline_transcript_hash: S().baseline_transcript_hash,
     turn_status: S().turn_status,
+    diagnostic: S().last_diagnostic,
     current_seq: S().query.seq,
+    current_attempt: S().active_attempt,
   });
 });
 
@@ -939,6 +1460,23 @@ const UpdatePartialEndpoint = createEndpoint(["POST"], (opts) => {
   if (!attemptMatches(body)) {
     return jsonReply({ ok: false, reason: "attempt_mismatch" });
   }
+  if (S().status !== "running") {
+    return jsonReply({ ok: false, reason: "attempt_not_running" });
+  }
+  const activityBefore = JSON.stringify([
+    S().partial_text,
+    S().partial_thinking,
+    S().answer_anchor_id,
+    S().answer_revision,
+    S().thinking_revision,
+    S().run_state,
+    S().completion_reason,
+    S().remote_chat_url,
+    S().remote_chat_id,
+    S().user_turn_key,
+    S().assistant_turn_key,
+    S().turn_status,
+  ]);
   if ("answer_snapshot" in body) {
     S().partial_text = body.answer_snapshot as string | null;
   } else if ("text" in body) {
@@ -949,6 +1487,7 @@ const UpdatePartialEndpoint = createEndpoint(["POST"], (opts) => {
   } else if ("thinking" in body) {
     S().partial_thinking = body.thinking as string | null;
   }
+  applyTurnDiagnostic(body);
   applyRemoteTurnMetadata(body);
   if ("answer_anchor_id" in body) {
     S().answer_anchor_id =
@@ -989,6 +1528,23 @@ const UpdatePartialEndpoint = createEndpoint(["POST"], (opts) => {
   if (!S().turn_status) {
     S().turn_status = "submitted";
   }
+  const activityAfter = JSON.stringify([
+    S().partial_text,
+    S().partial_thinking,
+    S().answer_anchor_id,
+    S().answer_revision,
+    S().thinking_revision,
+    S().run_state,
+    S().completion_reason,
+    S().remote_chat_url,
+    S().remote_chat_id,
+    S().user_turn_key,
+    S().assistant_turn_key,
+    S().turn_status,
+  ]);
+  if (activityAfter !== activityBefore) {
+    S().last_activity_at = Date.now();
+  }
   return jsonReply({ ok: true });
 });
 
@@ -997,23 +1553,29 @@ const UpdateTurnStateEndpoint = createEndpoint(["POST"], (opts) => {
   const body = parseBody(opts.data);
   expireStaleClaimIfNeeded();
 
-  if (
-    "seq" in body &&
-    body.seq != null &&
-    S().active_seq > 0 &&
-    body.seq !== S().active_seq
-  ) {
+  const isAttemptBound =
+    ("seq" in body && body.seq != null) ||
+    ("attempt" in body && body.attempt != null);
+  if ("seq" in body && body.seq != null && body.seq !== S().active_seq) {
     return jsonReply({ ok: false, reason: "seq_mismatch" });
   }
-  if (
-    "attempt" in body &&
-    body.attempt != null &&
-    S().active_attempt > 0 &&
-    !attemptMatches(body)
-  ) {
+  if ("attempt" in body && body.attempt != null && !attemptMatches(body)) {
     return jsonReply({ ok: false, reason: "attempt_mismatch" });
   }
+  if (isAttemptBound && S().status !== "running") {
+    return jsonReply({ ok: false, reason: "attempt_not_running" });
+  }
 
+  const activityBefore = JSON.stringify([
+    S().remote_chat_url,
+    S().remote_chat_id,
+    S().user_turn_key,
+    S().assistant_turn_key,
+    S().baseline_transcript_count,
+    S().baseline_transcript_hash,
+    S().turn_status,
+  ]);
+  applyTurnDiagnostic(body);
   applyRemoteTurnMetadata(body);
 
   if ("turn_status" in body) {
@@ -1022,6 +1584,18 @@ const UpdateTurnStateEndpoint = createEndpoint(["POST"], (opts) => {
     if (nextStatus === "ready" && S().status === "running" && !S().run_state) {
       S().run_state = "submitted";
     }
+  }
+  const activityAfter = JSON.stringify([
+    S().remote_chat_url,
+    S().remote_chat_id,
+    S().user_turn_key,
+    S().assistant_turn_key,
+    S().baseline_transcript_count,
+    S().baseline_transcript_hash,
+    S().turn_status,
+  ]);
+  if (isAttemptBound && activityAfter !== activityBefore) {
+    S().last_activity_at = Date.now();
   }
 
   return jsonReply({
@@ -1045,6 +1619,21 @@ const SubmitResponseEndpoint = createEndpoint(["POST"], (opts) => {
   }
   if (!attemptMatches(body)) {
     return jsonReply({ ok: false, reason: "attempt_mismatch" });
+  }
+  if (S().status !== "running") {
+    return jsonReply({ ok: false, reason: "attempt_not_running" });
+  }
+
+  const terminalDiagnostic = normalizeTurnDiagnostic(body, S().last_diagnostic);
+  const contractError = validateTerminalDeliveryContract(
+    body,
+    terminalDiagnostic,
+  );
+  if (contractError) {
+    return jsonReply(
+      { error: `WebChat delivery verification failed: ${contractError}` },
+      409,
+    );
   }
 
   const entry = {
@@ -1106,6 +1695,7 @@ const SubmitResponseEndpoint = createEndpoint(["POST"], (opts) => {
           ? "incomplete"
           : "done",
     ),
+    diagnostic: terminalDiagnostic || undefined,
   };
   S().responses.push(entry);
   S().partial_text = null;
@@ -1122,6 +1712,7 @@ const SubmitResponseEndpoint = createEndpoint(["POST"], (opts) => {
   S().thinking_revision = entry.thinking_revision || 0;
   S().run_state = entry.run_state;
   S().completion_reason = entry.completion_reason || null;
+  S().last_diagnostic = entry.diagnostic || S().last_diagnostic || null;
   S().status = entry.error ? "error" : "done";
   S().query.phase = entry.error ? "error" : "done";
 
@@ -1141,7 +1732,11 @@ const HeartbeatEndpoint = createEndpoint(["GET"], () => {
 
 // GET /debug — minimal endpoint used by the browser extension for port discovery
 const DebugEndpoint = createEndpoint(["GET"], () => {
-  return jsonReply({ status: S().status });
+  return jsonReply({
+    status: S().status,
+    extension_supported_delivery_contracts:
+      relayGetExtensionStatus()?.supportedDeliveryContracts || [],
+  });
 });
 
 // GET /poll_command
@@ -1160,52 +1755,24 @@ const PollCommandEndpoint = createEndpoint(["GET"], () => {
 // GET /poll_stop — lightweight endpoint polled during active pipeline
 const PollStopEndpoint = createEndpoint(["GET"], () => {
   const requested = S().stopRequested;
+  const seq = S().stopRequestedSeq;
+  const attempt = S().stopRequestedAttempt;
   if (requested) {
     S().stopRequested = false;
+    S().stopRequestedSeq = 0;
+    S().stopRequestedAttempt = 0;
   }
-  return jsonReply({ stop: requested });
+  return jsonReply({ stop: requested, seq, attempt });
 });
 
-// POST /new_chat
-const NewChatEndpoint = createEndpoint(["POST"], () => {
-  resetState();
-  S().turn_status = "navigating";
-  S().pendingCommand = { type: "NEW_CHAT" };
-  return jsonReply({ ok: true });
-});
-
-// GET + POST /chat_history
-const ChatHistoryEndpoint = createEndpoint(["GET", "POST"], (opts) => {
-  if (opts.method === "POST") {
-    const body = parseBody(opts.data);
-    if (body.action === "submit_scraped") {
-      setScrapedTranscript(normalizeScrapedTranscriptSnapshot(body));
-      return jsonReply({ ok: true });
-    }
-    return jsonReply({ error: "Unknown action" }, 400);
+// POST /chat_history (extension pushes scraped transcripts; plugin reads in-process)
+const ChatHistoryEndpoint = createEndpoint(["POST"], (opts) => {
+  const body = parseBody(opts.data);
+  if (body.action === "submit_scraped") {
+    setScrapedTranscript(normalizeScrapedTranscriptSnapshot(body));
+    return jsonReply({ ok: true });
   }
-
-  // GET
-  if (opts.query?.action === "get_scraped") {
-    const snapshot = cloneScrapedTranscriptSnapshot(getScrapedTranscript());
-    return jsonReply({
-      messages: snapshot?.messages || [],
-      chatUrl: snapshot?.chatUrl || null,
-      chatId: snapshot?.chatId || null,
-      siteHostname: snapshot?.siteHostname || null,
-      capturedAt: snapshot?.capturedAt || 0,
-      source: snapshot?.source || null,
-    });
-  }
-
-  return jsonReply({
-    sessions: getMirroredHistory().map((s) => ({
-      id: s.id,
-      title: s.title,
-      chatUrl: s.chatUrl,
-    })),
-    site_sync: cloneHistorySiteSync(),
-  });
+  return jsonReply({ error: "Unknown action" }, 400);
 });
 
 // POST /update_chat_history
@@ -1219,48 +1786,52 @@ const UpdateChatHistoryEndpoint = createEndpoint(["POST"], (opts) => {
 });
 
 // POST /update_chat_url
-const UpdateChatUrlEndpoint = createEndpoint(["POST"], () => {
-  // Chat URL tracking (minimal — just acknowledge)
-  return jsonReply({ ok: true });
-});
-
-// POST /update_mode
-const UpdateModeEndpoint = createEndpoint(["POST"], () => {
-  return jsonReply({ ok: true });
-});
-
-// POST /load_chat
-const LoadChatEndpoint = createEndpoint(["POST"], (opts) => {
+const UpdateChatUrlEndpoint = createEndpoint(["POST"], (opts) => {
   const body = parseBody(opts.data);
-  const sessionId = body.sessionId as string;
-
-  // Look up in mirrored history
-  const session = getMirroredHistory().find((s) => s.id === sessionId);
-
-  resetState();
-
-  if (session?.chatUrl) {
-    S().remote_chat_url = session.chatUrl;
-    S().remote_chat_id = session.id;
-    S().turn_status = "navigating";
-    S().pendingCommand = {
-      type: "LOAD_CHAT",
-      chatUrl: session.chatUrl,
-      chatId: session.id,
-    };
+  const chatUrl =
+    typeof body.chat_url === "string"
+      ? body.chat_url
+      : typeof body.chatUrl === "string"
+        ? body.chatUrl
+        : null;
+  if (chatUrl) {
+    const reportedTarget = getWebChatTargetByUrl(chatUrl);
+    if (!reportedTarget) {
+      return jsonReply(
+        {
+          error: "The reported chat URL is not a recognized WebChat provider.",
+        },
+        400,
+      );
+    }
+    if (S().active_target && reportedTarget.id !== S().active_target) {
+      return jsonReply(
+        {
+          error:
+            "The reported chat URL does not match the active WebChat target.",
+        },
+        409,
+      );
+    }
+    S().remote_chat_url = chatUrl;
+    S().remote_chat_id = deriveRemoteChatIdFromUrl(chatUrl);
+    if (!S().turn_status) {
+      S().turn_status = "ready";
+    }
   }
-
   return jsonReply({
     ok: true,
-    session: session
-      ? {
-          id: session.id,
-          title: session.title,
-          chatUrl: session.chatUrl,
-          messages: [],
-        }
-      : { id: sessionId, title: "Unknown", chatUrl: null, messages: [] },
+    remote_chat_url: S().remote_chat_url,
+    remote_chat_id: S().remote_chat_id,
   });
+});
+
+// POST /update_mode — extension reports ChatGPT's actual thinking mode
+const UpdateModeEndpoint = createEndpoint(["POST"], (opts) => {
+  const body = parseBody(opts.data);
+  const mode = body.mode as string | undefined;
+  if (mode) S().reported_mode = mode;
+  return jsonReply({ ok: true });
 });
 
 // POST /extension_status — extension reports its tab status
@@ -1269,6 +1840,33 @@ const ExtensionStatusEndpoint = createEndpoint(["POST"], (opts) => {
   _store().extensionStatus = {
     chatTabAlive: !!body.chatTabAlive,
     chatUrl: (body.chatUrl as string) || null,
+    siteId: readNullableString(body.siteId),
+    url: readNullableString(body.url) || readNullableString(body.chatUrl),
+    contentScriptAlive: body.contentScriptAlive !== false,
+    contentScriptAliveExplicit: body.contentScriptAlive === true,
+    mainWorldInjected: body.mainWorldInjected !== false,
+    composerFound: body.composerFound !== false,
+    composerFoundExplicit: body.composerFound === true,
+    sendControlState: readNullableString(body.sendControlState),
+    uploadControlFound: body.uploadControlFound === true,
+    networkHookActive: body.networkHookActive !== false,
+    supportedDeliveryContracts: normalizeSupportedDeliveryContracts(
+      body.supportedDeliveryContracts,
+    ),
+    supportedTargets: normalizeSupportedTargets(body.supportedTargets),
+    answerCapture: normalizeAnswerCapture(body.answerCapture),
+    lastRequestAt: positiveIntOrNull(body.lastRequestAt),
+    lastStreamAt: positiveIntOrNull(body.lastStreamAt),
+    lastDiagnostic:
+      normalizeTurnDiagnostic(
+        {
+          ...(body.lastDiagnostic && typeof body.lastDiagnostic === "object"
+            ? (body.lastDiagnostic as Record<string, unknown>)
+            : {}),
+          siteId: body.siteId,
+        },
+        null,
+      ) || null,
     ts: Date.now(),
   };
   _store().lastExtensionContact = Date.now();
@@ -1284,7 +1882,6 @@ const ENDPOINTS: Record<string, ReturnType<typeof createEndpoint>> = {
   [`${PREFIX}/extension_status`]: ExtensionStatusEndpoint,
   [`${PREFIX}/debug`]: DebugEndpoint,
 
-  [`${PREFIX}/submit_query`]: SubmitQueryEndpoint,
   [`${PREFIX}/poll_query`]: PollQueryEndpoint,
   [`${PREFIX}/claim_query`]: ClaimQueryEndpoint,
   [`${PREFIX}/ack_query_phase`]: AckQueryPhaseEndpoint,
@@ -1295,12 +1892,10 @@ const ENDPOINTS: Record<string, ReturnType<typeof createEndpoint>> = {
   [`${PREFIX}/submit_response`]: SubmitResponseEndpoint,
   [`${PREFIX}/poll_command`]: PollCommandEndpoint,
   [`${PREFIX}/poll_stop`]: PollStopEndpoint,
-  [`${PREFIX}/new_chat`]: NewChatEndpoint,
   [`${PREFIX}/chat_history`]: ChatHistoryEndpoint,
   [`${PREFIX}/update_chat_history`]: UpdateChatHistoryEndpoint,
   [`${PREFIX}/update_chat_url`]: UpdateChatUrlEndpoint,
   [`${PREFIX}/update_mode`]: UpdateModeEndpoint,
-  [`${PREFIX}/load_chat`]: LoadChatEndpoint,
 };
 
 // ---------------------------------------------------------------------------
@@ -1315,16 +1910,47 @@ export function relaySubmitQuery(opts: {
   images?: string[] | null;
   chatgpt_mode?: string | null;
   target?: string | null;
+  expected_chat_url?: string | null;
+  expected_chat_id?: string | null;
   force_new_chat?: boolean;
+  delivery_contract_version?: number;
 }): { ok: boolean; seq: number; error?: string } {
   expireStaleClaimIfNeeded();
   if (S().status === "pending" || S().status === "running") {
     if (S().status === "running" && isRunningExpired()) {
-      S().status = "error";
-      S().query.phase = "error";
+      expireRunningPipelineIfNeeded();
     } else {
       return { ok: false, seq: 0, error: "pipeline_busy" };
     }
+  }
+
+  const requestedDeliveryContractVersion = Math.max(
+    0,
+    Math.floor(Number(opts.delivery_contract_version) || 0),
+  );
+  const compatibilityError = validateDeliveryContractForDispatch(
+    requestedDeliveryContractVersion,
+    opts.target,
+  );
+  if (compatibilityError) {
+    return { ok: false, seq: 0, error: compatibilityError };
+  }
+
+  const forceNewChat = opts.force_new_chat === true;
+  const clearRemoteBinding =
+    forceNewChat ||
+    Boolean(
+      opts.target &&
+      S().remote_chat_url &&
+      !isWebChatUrlForTarget(S().remote_chat_url, opts.target),
+    );
+  const expectedBinding = resolveExpectedChatBinding(
+    opts as Record<string, unknown>,
+    opts.target || null,
+    forceNewChat,
+  );
+  if (expectedBinding.error) {
+    return { ok: false, seq: 0, error: expectedBinding.error };
   }
 
   S().responses = [];
@@ -1339,8 +1965,11 @@ export function relaySubmitQuery(opts: {
   S().query.images = opts.images || null;
   S().query.chatgpt_mode = opts.chatgpt_mode || null;
   S().query.target = opts.target || null;
+  S().query.expected_chat_url = expectedBinding.expectedChatUrl;
+  S().query.expected_chat_id = expectedBinding.expectedChatId;
   S().active_target = opts.target || null;
-  S().query.force_new_chat = opts.force_new_chat === true;
+  S().query.force_new_chat = forceNewChat;
+  S().query.delivery_contract_version = requestedDeliveryContractVersion;
   S().query.attempt = 0;
   S().query.phase = "pending";
   S().status = "pending";
@@ -1351,8 +1980,25 @@ export function relaySubmitQuery(opts: {
   if (opts.force_new_chat && S().pendingCommand?.type === "NEW_CHAT") {
     S().pendingCommand = null;
   }
+  if (clearRemoteBinding) {
+    S().remote_chat_url = null;
+    S().remote_chat_id = null;
+    S().turn_status = forceNewChat ? "navigating" : null;
+  }
 
   return { ok: true, seq: S().query.seq };
+}
+
+/** Peek at the pending query without consuming it. */
+export function relayPollQuery(): {
+  status: RelayState["status"];
+  query: RelayState["query"] | null;
+} {
+  expireStaleClaimIfNeeded();
+  if (S().status === "pending") {
+    return { status: "pending", query: copyQueryState() };
+  }
+  return { status: S().status, query: null };
 }
 
 /** Claim the current pending query for an extension attempt. */
@@ -1372,6 +2018,7 @@ export function relayClaimQuery(seq: number): {
   S().active_attempt = S().query.attempt;
   S().query.phase = "claimed";
   S().running_since = Date.now();
+  S().last_activity_at = S().running_since;
   S().partial_text = null;
   S().partial_thinking = null;
   resetPerTurnTracking();
@@ -1380,6 +2027,71 @@ export function relayClaimQuery(seq: number): {
     ok: true,
     query: copyQueryState(),
   };
+}
+
+/** Advance the claimed query to the reported delivery phase. */
+export function relayAckQueryPhase(
+  seq: number,
+  phase: RelayQueryPhase,
+  attempt?: number,
+): { ok: boolean; reason?: string } {
+  expireStaleClaimIfNeeded();
+  if (seq !== S().active_seq) {
+    return { ok: false, reason: "seq_mismatch" };
+  }
+  if (typeof attempt === "number" && attempt !== S().active_attempt) {
+    return { ok: false, reason: "attempt_mismatch" };
+  }
+  if (phaseOrder(phase) < phaseOrder(S().query.phase)) {
+    return { ok: false, reason: "phase_regression" };
+  }
+
+  S().query.phase = phase;
+  if (
+    phase === "claimed" ||
+    phase === "prompt_applied" ||
+    phase === "submit_started" ||
+    phase === "submitted" ||
+    phase === "streaming"
+  ) {
+    S().running_since = Date.now();
+  }
+  S().last_activity_at = Date.now();
+  if (phase === "submitted" && !S().run_state) {
+    S().run_state = "submitted";
+  }
+  if (phase === "submitted") {
+    S().turn_status = "submitted";
+  }
+  return { ok: true };
+}
+
+/** Release a claimed query back to pending before ChatGPT accepts it. */
+export function relayReleaseQuery(
+  seq: number,
+  attempt?: number,
+): { ok: boolean; reason?: string } {
+  if (seq !== S().active_seq) {
+    return { ok: false, reason: "seq_mismatch" };
+  }
+  if (typeof attempt === "number" && attempt !== S().active_attempt) {
+    return { ok: false, reason: "attempt_mismatch" };
+  }
+  if (!isPreSubmitPhase(S().query.phase)) {
+    return { ok: false, reason: "already_submitted" };
+  }
+
+  S().status = "pending";
+  S().query.phase = "pending";
+  S().active_seq = 0;
+  S().active_attempt = 0;
+  S().running_since = 0;
+  S().last_activity_at = 0;
+  S().partial_text = null;
+  S().partial_thinking = null;
+  resetPerTurnTracking();
+
+  return { ok: true };
 }
 
 /** Poll for response directly from relay state (no HTTP). */
@@ -1400,24 +2112,12 @@ export function relayPollResponse(): {
   baseline_transcript_count: number;
   baseline_transcript_hash: string | null;
   turn_status: RelayTurnStatus | null;
+  diagnostic: RelayTurnDiagnostic | null;
   current_seq: number;
+  current_attempt: number;
 } {
   expireStaleClaimIfNeeded();
-  // Passive timeout
-  if (
-    S().status === "running" &&
-    S().running_since > 0 &&
-    Date.now() - S().running_since > PIPELINE_TIMEOUT_MS
-  ) {
-    S().status = "error";
-    S().query.phase = "error";
-    S().responses.push({
-      seq: S().active_seq,
-      attempt: S().active_attempt || undefined,
-      error: "Server-side timeout: pipeline running for > 180s",
-      timestamp: new Date().toISOString(),
-    });
-  }
+  expireRunningPipelineIfNeeded();
 
   return {
     status: S().status,
@@ -1436,13 +2136,14 @@ export function relayPollResponse(): {
     baseline_transcript_count: S().baseline_transcript_count,
     baseline_transcript_hash: S().baseline_transcript_hash,
     turn_status: S().turn_status,
+    diagnostic: S().last_diagnostic,
     current_seq: S().query.seq,
+    current_attempt: S().active_attempt,
   };
 }
 
 /** Send new chat command directly (no HTTP). */
 export function relayNewChat(target?: string): void {
-  ensureWebChatRelayRegistered();
   const prevTarget = S().active_target;
   resetState();
   S().active_target = target || prevTarget;
@@ -1452,7 +2153,6 @@ export function relayNewChat(target?: string): void {
 
 /** Set the active webchat target without sending a command. */
 export function relaySetActiveTarget(target: string): void {
-  ensureWebChatRelayRegistered();
   S().active_target = target;
 }
 
@@ -1462,23 +2162,24 @@ export function relaySetCommand(cmd: {
   chatUrl?: string;
   chatId?: string;
 }): void {
-  ensureWebChatRelayRegistered();
   S().pendingCommand = cmd as any;
 }
 
 /** Request the extension to stop ChatGPT generation (no HTTP). */
 export function relayRequestStop(): void {
-  ensureWebChatRelayRegistered();
   S().stopRequested = true;
+  S().stopRequestedSeq = S().active_seq || S().query.seq;
+  S().stopRequestedAttempt = S().active_attempt;
   // Write a cancel response so the plugin's pollForResponse exits immediately
   const currentSeq = S().query.seq;
   S().responses.push({
     seq: currentSeq,
+    attempt: S().active_attempt || undefined,
     text: S().partial_text || "",
     thinking: S().partial_thinking || undefined,
     error: undefined,
     timestamp: new Date().toISOString(),
-    run_state: "done",
+    run_state: "incomplete",
     completion_reason: "forced_cancel",
     remote_chat_url: S().remote_chat_url,
     remote_chat_id: S().remote_chat_id,
@@ -1486,18 +2187,18 @@ export function relayRequestStop(): void {
     assistant_turn_key: S().assistant_turn_key,
     baseline_transcript_count: S().baseline_transcript_count,
     baseline_transcript_hash: S().baseline_transcript_hash,
-    turn_status: "done",
+    turn_status: "incomplete",
   });
   // Reset relay state so new queries aren't rejected as "pipeline_busy"
   S().status = "idle";
   S().query.phase = "pending";
-  S().run_state = null;
+  S().run_state = "incomplete";
   S().completion_reason = "forced_cancel";
+  S().turn_status = "incomplete";
 }
 
-/** Refresh the current ChatGPT conversation by re-navigating and re-scraping. */
+/** Refresh the current provider conversation by re-navigating and re-scraping. */
 export function relayRefreshChat(): { ok: boolean; chatUrl: string | null } {
-  ensureWebChatRelayRegistered();
   const chatUrl = S().remote_chat_url;
   const chatId = S().remote_chat_id;
   if (!chatUrl) return { ok: false, chatUrl: null };
@@ -1521,7 +2222,6 @@ export function relayLoadChat(sessionId: string): {
     messages: unknown[];
   };
 } {
-  ensureWebChatRelayRegistered();
   const session = getMirroredHistory().find((s) => s.id === sessionId);
   resetState();
   if (session?.chatUrl) {
@@ -1561,7 +2261,7 @@ export function relayUpdateTurnState(opts: {
 }
 
 /** Get mirrored chat history directly (no HTTP). */
-function relayGetChatHistory(): Array<{
+export function relayGetChatHistory(): Array<{
   id: string;
   title: string;
   chatUrl: string | null;
@@ -1584,9 +2284,19 @@ export function relayGetHistorySnapshot(): {
   };
 }
 
+/** Get the reported ChatGPT mode (set by extension via /update_mode). */
+export function relayGetReportedMode(): string | null {
+  return S().reported_mode;
+}
+
 /** Get the latest scraped transcript snapshot directly (no HTTP). */
 export function relayGetScrapedTranscriptSnapshot(): ScrapedTranscriptSnapshot | null {
   return cloneScrapedTranscriptSnapshot(getScrapedTranscript());
+}
+
+/** Get scraped messages directly (no HTTP). */
+export function relayGetScrapedMessages(): ScrapedChatMessage[] | null {
+  return relayGetScrapedTranscriptSnapshot()?.messages || null;
 }
 
 /** Test-only visibility into the relay state. */
@@ -1616,9 +2326,48 @@ export function relayGetExtensionStatus(): ExtensionStatus | null {
   return s;
 }
 
+/** Explain why the latest extension heartbeat cannot serve a target. */
+export function relayGetExtensionReadinessError(
+  targetId: string | null | undefined,
+  deliveryContractVersion = ATTACHMENT_DELIVERY_CONTRACT_VERSION,
+): string | null {
+  return validateDeliveryContractForDispatch(deliveryContractVersion, targetId);
+}
+
+/** Test helper for exercising strict submissions without a browser runtime. */
+export function relaySetExtensionCapabilitiesForTests(
+  supportedDeliveryContracts: number[],
+): void {
+  _store().extensionStatus = {
+    chatTabAlive: true,
+    chatUrl: "https://chatgpt.com/",
+    siteId: "chatgpt",
+    url: "https://chatgpt.com/",
+    contentScriptAlive: true,
+    contentScriptAliveExplicit: true,
+    mainWorldInjected: true,
+    composerFound: true,
+    composerFoundExplicit: true,
+    sendControlState: "enabled",
+    uploadControlFound: true,
+    networkHookActive: true,
+    supportedDeliveryContracts: normalizeSupportedDeliveryContracts(
+      supportedDeliveryContracts,
+    ),
+    supportedTargets: ["chatgpt", "deepseek"],
+    answerCapture: "network",
+    lastRequestAt: null,
+    lastStreamAt: null,
+    lastDiagnostic: null,
+    ts: Date.now(),
+  };
+  _store().lastExtensionContact = Date.now();
+}
+
 /** Test helper to reset relay state without issuing commands. */
 export function relayResetForTests(): void {
   resetState();
+  S().active_target = null;
   setMirroredHistory([]);
   _store().historySiteSync = {};
   setScrapedTranscript(null);
@@ -1626,33 +2375,42 @@ export function relayResetForTests(): void {
   _store().extensionStatus = null;
 }
 
-function isWebChatRelayRegistered(): boolean {
-  return Object.keys(ENDPOINTS).every(
-    (path) => Zotero.Server.Endpoints[path] === ENDPOINTS[path],
-  );
-}
-
-function ensureWebChatRelayRegistered(): void {
-  if (isWebChatRelayRegistered()) return;
-  registerWebChatRelay();
+export function isWebChatRelayRegistered(): boolean {
+  const endpoints = Zotero.Server?.Endpoints;
+  if (!endpoints) return false;
+  return Object.keys(ENDPOINTS).every((path) => Boolean(endpoints[path]));
 }
 
 /**
  * Register all webchat relay endpoints on Zotero's built-in HTTP server.
- * Call during plugin startup.
+ * Idempotent; call when a WebChat provider is configured.
  */
 export function registerWebChatRelay(): void {
+  if (!Zotero.Server?.Endpoints || isWebChatRelayRegistered()) return;
   for (const [path, EndpointClass] of Object.entries(ENDPOINTS)) {
     Zotero.Server.Endpoints[path] = EndpointClass;
   }
+  const port = Zotero.Prefs.get("httpServer.port") || 23119;
+  appLogger.info(
+    `[webchat] Relay registered: ${Object.keys(ENDPOINTS).length} endpoints on port ${port}`,
+  );
 }
 
 /**
  * Remove all webchat relay endpoints from Zotero's server.
- * Call during plugin shutdown.
+ * Idempotent; call when WebChat is disabled or during plugin shutdown.
  */
 export function unregisterWebChatRelay(): void {
+  const endpoints = Zotero.Server?.Endpoints;
+  if (!endpoints) return;
+  let removed = 0;
   for (const path of Object.keys(ENDPOINTS)) {
-    delete Zotero.Server.Endpoints[path];
+    if (path in endpoints) {
+      delete endpoints[path];
+      removed += 1;
+    }
+  }
+  if (removed > 0) {
+    appLogger.info(`[webchat] Relay unregistered: ${removed} endpoints`);
   }
 }

@@ -1,102 +1,156 @@
-import { runCodexChat } from "../codex/client";
 /**
  * LLM API Client
  *
  * Provides streaming and non-streaming API calls to OpenAI-compatible endpoints.
  */
+import {
+  getCachedMemoryPromptText,
+  type MemoryPromptText,
+} from "./memoryFiles";
+import { providerHttpError } from "./retryAfter";
 
+import { appLogger } from "../core/logging";
 import { config } from "../../package.json";
 import { DEFAULT_SYSTEM_PROMPT } from "./llmDefaults";
 import {
   getAnthropicReasoningProfileForModel,
+  getDeepseekReasoningProfileForModel,
   getGeminiReasoningProfileForModel,
   getGrokReasoningProfileForModel,
+  getMimoReasoningProfileForModel,
   getOpenAIReasoningProfileForModel,
   getQwenReasoningProfileForModel,
   getReasoningDefaultLevelForModel,
-  shouldUseDeepseekThinkingPayload,
+  getThinkingSwitchProfileForModel,
   supportsReasoningForModel,
+  withGeminiThoughtSummaries,
 } from "./reasoningProfiles";
 import type {
-  ReasoningProvider,
   ReasoningLevel,
   OpenAIReasoningEffort,
   GeminiReasoningOption,
   GeminiReasoningProfile,
+  AnthropicAdaptiveEffort,
+  AnthropicThinkingMode,
   AnthropicReasoningProfile,
   QwenReasoningProfile,
 } from "./reasoningProfiles";
+import type {
+  ChatMessage,
+  ImageContent,
+  MessageContent,
+  ReasoningConfig,
+  ReasoningEvent,
+  TextContent,
+  UsageStats,
+  ModelTurnCompletion,
+  ModelTurnOutcome,
+} from "../shared/llm";
+export type {
+  ChatMessage,
+  ReasoningConfig,
+  ReasoningEvent,
+  UsageStats,
+  ModelTurnCompletion,
+  ModelTurnOutcome,
+} from "../shared/llm";
 import {
-  EMBEDDINGS_ENDPOINT,
   FILES_ENDPOINT,
+  getAbortController,
   resolveEndpoint,
   usesMaxCompletionTokens,
 } from "./apiHelpers";
 import { pathToFileUrl } from "./localPath";
 import {
   normalizeTemperature,
-  normalizeMaxTokens,
-  normalizeInputTokenCap,
+  resolveGeminiTemperature,
 } from "./normalization";
 import {
   getDefaultModelEntry,
   getDefaultProviderGroup,
-  getModelProviderGroups,
   type ModelProviderAuthMode,
 } from "./modelProviders";
 import {
   detectProviderPreset,
   isGrokApiBase,
-  providerSupportsResponsesEndpoint,
+  providerSupportsFileUploads,
 } from "./providerPresets";
 import {
-  normalizeProviderProtocolForAuthMode,
+  inferLegacyProviderProtocol,
   type ProviderProtocol,
 } from "./providerProtocol";
 import {
-  buildProviderTransportHeaders,
+  buildProviderAuthHeaders,
+  sendProviderRequest,
+  createProviderRequestScope,
+  type ProviderRequestScope,
   resolveAnthropicMessagesEndpoint,
   resolveGeminiNativeEndpoint,
+  resolveOllamaNativeEndpoint,
   resolveProviderTransportEndpoint,
 } from "./providerTransport";
+import { parseDataUrl } from "../shared/dataUrl";
+import { readFileRefAsBase64 } from "../agent/model/shared";
+import { buildMultipartRequest } from "./multipart";
 import {
   applyModelInputTokenCap,
   estimateConversationTokens,
-  getModelInputTokenLimit,
+  estimateWirePayloadTokens,
+  resolveModelInputTokenLimit,
   type InputCapResult,
 } from "./modelInputCap";
+import {
+  documentContextEntry,
+  isDocumentContextPart,
+  placeDocumentContext,
+  type DocumentContextPlacement,
+  type RequestMessage,
+} from "./documentContextMessages";
+import { resolveProviderCapabilities } from "../providers";
+import {
+  anthropicPromptTokens,
+  extractContextCacheUsage,
+  type ContextCachePlan,
+} from "../contextCache/manager";
+import type { ModelInputMode, OutputTokenLimitSetting } from "../shared/types";
+import {
+  compileReasoningControls,
+  ensureModelCapabilities,
+  getModelCapabilities,
+  resolveModelReasoningSelection,
+  isRecord,
+  isReservedRequestKey,
+  profileOverrideAppliesTo,
+  type ModelProfileOverride,
+  flattenToDotPaths,
+  toReasoningProvider,
+  type ResolvedModelCapabilities,
+} from "../modelCapabilities";
+import {
+  CODEX_DIRECT_RESPONSES_URL,
+  buildCodexAuthHeaders,
+  refreshCodexAuthSession,
+  resolveCodexAuthSession,
+} from "../codexAuth/auth";
+import {
+  assertCodexDirectModelAvailable,
+  buildCodexDirectServiceTierPayload,
+  sanitizeCodexDirectReasoningConfig,
+} from "../codexAuth/modelCatalog";
+import {
+  AUTO_REQUIRED_OUTPUT_TOKEN_SEED,
+  INPUT_ESTIMATE_SAFETY_RATIO,
+  resolveContextAllocation,
+  resolveOutputRequestPolicy,
+  resolveOutputReserve,
+  resolveTransmittedOutputPolicy,
+  type OutputRequestPolicy,
+} from "./outputTokenPolicy";
 
 // =============================================================================
 // Types
 // =============================================================================
 
-/** Image content for vision-capable models */
-type ImageContent = {
-  type: "image_url";
-  image_url: {
-    url: string;
-    detail?: "low" | "high" | "auto";
-  };
-};
-
-/** Text content */
-type TextContent = {
-  type: "text";
-  text: string;
-};
-
-/** Message content can be string or array of content parts (for vision) */
-type MessageContent = string | (TextContent | ImageContent)[];
-
-export type ChatMessage = {
-  role: "user" | "assistant" | "system";
-  content: MessageContent;
-};
-
-export type ReasoningConfig = {
-  provider: ReasoningProvider;
-  level: ReasoningLevel;
-};
 export type ChatFileAttachment = {
   name: string;
   mimeType?: string;
@@ -104,11 +158,24 @@ export type ChatFileAttachment = {
   contentHash?: string;
 };
 
-type ChatParams = {
+export type ChatParams = {
   prompt: string;
+  /**
+   * The conversation's memory snapshot (memoryForConversation). Sent in the
+   * system message, so it must stay identical across the chat's turns for
+   * the prompt cache to hit; without it, the files as last read are used.
+   */
+  memory?: MemoryPromptText;
   context?: string;
+  /**
+   * Where the context goes in the conversation. Missing means the same
+   * context is sent on every turn ("conversation").
+   */
+  contextPlacement?: DocumentContextPlacement;
   history?: ChatMessage[];
   signal?: AbortSignal;
+  /** Base64 data URL of an image to include with the prompt (legacy single-image field) */
+  image?: string;
   /** Base64 data URLs to include with the prompt */
   images?: string[];
   /** Override model for this request */
@@ -121,26 +188,40 @@ type ChatParams = {
   authMode?: ModelProviderAuthMode;
   /** Optional reasoning control from UI */
   reasoning?: ReasoningConfig;
+  /**
+   * Codex Direct requests: the speed choice (codexAuth/reasoningPrefs); the
+   * body names the tier it resolves to for the model.
+   */
+  serviceTier?: string;
   /** Optional custom sampling temperature */
   temperature?: number;
-  /** Optional custom token budget for completion/output */
-  maxTokens?: number;
+  /** Per-response provider output policy. Missing is Auto. */
+  outputTokenLimit?: OutputTokenLimitSetting;
   /** Optional override for input token cap. */
   inputTokenCap?: number;
+  /** Optional per-model input capability override. Missing means auto. */
+  inputMode?: ModelInputMode;
   /** Local files to upload and attach when using Responses API */
   attachments?: ChatFileAttachment[];
   /** Extra system-only guidance added to the same request */
   systemMessages?: string[];
   /** Override provider protocol for this request */
   providerProtocol?: ProviderProtocol;
+  /** Provider-side prompt/context cache plan resolved by the context planner. */
+  contextCache?: ContextCachePlan;
+  /** Session-only opaque state for resuming an incomplete provider response. */
+  continuationState?: unknown;
+  /** Conversation or standalone operation identity, preserved across retries. */
+  requestScope?: ProviderRequestScope;
+  /**
+   * User-authored capability overrides for the selected model. Threaded through
+   * so capability resolution, token clamping and the request body all see the
+   * same picture the preferences pane showed.
+   */
+  profileOverride?: ModelProfileOverride;
 };
 
-export type ReasoningEvent = {
-  summary?: string;
-  details?: string;
-};
-
-type ContextBudgetPlan = {
+export type ContextBudgetPlan = {
   modelLimitTokens: number;
   limitTokens: number;
   softLimitTokens: number;
@@ -150,13 +231,7 @@ type ContextBudgetPlan = {
   contextBudgetTokens: number;
 };
 
-export type UsageStats = {
-  promptTokens: number;
-  completionTokens: number;
-  totalTokens: number;
-};
-
-type PreparedChatRequest = {
+export type PreparedChatRequest = {
   apiBase: string;
   apiKey: string;
   authMode: ModelProviderAuthMode;
@@ -165,6 +240,7 @@ type PreparedChatRequest = {
   messages: ChatMessage[];
   inputCap: InputCapResult;
   providerProtocol: ProviderProtocol;
+  contextCache?: ContextCachePlan;
 };
 
 interface StreamChoice {
@@ -188,19 +264,152 @@ interface CompletionResponse {
   choices?: Array<{
     message?: { content?: string };
     text?: string;
+    finish_reason?: string | null;
   }>;
 }
 
-interface EmbeddingResponse {
-  data?: Array<{ index?: number; embedding?: number[] }>;
+const COMPLETE_MODEL_TURN = { status: "complete" } as const;
+
+function modelTurnOutcome(
+  text: string,
+  completion: ModelTurnCompletion = COMPLETE_MODEL_TURN,
+  continuationState?: unknown,
+): ModelTurnOutcome {
+  return {
+    text,
+    completion,
+    ...(continuationState === undefined ? {} : { continuationState }),
+  };
 }
+
+/** Normalize terminal metadata without inspecting or retaining model content. */
+export function normalizeProviderCompletion(
+  providerReason: unknown,
+  options?: { responseStatus?: unknown },
+): ModelTurnCompletion {
+  const rawReason =
+    typeof providerReason === "string" ? providerReason.trim() : "";
+  const reason = rawReason.toLowerCase();
+  const responseStatus =
+    typeof options?.responseStatus === "string"
+      ? options.responseStatus.trim().toLowerCase()
+      : "";
+
+  if (responseStatus === "incomplete" && !reason) {
+    return {
+      status: "blocked",
+      reason: "other",
+      providerReason: "incomplete",
+    };
+  }
+
+  if (
+    reason === "length" ||
+    reason === "max_tokens" ||
+    reason === "max_output_tokens" ||
+    reason === "max_tokens_exceeded" ||
+    reason === "max_completion_tokens"
+  ) {
+    return {
+      status: "incomplete",
+      reason: "output_limit",
+      ...(rawReason ? { providerReason: rawReason } : {}),
+    };
+  }
+  if (
+    reason === "model_context_window_exceeded" ||
+    reason === "context_length_exceeded" ||
+    reason === "context_window_exceeded" ||
+    reason === "max_context_length"
+  ) {
+    return {
+      status: "incomplete",
+      reason: "context_limit",
+      providerReason: rawReason,
+    };
+  }
+  if (reason === "pause_turn" || reason === "provider_pause") {
+    return {
+      status: "incomplete",
+      reason: "provider_pause",
+      providerReason: rawReason,
+    };
+  }
+  if (
+    reason === "content_filter" ||
+    reason === "safety" ||
+    reason === "blocked" ||
+    reason === "blocklist" ||
+    reason === "prohibited_content" ||
+    reason === "spii"
+  ) {
+    return {
+      status: "blocked",
+      reason: "safety",
+      providerReason: rawReason,
+    };
+  }
+  if (reason === "refusal" || reason === "refused") {
+    return {
+      status: "blocked",
+      reason: "refusal",
+      providerReason: rawReason,
+    };
+  }
+  if (
+    reason === "malformed_tool_call" ||
+    reason === "malformed_function_call" ||
+    reason === "unexpected_tool_call"
+  ) {
+    return {
+      status: "blocked",
+      reason: "malformed_tool_call",
+      providerReason: rawReason,
+    };
+  }
+  if (
+    (!reason && !responseStatus) ||
+    reason === "stop" ||
+    reason === "end_turn" ||
+    reason === "tool_use" ||
+    reason === "tool_calls" ||
+    reason === "completed" ||
+    responseStatus === "completed"
+  ) {
+    return COMPLETE_MODEL_TURN;
+  }
+  return {
+    status: "blocked",
+    reason: "other",
+    providerReason: rawReason || responseStatus || "unknown",
+  };
+}
+
+export function requireCompleteModelText(
+  outcome: ModelTurnOutcome,
+  operation = "Model utility call",
+): string {
+  if (outcome.completion.status !== "complete") {
+    const reason =
+      "reason" in outcome.completion ? outcome.completion.reason : "other";
+    throw new Error(`${operation} did not complete (${reason}).`);
+  }
+  if (!outcome.text.trim()) {
+    throw new Error(`${operation} returned no visible text.`);
+  }
+  return outcome.text;
+}
+
+type NativePdfPart = {
+  base64: string;
+};
 
 // =============================================================================
 // Constants
 // =============================================================================
 
 const DEFAULT_MODEL = "gpt-4o-mini";
-const DEFAULT_EMBEDDING_MODEL = "text-embedding-3-small";
+export const DEFAULT_CODEX_API_BASE = CODEX_DIRECT_RESPONSES_URL;
 
 const COPILOT_GITHUB_CLIENT_ID = "Iv1.b507a08c87ecfe98";
 const COPILOT_DEVICE_CODE_URL = "https://github.com/login/device/code";
@@ -221,6 +430,7 @@ function getApiConfig(overrides?: {
   authMode?: ModelProviderAuthMode;
   model?: string;
   providerProtocol?: ProviderProtocol;
+  memory?: MemoryPromptText;
 }) {
   const defaultEntry = getDefaultModelEntry();
   const defaultProviderGroup = getDefaultProviderGroup();
@@ -229,35 +439,65 @@ function getApiConfig(overrides?: {
     defaultProviderGroup?.authMode ||
     "api_key") as ModelProviderAuthMode;
   const prefApiBase =
-    defaultEntry?.apiBase || defaultProviderGroup?.apiBase || "";
+    defaultEntry?.apiBase ||
+    defaultProviderGroup?.apiBase ||
+    getPref("apiBasePrimary") ||
+    getPref("apiBase") ||
+    "";
   const resolvedApiBase =
-    overrides?.apiBase ||
-    prefApiBase ||
-    (authMode === "copilot_auth" ? DEFAULT_COPILOT_API_BASE : "");
+    authMode === "codex_auth"
+      ? DEFAULT_CODEX_API_BASE
+      : overrides?.apiBase ||
+        prefApiBase ||
+        (authMode === "codex_app_server"
+          ? DEFAULT_CODEX_API_BASE
+          : authMode === "copilot_auth"
+            ? DEFAULT_COPILOT_API_BASE
+            : "");
   const apiBase = resolvedApiBase.trim().replace(/\/$/, "");
   const apiKey = (
     overrides?.apiKey ||
     defaultEntry?.apiKey ||
     defaultProviderGroup?.apiKey ||
+    getPref("apiKeyPrimary") ||
+    getPref("apiKey") ||
     ""
   ).trim();
-  const defaultModel = defaultEntry?.model || DEFAULT_MODEL;
-  const model = (overrides?.model || defaultModel).trim();
-  const embeddingModel = getPref("embeddingModel") || DEFAULT_EMBEDDING_MODEL;
-  const customSystemPrompt = getPref("systemPrompt") || "";
-  const storedProviderProtocol =
-    overrides?.apiBase || overrides?.authMode
-      ? undefined
-      : defaultEntry?.providerProtocol ||
-        defaultProviderGroup?.providerProtocol;
-  const providerProtocol = normalizeProviderProtocolForAuthMode({
-    protocol: overrides?.providerProtocol || storedProviderProtocol,
-    authMode,
-    apiBase,
-    model,
-  });
+  const modelPrimary =
+    defaultEntry?.model ||
+    getPref("modelPrimary") ||
+    getPref("model") ||
+    DEFAULT_MODEL;
+  const model = (overrides?.model || modelPrimary).trim();
+  // The user's instructions (AGENTS.md) and memory: plain chat, inline ask,
+  // and Codex's panel system message all start from this config.
+  // Only Codex (its own file tools) can edit the memory files from here;
+  // plain chat and inline ask get the memory without the editing rules.
+  const memoryText =
+    overrides?.memory ??
+    getCachedMemoryPromptText({
+      canEditFiles: authMode === "codex_app_server",
+    });
+  const customSystemPrompt = [memoryText.instructions, memoryText.memory]
+    .filter(Boolean)
+    .join("\n\n");
+  const providerProtocol: ProviderProtocol = (() => {
+    if (authMode === "codex_auth") return "codex_responses";
+    if (overrides?.providerProtocol) return overrides.providerProtocol;
+    // Only inherit the configured group protocol when we are actually using that
+    // group's base URL. If the caller supplied their own apiBase override, derive
+    // the protocol from that URL instead so the correct transport is selected
+    // (e.g. a Grok /v1/responses URL should use responses_api, not the
+    // openai_chat_compat default from an unrelated legacy group entry).
+    if (!overrides?.apiBase) {
+      if (defaultEntry?.providerProtocol) return defaultEntry.providerProtocol;
+      if (defaultProviderGroup?.providerProtocol)
+        return defaultProviderGroup.providerProtocol;
+    }
+    return inferLegacyProviderProtocol({ authMode, apiBase });
+  })();
 
-  if (!apiBase && authMode !== "codex_app_server") {
+  if (!apiBase) {
     throw new Error("API URL is missing in preferences");
   }
 
@@ -266,78 +506,10 @@ function getApiConfig(overrides?: {
     apiKey,
     authMode,
     model,
-    embeddingModel,
     systemPrompt: customSystemPrompt
       ? `${DEFAULT_SYSTEM_PROMPT}\n\n${customSystemPrompt}`
       : DEFAULT_SYSTEM_PROMPT,
     providerProtocol,
-  };
-}
-
-type ResolvedEmbeddingConfig = {
-  apiBase: string;
-  apiKey: string;
-  model: string;
-  providerKey: string;
-  cacheKey: string;
-  attemptKey: string;
-};
-
-function normalizeEmbeddingApiBase(apiBase: string): string {
-  return apiBase.trim().replace(/\/+$/, "");
-}
-
-function fingerprintEmbeddingSecret(secret: string): string {
-  let hash = 2166136261;
-  for (let i = 0; i < secret.length; i += 1) {
-    hash ^= secret.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  return (hash >>> 0).toString(16);
-}
-
-function resolveSeparateEmbeddingApiKey(embeddingProvider: string): string {
-  const explicitKey = (getPref("embeddingApiKey") || "").toString().trim();
-  if (explicitKey || embeddingProvider === "custom") return explicitKey;
-
-  const groups = getModelProviderGroups();
-  for (const group of groups) {
-    if (!group.apiKey.trim() || group.authMode !== "api_key") continue;
-    if (detectProviderPreset(group.apiBase) === embeddingProvider) {
-      return group.apiKey.trim();
-    }
-  }
-  return "";
-}
-
-export function getResolvedEmbeddingConfig(): ResolvedEmbeddingConfig {
-  const embeddingProvider = (getPref("embeddingProvider") || "")
-    .toString()
-    .trim();
-  const embeddingApiBase = normalizeEmbeddingApiBase(
-    (getPref("embeddingApiBase") || "").toString(),
-  );
-  const explicitEmbeddingModel = (getPref("embeddingModel") || "")
-    .toString()
-    .trim();
-
-  if (!embeddingApiBase) {
-    throw new Error(
-      "No embedding provider configured. Enable semantic search and select a provider in Settings → Customization.",
-    );
-  }
-
-  const apiKey = resolveSeparateEmbeddingApiKey(embeddingProvider);
-  const model = explicitEmbeddingModel || DEFAULT_EMBEDDING_MODEL;
-  const providerKey = `${embeddingProvider}:${embeddingApiBase}`;
-  const cacheKey = `${providerKey}:${model}`;
-  return {
-    apiBase: embeddingApiBase,
-    apiKey,
-    model,
-    providerKey,
-    cacheKey,
-    attemptKey: `${cacheKey}:auth=${fingerprintEmbeddingSecret(apiKey)}`,
   };
 }
 
@@ -374,6 +546,7 @@ type ZoteroFileLike = {
 };
 
 const uploadedResponseFileIdCache = new Map<string, string>();
+
 function getIOUtils(): IOUtilsLike | undefined {
   const fromGlobal = (globalThis as unknown as { IOUtils?: IOUtilsLike })
     .IOUtils;
@@ -627,10 +800,10 @@ function isCopilotModelUsable(m: CopilotModelEntry): boolean {
   ) {
     return false;
   }
-  // Exclude internal duplicate entries hidden from the model picker.
+  // Exclude internal/legacy duplicates (model_picker_enabled=false with no category)
   if (m.model_picker_enabled === false && !m.model_picker_category)
     return false;
-  // Exclude Codex IDE-only models that are not usable via the general API.
+  // Exclude codex agent-only models (gated to VS Code agent, not usable via general API)
   if (typeof m.id === "string" && /-codex($|-)/i.test(m.id)) return false;
   // Exclude VS Code internal models (oswe = fine-tuned for VS Code Copilot)
   if (typeof m.id === "string" && /^oswe-/i.test(m.id)) return false;
@@ -650,7 +823,7 @@ function resolveCopilotModelProtocol(
   return undefined; // chat-compatible or both → inherit group default
 }
 
-type CopilotModelInfo = {
+export type CopilotModelInfo = {
   id: string;
   name: string;
   protocol?: ProviderProtocol;
@@ -716,8 +889,8 @@ export async function readLocalFileBytes(path: string): Promise<Uint8Array> {
       const data = await zoteroFile.getContentsAsync(normalizedPath);
       const bytes = coerceToBytes(data);
       if (bytes) return bytes;
-    } catch {
-      // Try the next Zotero/local file API.
+    } catch (err) {
+      appLogger.warn("LLM: Zotero.File.getContentsAsync failed", err);
     }
   }
   if (zoteroFile?.getBinaryContentsAsync) {
@@ -726,8 +899,8 @@ export async function readLocalFileBytes(path: string): Promise<Uint8Array> {
       const data = await zoteroFile.getBinaryContentsAsync(normalizedPath);
       const bytes = coerceToBytes(data);
       if (bytes) return bytes;
-    } catch {
-      // Try fetch(file://) below.
+    } catch (err) {
+      appLogger.warn("LLM: Zotero.File.getBinaryContentsAsync failed", err);
     }
   }
 
@@ -739,8 +912,13 @@ export async function readLocalFileBytes(path: string): Promise<Uint8Array> {
       if (res.ok) {
         return new Uint8Array(await res.arrayBuffer());
       }
-    } catch {
-      // The final error lists every attempted local file reader.
+      appLogger.warn(
+        "LLM: fetch(file://) returned non-OK status",
+        res.status,
+        res.statusText,
+      );
+    } catch (err) {
+      appLogger.warn("LLM: fetch(file://) failed", err);
     }
   }
 
@@ -817,92 +995,37 @@ function isPurposeValidationError(status: number, bodyText: string): boolean {
   return /purpose/i.test(bodyText);
 }
 
-function getFormDataCtor(): typeof FormData | undefined {
-  const fromGlobal = (globalThis as { FormData?: typeof FormData }).FormData;
-  if (typeof fromGlobal === "function") return fromGlobal;
-  const fromToolkit = ztoolkit.getGlobal("FormData") as
-    | typeof FormData
-    | undefined;
-  return typeof fromToolkit === "function" ? fromToolkit : undefined;
-}
-
-function getBlobCtor(): typeof Blob | undefined {
-  const fromGlobal = (globalThis as { Blob?: typeof Blob }).Blob;
-  if (typeof fromGlobal === "function") return fromGlobal;
-  const fromToolkit = ztoolkit.getGlobal("Blob") as typeof Blob | undefined;
-  return typeof fromToolkit === "function" ? fromToolkit : undefined;
-}
-
-function toSafeMultipartToken(value: string): string {
-  return (value || "").replace(/[\r\n"]/g, "_").trim() || "attachment";
-}
-
-function concatBytes(parts: Uint8Array[]): Uint8Array {
-  const totalLength = parts.reduce((sum, part) => sum + part.byteLength, 0);
-  const out = new Uint8Array(totalLength);
-  let offset = 0;
-  for (const part of parts) {
-    out.set(part, offset);
-    offset += part.byteLength;
-  }
-  return out;
-}
-
-function buildManualMultipartBody(params: {
-  purpose: string;
-  fileName: string;
-  mimeType: string;
-  bytes: Uint8Array;
-}): { body: Uint8Array; contentType: string } {
-  const encoder = new TextEncoder();
-  const boundary = `----llmforzoterolite-${Date.now().toString(16)}-${Math.random().toString(16).slice(2)}`;
-  const safePurpose = toSafeMultipartToken(params.purpose);
-  const safeFileName = toSafeMultipartToken(params.fileName);
-  const safeMimeType = toSafeMultipartToken(params.mimeType);
-
-  const prefix = encoder.encode(
-    `--${boundary}\r\n` +
-      `Content-Disposition: form-data; name="purpose"\r\n\r\n` +
-      `${safePurpose}\r\n` +
-      `--${boundary}\r\n` +
-      `Content-Disposition: form-data; name="file"; filename="${safeFileName}"\r\n` +
-      `Content-Type: ${safeMimeType}\r\n\r\n`,
-  );
-  const suffix = encoder.encode(`\r\n--${boundary}--\r\n`);
-  return {
-    body: concatBytes([prefix, params.bytes, suffix]),
-    contentType: `multipart/form-data; boundary=${boundary}`,
-  };
-}
-
 function buildUploadRequest(params: {
   purpose: string;
   fileName: string;
   mimeType: string;
   bytes: Uint8Array;
 }): { body: BodyInit; contentType?: string; mode: "formdata" | "manual" } {
-  const FormDataCtor = getFormDataCtor();
-  const BlobCtor = getBlobCtor();
-  if (FormDataCtor && BlobCtor) {
-    const body = new FormDataCtor();
-    const blob = new BlobCtor([params.bytes], {
-      type: params.mimeType || "application/octet-stream",
-    });
-    body.append("purpose", params.purpose || "assistants");
-    body.append("file", blob, params.fileName || "attachment");
-    return { body, mode: "formdata" };
-  }
-
-  const manual = buildManualMultipartBody({
-    purpose: params.purpose,
-    fileName: params.fileName,
-    mimeType: params.mimeType,
-    bytes: params.bytes,
-  });
+  const request = buildMultipartRequest(
+    [
+      { name: "purpose", value: params.purpose || "assistants" },
+      {
+        name: "file",
+        filename: params.fileName || "attachment",
+        contentType: params.mimeType || "application/octet-stream",
+        data: params.bytes,
+      },
+    ],
+    {
+      boundaryPrefix: "llmforzotero",
+      fallbackName: "attachment",
+      preferFormData: true,
+    },
+  );
   return {
-    body: manual.body,
-    contentType: manual.contentType,
-    mode: "manual",
+    ...request,
+    body:
+      request.body instanceof Uint8Array
+        ? (request.body.buffer.slice(
+            request.body.byteOffset,
+            request.body.byteOffset + request.body.byteLength,
+          ) as ArrayBuffer)
+        : request.body,
   };
 }
 
@@ -949,6 +1072,13 @@ async function uploadAttachmentForResponses(params: {
           "Content-Type": uploadRequest.contentType,
         }
       : headers;
+    if (uploadRequest.mode === "manual") {
+      appLogger.debug(
+        "LLM: Uploading attachment via manual multipart fallback",
+        params.attachment.name,
+      );
+    }
+
     const res = await getFetch()(filesUrl, {
       method: "POST",
       headers: requestHeaders,
@@ -978,7 +1108,7 @@ async function uploadAttachmentForResponses(params: {
   throw new Error(lastError);
 }
 
-async function uploadFilesForResponses(params: {
+export async function uploadFilesForResponses(params: {
   apiBase: string;
   apiKey: string;
   attachments: ChatFileAttachment[] | undefined;
@@ -1001,7 +1131,7 @@ async function uploadFilesForResponses(params: {
       seen.add(fileId);
       fileIds.push(fileId);
     } catch (err) {
-      ztoolkit.log(
+      appLogger.warn(
         "LLM: Failed to upload attachment to Responses API",
         attachment.name,
         err,
@@ -1011,19 +1141,18 @@ async function uploadFilesForResponses(params: {
   return fileIds;
 }
 
-/** Build messages array from params */
+/**
+ * Build the request's messages. The system channel holds instructions only;
+ * the document context is its own entry until prepareChatRequest places it
+ * in a user message.
+ */
 function buildMessages(
   params: ChatParams,
   systemPrompt: string,
-): ChatMessage[] {
-  const messages: ChatMessage[] = [{ role: "system", content: systemPrompt }];
-
-  if (params.context) {
-    messages.push({
-      role: "system",
-      content: `Document Context:\n${params.context}`,
-    });
-  }
+): RequestMessage[] {
+  const messages: RequestMessage[] = [
+    { role: "system", content: systemPrompt },
+  ];
 
   if (Array.isArray(params.systemMessages)) {
     for (const systemMessage of params.systemMessages) {
@@ -1033,6 +1162,10 @@ function buildMessages(
         content: systemMessage.trim(),
       });
     }
+  }
+
+  if (params.context) {
+    messages.push(documentContextEntry(params.context));
   }
 
   if (params.history?.length) {
@@ -1047,6 +1180,10 @@ function buildMessages(
       }
     }
   }
+  if (typeof params.image === "string" && params.image.trim()) {
+    imageUrls.push(params.image.trim());
+  }
+
   // Build user message - with image(s) if provided (vision API format)
   if (imageUrls.length) {
     const contentParts: (TextContent | ImageContent)[] = [
@@ -1075,6 +1212,47 @@ function buildMessages(
   return messages;
 }
 
+function stripUnsupportedImageContent<T extends ChatMessage>(
+  messages: T[],
+  params: {
+    modelName: string;
+    apiBase?: string;
+    authMode?: ModelProviderAuthMode;
+    providerProtocol?: ProviderProtocol;
+    inputMode?: ModelInputMode;
+  },
+): T[] {
+  const capabilities = resolveProviderCapabilities({
+    model: params.modelName,
+    apiBase: params.apiBase,
+    authMode: params.authMode,
+    protocol: params.providerProtocol,
+    inputMode: params.inputMode,
+  });
+  if (capabilities.images) return messages;
+  return messages.map((message) => {
+    if (typeof message.content === "string") return message;
+    const omittedImageCount = message.content.filter(
+      (part) => part.type === "image_url",
+    ).length;
+    const textParts = message.content
+      .filter((part): part is TextContent => part.type === "text")
+      .map((part) => part.text)
+      .filter((text) => text.trim());
+    const omittedNotice =
+      omittedImageCount > 0
+        ? `[${omittedImageCount} image input${
+            omittedImageCount === 1 ? "" : "s"
+          } omitted because ${params.modelName || "the selected model"} does not support image input.]`
+        : "";
+    const content = [...textParts, omittedNotice].filter(Boolean).join("\n\n");
+    return {
+      ...message,
+      content: content || omittedNotice || "",
+    };
+  });
+}
+
 export function prepareChatRequest(params: ChatParams): PreparedChatRequest {
   const { apiBase, apiKey, authMode, model, systemPrompt, providerProtocol } =
     getApiConfig({
@@ -1083,12 +1261,29 @@ export function prepareChatRequest(params: ChatParams): PreparedChatRequest {
       authMode: params.authMode,
       model: params.model,
       providerProtocol: params.providerProtocol,
+      memory: params.memory,
     });
-  const rawMessages = buildMessages(params, systemPrompt);
+  const rawMessages = stripUnsupportedImageContent(
+    buildMessages(params, systemPrompt),
+    {
+      modelName: model,
+      apiBase,
+      authMode,
+      providerProtocol,
+      inputMode: params.inputMode,
+    },
+  );
   const inputCap = applyModelInputTokenCap(
     rawMessages,
     model,
     params.inputTokenCap,
+    {
+      provider: detectProviderPreset(apiBase).toString(),
+      apiBase,
+      protocol: providerProtocol,
+      authMode,
+      profileOverride: params.profileOverride,
+    },
   );
   return {
     apiBase,
@@ -1096,13 +1291,45 @@ export function prepareChatRequest(params: ChatParams): PreparedChatRequest {
     authMode,
     model,
     systemPrompt,
-    messages: inputCap.messages as ChatMessage[],
+    messages: placeDocumentContext(
+      inputCap.messages as RequestMessage[],
+      params.contextPlacement ?? "conversation",
+    ),
     inputCap,
     providerProtocol,
+    contextCache: params.contextCache,
   };
 }
 
-function getReasoningReserveTokens(reasoning?: ReasoningConfig): number {
+export async function preflightRequestModelCapabilities(
+  params: ChatParams,
+): Promise<void> {
+  try {
+    const resolved = getApiConfig({
+      apiBase: params.apiBase,
+      apiKey: params.apiKey,
+      authMode: params.authMode,
+      model: params.model,
+      providerProtocol: params.providerProtocol,
+    });
+    await ensureModelCapabilities(
+      {
+        provider: detectProviderPreset(resolved.apiBase).toString(),
+        model: resolved.model,
+        apiBase: resolved.apiBase,
+        protocol: resolved.providerProtocol,
+        authMode: resolved.authMode,
+        apiKey: resolved.apiKey,
+      },
+      { timeoutMs: 5_000 },
+    );
+  } catch {
+    // Capability discovery is best effort. The request must retain its
+    // bundled/legacy fallback when a provider catalog is unavailable.
+  }
+}
+
+export function getReasoningReserveTokens(reasoning?: ReasoningConfig): number {
   const level = reasoning?.level || "none";
   switch (level) {
     case "minimal":
@@ -1115,9 +1342,9 @@ function getReasoningReserveTokens(reasoning?: ReasoningConfig): number {
       return 2_048;
     case "high":
       return 4_096;
-    case "max":
-    case "ultra":
     case "xhigh":
+    case "ultra":
+    case "max":
       return 8_192;
     default:
       return 256;
@@ -1127,28 +1354,57 @@ function getReasoningReserveTokens(reasoning?: ReasoningConfig): number {
 export function estimateAvailableContextBudget(params: {
   prompt: string;
   history?: ChatMessage[];
+  image?: string;
   images?: string[];
   model: string;
   reasoning?: ReasoningConfig;
-  maxTokens?: number;
+  outputTokenLimit?: OutputTokenLimitSetting;
   inputTokenCap?: number;
   systemPrompt?: string;
+  apiBase?: string;
+  providerProtocol?: ProviderProtocol;
+  authMode?: ModelProviderAuthMode;
+  profileOverride?: ModelProfileOverride;
 }): ContextBudgetPlan {
   const normalizedModel =
     (params.model || DEFAULT_MODEL).trim() || DEFAULT_MODEL;
-  const modelLimitTokens = getModelInputTokenLimit(normalizedModel);
-  const limitTokens = normalizeInputTokenCap(
+  const resolvedInputLimit = resolveModelInputTokenLimit(
+    normalizedModel,
     params.inputTokenCap,
-    modelLimitTokens,
+    {
+      provider: params.apiBase
+        ? detectProviderPreset(params.apiBase).toString()
+        : undefined,
+      apiBase: params.apiBase,
+      protocol: params.providerProtocol,
+      authMode: params.authMode,
+      profileOverride: params.profileOverride,
+    },
   );
-  const softLimitTokens = Math.max(1, Math.floor(limitTokens * 0.9));
-  const outputReserveTokens = normalizeMaxTokens(params.maxTokens);
+  const limitTokens = resolvedInputLimit.limitTokens;
+  const modelLimitTokens = limitTokens;
+  // Same owner as the Agent prompt budget: the usable window and the answer
+  // reserve both come from the context allocation for the resolved policy.
+  const allocation = resolveContextAllocation({
+    contextWindow: limitTokens,
+    policy: resolveOutputRequestPolicy({
+      setting: params.outputTokenLimit,
+      model: normalizedModel,
+      apiBase: params.apiBase,
+      protocol: params.providerProtocol || "openai_chat_compat",
+      authMode: params.authMode,
+      profileOverride: params.profileOverride,
+    }),
+  });
+  const softLimitTokens = allocation.usableTokens;
+  const outputReserveTokens = allocation.answerReserveTokens;
   const reasoningReserveTokens = getReasoningReserveTokens(params.reasoning);
 
   const baseMessages = buildMessages(
     {
       prompt: params.prompt,
       history: params.history,
+      image: params.image,
       images: params.images,
     },
     params.systemPrompt
@@ -1217,6 +1473,14 @@ function normalizeStreamText(value: unknown): string {
 type ThoughtTagState = {
   inThought: boolean;
   buffer: string;
+  /** Which tag opened the current block, so only its match can close it. */
+  openTagName?: string;
+  /**
+   * Whether any non-whitespace answer text has streamed yet. Once it has, a
+   * reasoning tag can no longer be a chat-template leak, so it is left in the
+   * answer as the ordinary text it is.
+   */
+  sawAnswerText: boolean;
 };
 
 function getPartialTagTailLength(text: string, tag: string): number {
@@ -1231,12 +1495,74 @@ function getPartialTagTailLength(text: string, tag: string): number {
   return 0;
 }
 
+/**
+ * Reasoning tags that arrive inline in the content stream instead of in a
+ * dedicated field. Every one of them is *leakage*, not a contract this plugin
+ * asked the model for: llama.cpp and vLLM without a reasoning parser pass the
+ * chat template's raw output straight through, and `<thought>` reaches us the
+ * same way from a Codex-side prompt we do not own.
+ *
+ * That distinction is why `thoughtBlockCanOpen` below exists. Nothing tells a
+ * leaked `<think>` apart from a model *writing about* `<think>` except where it
+ * sits: a template always emits its reasoning block first, so a leak opens the
+ * assistant message, while an answer that mentions the tag has already started
+ * talking. Without that rule, "how do I stop my model emitting <think> blocks?"
+ * loses its own answer into the Thinking panel.
+ */
+const THOUGHT_TAG_NAMES = ["thought", "think", "reasoning"] as const;
+
+type ThoughtTagMatch = { index: number; length: number; name: string };
+
+/**
+ * Whether a reasoning block may still open. False once the model has streamed
+ * any non-whitespace answer text — the leading newlines a chat template emits
+ * around its block (`<think>\n…\n</think>\n\n`) are part of the leak, so
+ * whitespace alone must not close the window.
+ */
+function thoughtBlockCanOpen(state: ThoughtTagState): boolean {
+  return !state.sawAnswerText;
+}
+
+/** Earliest opening tag at or after `from`, across every recognized name. */
+function findEarliestTag(
+  haystackLower: string,
+  from: number,
+  build: (name: string) => string,
+): ThoughtTagMatch | null {
+  let best: ThoughtTagMatch | null = null;
+  for (const name of THOUGHT_TAG_NAMES) {
+    const tag = build(name);
+    const index = haystackLower.indexOf(tag, from);
+    if (index === -1) continue;
+    if (!best || index < best.index) {
+      best = { index, length: tag.length, name };
+    }
+  }
+  return best;
+}
+
+/**
+ * Longest partial tag suffix across every recognized name, so a tag split
+ * across two stream chunks is held back rather than emitted as text.
+ */
+function longestPartialTagTail(
+  segment: string,
+  build: (name: string) => string,
+): number {
+  let longest = 0;
+  for (const name of THOUGHT_TAG_NAMES) {
+    const tail = getPartialTagTailLength(segment, build(name));
+    if (tail > longest) longest = tail;
+  }
+  return longest;
+}
+
 function splitThoughtTaggedText(
   chunk: string,
   state: ThoughtTagState,
 ): { answer: string; thought: string } {
-  const OPEN_TAG = "<thought>";
-  const CLOSE_TAG = "</thought>";
+  const openTag = (name: string) => `<${name}>`;
+  const closeTag = (name: string) => `</${name}>`;
   const input = `${state.buffer}${chunk}`;
   state.buffer = "";
   if (!input) return { answer: "", thought: "" };
@@ -1248,44 +1574,81 @@ function splitThoughtTaggedText(
 
   while (cursor < input.length) {
     if (state.inThought) {
-      const closeIdx = inputLower.indexOf(CLOSE_TAG, cursor);
+      // Only the tag that opened the block can close it, so a stray
+      // `</think>` inside a `<thought>` block does not end it early.
+      const closeName = state.openTagName || THOUGHT_TAG_NAMES[0];
+      const close = closeTag(closeName);
+      const closeIdx = inputLower.indexOf(close, cursor);
       if (closeIdx === -1) {
         const segment = input.slice(cursor);
-        const tailLen = getPartialTagTailLength(segment, CLOSE_TAG);
+        const tailLen = getPartialTagTailLength(segment, close);
         thought += segment.slice(0, segment.length - tailLen);
         state.buffer = segment.slice(segment.length - tailLen);
         break;
       }
       thought += input.slice(cursor, closeIdx);
-      cursor = closeIdx + CLOSE_TAG.length;
+      cursor = closeIdx + close.length;
       state.inThought = false;
+      state.openTagName = undefined;
       continue;
     }
 
-    const openIdx = inputLower.indexOf(OPEN_TAG, cursor);
-    if (openIdx === -1) {
+    const open = thoughtBlockCanOpen(state)
+      ? findEarliestTag(inputLower, cursor, openTag)
+      : null;
+    // Answer text ahead of the tag means the model is writing about it, not
+    // leaking it, so the tag and everything after stay in the answer.
+    const opensTheMessage = open
+      ? !input.slice(cursor, open.index).trim()
+      : false;
+    if (!open || !opensTheMessage) {
       const segment = input.slice(cursor);
-      const tailLen = getPartialTagTailLength(segment, OPEN_TAG);
-      answer += segment.slice(0, segment.length - tailLen);
+      // Only hold back a partial tag while one could still open; afterwards a
+      // trailing `<thi` is ordinary text and must not be swallowed.
+      const tailLen = thoughtBlockCanOpen(state)
+        ? longestPartialTagTail(segment, openTag)
+        : 0;
+      const emitted = segment.slice(0, segment.length - tailLen);
+      answer += emitted;
+      if (emitted.trim()) state.sawAnswerText = true;
       state.buffer = segment.slice(segment.length - tailLen);
       break;
     }
-    answer += input.slice(cursor, openIdx);
-    cursor = openIdx + OPEN_TAG.length;
+    answer += input.slice(cursor, open.index);
+    cursor = open.index + open.length;
     state.inThought = true;
+    state.openTagName = open.name;
   }
 
   return { answer, thought };
 }
 
-function buildTokenParam(model: string, maxTokens: number) {
-  return usesMaxCompletionTokens(model)
-    ? { max_completion_tokens: maxTokens }
-    : { max_tokens: maxTokens };
+/**
+ * Flush whatever is left in the tag buffer when the stream ends.
+ *
+ * Only a partial tag suffix can be held back — text inside an open reasoning
+ * block is emitted as it arrives so the Thinking panel stays live. That means
+ * an unterminated block cannot be reclassified as the answer after the fact
+ * without showing the same text twice, so it is deliberately left as reasoning.
+ */
+function resolveUnterminatedThought(state: ThoughtTagState): {
+  asAnswer: boolean;
+  text: string;
+} {
+  const text = state.buffer;
+  if (!text) return { asAnswer: false, text: "" };
+  return { asAnswer: !state.inThought, text };
 }
 
-function buildResponsesTokenParam(maxTokens: number) {
-  return { max_output_tokens: maxTokens };
+function buildTokenParam(model: string, policy: OutputRequestPolicy) {
+  if (policy.mode !== "numeric") return {};
+  return usesMaxCompletionTokens(model)
+    ? { max_completion_tokens: policy.tokens }
+    : { max_tokens: policy.tokens };
+}
+
+function buildResponsesTokenParam(policy: OutputRequestPolicy) {
+  return policy.mode === "numeric" ? { max_output_tokens: policy.tokens } : {};
 }
 
 const OPENAI_EFFORT_ORDER: OpenAIReasoningEffort[] = [
@@ -1295,8 +1658,6 @@ const OPENAI_EFFORT_ORDER: OpenAIReasoningEffort[] = [
   "medium",
   "high",
   "xhigh",
-  "max",
-  "ultra",
 ];
 
 const REASONING_LEVEL_ALIAS_MAP: Partial<
@@ -1312,28 +1673,9 @@ function getReasoningLevelAlias(level: ReasoningLevel): ReasoningLevel | null {
 
 // Re-export reasoning profile helpers so consumers can import from llmClient
 // without coupling directly to reasoningProfiles.
-export type {
-  ReasoningProvider,
-  ReasoningLevel,
-  OpenAIReasoningEffort,
-  OpenAIReasoningProfile,
-  GeminiThinkingParam,
-  GeminiThinkingValue,
-  GeminiReasoningOption,
-  GeminiReasoningProfile,
-  AnthropicReasoningProfile,
-  QwenReasoningProfile,
-  RuntimeReasoningOption,
-} from "./reasoningProfiles";
+export type { ReasoningLevel } from "./reasoningProfiles";
 
-export {
-  getRuntimeReasoningOptionsForModel as getRuntimeReasoningOptions,
-  getOpenAIReasoningProfileForModel as getOpenAIReasoningProfile,
-  getGrokReasoningProfileForModel as getGrokReasoningProfile,
-  getGeminiReasoningProfileForModel as getGeminiReasoningProfile,
-  getAnthropicReasoningProfileForModel as getAnthropicReasoningProfile,
-  getQwenReasoningProfileForModel as getQwenReasoningProfile,
-} from "./reasoningProfiles";
+export { getGeminiReasoningProfileForModel as getGeminiReasoningProfile } from "./reasoningProfiles";
 
 // Local aliases for internal use (re-exports above don't create local bindings)
 const getOpenAIReasoningProfile = getOpenAIReasoningProfileForModel;
@@ -1346,7 +1688,7 @@ function resolveOpenAIReasoningEffort(
   provider: "openai" | "grok",
   level: ReasoningLevel,
   modelName?: string,
-  _apiBase?: string,
+  apiBase?: string,
 ): OpenAIReasoningEffort | null {
   const profile =
     provider === "grok"
@@ -1402,6 +1744,87 @@ function resolveAnthropicThinkingBudget(
   }
 
   return profile.defaultBudgetTokens;
+}
+
+function resolveAnthropicAdaptiveEffort(
+  level: ReasoningLevel,
+  profile: AnthropicReasoningProfile,
+): AnthropicAdaptiveEffort | null {
+  const direct = profile.levelToEffort[level];
+  if (direct) return direct;
+
+  const aliasLevel = getReasoningLevelAlias(level);
+  if (aliasLevel) {
+    const aliasEffort = profile.levelToEffort[aliasLevel];
+    if (aliasEffort) return aliasEffort;
+  }
+
+  const defaultEffort = profile.levelToEffort[profile.defaultLevel];
+  return defaultEffort || null;
+}
+
+function resolveAnthropicThinkingMode(params: {
+  profile: AnthropicReasoningProfile;
+  override?: AnthropicReasoningModeOverride;
+}): AnthropicReasoningModeOverride | null {
+  if (
+    params.override === "adaptive" &&
+    params.profile.supportsAdaptiveThinking
+  ) {
+    return "adaptive";
+  }
+  if (params.override === "manual" && params.profile.supportsManualThinking) {
+    return "manual";
+  }
+  if (
+    params.profile.preferredMode === "adaptive" &&
+    params.profile.supportsAdaptiveThinking
+  ) {
+    return "adaptive";
+  }
+  if (
+    params.profile.preferredMode === "manual" &&
+    params.profile.supportsManualThinking
+  ) {
+    return "manual";
+  }
+  return null;
+}
+
+/** A local validation failure for a main request's selected reasoning mode. */
+export class ReasoningBudgetError extends Error {
+  readonly code = "reasoning_budget_too_small" as const;
+
+  constructor(message: string) {
+    super(message);
+    this.name = "ReasoningBudgetError";
+  }
+}
+
+function resolveAnthropicManualBudget(params: {
+  level: ReasoningLevel;
+  profile: AnthropicReasoningProfile;
+  maxTokens?: number;
+  modelName?: string;
+}): number {
+  const requested = Math.max(
+    1024,
+    Math.floor(resolveAnthropicThinkingBudget(params.level, params.profile)),
+  );
+  const maxTokens = Math.floor(Number(params.maxTokens));
+  if (!Number.isFinite(maxTokens) || maxTokens < 1) {
+    return requested;
+  }
+
+  const reservedAnswerTokens = 1024;
+  const maxBudgetTokens = maxTokens - reservedAnswerTokens;
+  if (maxBudgetTokens < 1024) {
+    const label = (params.modelName || "the selected Anthropic model").trim();
+    throw new ReasoningBudgetError(
+      `${label} extended thinking requires max_tokens of at least 2048 so budget_tokens can be less than max_tokens while leaving room for the answer. Increase max tokens or turn thinking off.`,
+    );
+  }
+  return Math.min(requested, maxBudgetTokens);
 }
 
 function resolveQwenEnableThinking(
@@ -1491,6 +1914,39 @@ function mergeSystemMessagesForChatPayload(
   ];
 }
 
+/**
+ * A message that carries the document context, as chat-compatible providers
+ * take it: its text as one string, because some relays reject content parts,
+ * and parts only when it also carries images.
+ */
+function renderDocumentContextForChatPayload(
+  message: ChatMessage,
+): ChatMessage {
+  if (
+    typeof message.content === "string" ||
+    !message.content.some(isDocumentContextPart)
+  ) {
+    return message;
+  }
+  const text = message.content
+    .filter((part): part is TextContent => part.type === "text")
+    .map((part) => part.text)
+    .join("\n\n");
+  const images = message.content.filter(
+    (part): part is ImageContent => part.type === "image_url",
+  );
+  return {
+    role: message.role,
+    content: images.length ? [{ type: "text", text }, ...images] : text,
+  };
+}
+
+function buildChatPayloadMessages(messages: ChatMessage[]): ChatMessage[] {
+  return mergeSystemMessagesForChatPayload(messages).map(
+    renderDocumentContextForChatPayload,
+  );
+}
+
 function buildResponsesInput(
   messages: ChatMessage[],
   responseFileIds?: string[],
@@ -1559,9 +2015,9 @@ function buildResponsesInput(
         return { type: "input_text" as const, text: part.text };
       }
       const url = part.image_url.url;
-      // PDF data URIs should be sent as inline input_file, not input_image.
-      // This enables third-party responses_api providers to receive PDFs
-      // correctly even when /v1/files upload is not available.
+      // Legacy PDF data URIs from older history entries should be sent as
+      // inline input_file, not input_image. New PDF delivery paths should use
+      // provider-native files, provider upload, or rendered page images.
       if (url.startsWith("data:application/pdf;base64,")) {
         pdfCounter += 1;
         return {
@@ -1604,16 +2060,226 @@ function emptyReasoningPayload() {
   return { extra: {}, omitTemperature: false } as const;
 }
 
-function buildReasoningPayload(
+export type AnthropicReasoningModeOverride = Exclude<
+  AnthropicThinkingMode,
+  "none"
+>;
+
+export type ReasoningPayloadOptions = {
+  maxTokens?: number;
+  anthropicModeOverride?: AnthropicReasoningModeOverride;
+  /** User-authored capability overrides, including extra body parameters. */
+  profileOverride?: ModelProfileOverride;
+};
+
+export type ReasoningSelection = ReasoningConfig & {
+  anthropicModeOverride?: AnthropicReasoningModeOverride;
+};
+
+/**
+ * The request fragment one reasoning level actually contributes.
+ *
+ * The preferences editor asks this rather than describing the encoding a
+ * second time, so a level's row can never claim something the transport does
+ * not send. User-authored extra parameters are deliberately excluded: this
+ * describes the level, not the whole body.
+ */
+export function previewReasoningControls(
+  capabilities: ResolvedModelCapabilities,
+  level: string,
+): Record<string, unknown> {
+  const provider = toReasoningProvider(capabilities.provider);
+  if (!provider) return {};
+  const protocol = capabilities.identity.protocol as
+    | ProviderProtocol
+    | undefined;
+  return buildReasoningControlPayload(
+    { provider, level },
+    protocol === "responses_api" || protocol === "codex_responses",
+    capabilities.model,
+    capabilities.identity.apiBase,
+    protocol,
+  ).extra;
+}
+
+/**
+ * Whether a level actually leaves thinking on, judged by the request it sends.
+ *
+ * The chat's reasoning chip used to decide this from the level's display label
+ * — the words "off" and "disabled" meant inactive — which forced profiles to
+ * carry a synonym per level and made the menu and the model editor disagree
+ * about a level's name. The request is the only honest source: a level is
+ * inactive when what it sends switches thinking off, whatever it is called.
+ * An empty fragment is the provider default, which is active.
+ */
+export function isReasoningLevelActive(
+  capabilities: ResolvedModelCapabilities,
+  level: string,
+): boolean {
+  const fragment = previewReasoningControls(capabilities, level);
+  return !flattenToDotPaths(fragment).some(({ key, value }) => {
+    const leaf = key.split(".").pop() || "";
+    if (leaf === "type") return value === "disabled" || value === "none";
+    if (leaf === "think" || leaf === "enable_thinking") return value === false;
+    // thinkingBudget, thinking_budget, budget_tokens — a zero budget is off.
+    if (leaf.toLowerCase().includes("budget")) return value === 0;
+    if (leaf === "effort" || leaf === "reasoning_effort") {
+      return value === "none" || value === "disabled";
+    }
+    return false;
+  });
+}
+
+/**
+ * Reasoning controls plus any user-authored extra request parameters.
+ *
+ * `extraBody` is not reasoning-specific, but this function's result is already
+ * spread into every payload builder, so it is the one hook that reaches all
+ * protocols. Reasoning controls are layered on top: the reasoning selector is
+ * a live per-message control, and static configuration must not silently
+ * override what the user just picked.
+ */
+export function buildReasoningPayload(
   reasoning: ReasoningConfig | undefined,
   useResponses: boolean,
   modelName?: string,
   apiBase?: string,
+  providerProtocol?: ProviderProtocol,
+  options?: ReasoningPayloadOptions,
 ): { extra: Record<string, unknown>; omitTemperature: boolean } {
-  if (!reasoning) {
-    return emptyReasoningPayload();
+  const base = buildReasoningControlPayload(
+    reasoning,
+    useResponses,
+    modelName,
+    apiBase,
+    providerProtocol,
+    options,
+  );
+  const extraBody = resolveUserExtraBody(options?.profileOverride, modelName);
+  if (!extraBody) return base;
+  return {
+    extra: { ...extraBody, ...base.extra },
+    omitTemperature: base.omitTemperature,
+  };
+}
+
+/**
+ * The extra request parameters an override contributes to a request — after
+ * the reserved-key strip, and only when the override was authored for the
+ * model being called (a dormant override from a renamed entry contributes
+ * nothing; see `forModel`).
+ */
+export function resolveUserExtraBody(
+  profileOverride: ModelProfileOverride | undefined,
+  modelName: string | undefined,
+): Record<string, unknown> | undefined {
+  if (!profileOverrideAppliesTo(profileOverride, modelName || "")) {
+    return undefined;
   }
-  if (!supportsReasoningForModel(reasoning.provider, modelName)) {
+  return stripReservedRequestKeys(profileOverride?.extraBody);
+}
+
+/**
+ * Last line of defence against a user parameter occupying an envelope key.
+ *
+ * The editor rejects these at input time with a visible message, so reaching
+ * here means a hand-edited or imported config. Silent by design: every payload
+ * builder spreads the reasoning extras into the body, most of them after the
+ * envelope, so an unfiltered `messages` or `tools` key would replace the
+ * conversation or drop every tool definition.
+ */
+export function stripReservedRequestKeys(
+  extraBody: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+  if (!extraBody) return undefined;
+  const kept: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(extraBody)) {
+    if (isReservedRequestKey(key)) continue;
+    kept[key] = value;
+  }
+  return Object.keys(kept).length ? kept : undefined;
+}
+
+function buildReasoningControlPayload(
+  reasoning: ReasoningConfig | undefined,
+  useResponses: boolean,
+  modelName?: string,
+  apiBase?: string,
+  providerProtocol?: ProviderProtocol,
+  options?: ReasoningPayloadOptions,
+): { extra: Record<string, unknown>; omitTemperature: boolean } {
+  const payload = buildProviderReasoningControlPayload(
+    reasoning,
+    useResponses,
+    modelName,
+    apiBase,
+    providerProtocol,
+    options,
+  );
+  // One owner: a model whose registry entry forbids a temperature never gets
+  // one, whichever provider branch built the reasoning controls.
+  if (payload.omitTemperature) return payload;
+  const capabilities = getModelCapabilities({
+    provider: reasoning?.provider,
+    model: modelName || "",
+    apiBase,
+    protocol:
+      providerProtocol ||
+      (useResponses ? "responses_api" : "openai_chat_compat"),
+    profileOverride: options?.profileOverride,
+  });
+  return capabilities.sampling.temperature !== "configurable"
+    ? { ...payload, omitTemperature: true }
+    : payload;
+}
+
+function buildProviderReasoningControlPayload(
+  reasoning: ReasoningConfig | undefined,
+  useResponses: boolean,
+  modelName?: string,
+  apiBase?: string,
+  providerProtocol?: ProviderProtocol,
+  options?: ReasoningPayloadOptions,
+): { extra: Record<string, unknown>; omitTemperature: boolean } {
+  const exactEffort = reasoning?.effort?.trim();
+  if (
+    exactEffort &&
+    reasoning &&
+    providerProtocol === "codex_responses" &&
+    (reasoning.provider === "openai" || reasoning.provider === "grok")
+  ) {
+    return {
+      extra: useResponses
+        ? { reasoning: { effort: exactEffort, summary: "detailed" } }
+        : { reasoning_effort: exactEffort },
+      omitTemperature: reasoning.provider === "openai",
+    };
+  }
+  const capabilities = getModelCapabilities({
+    provider: reasoning?.provider,
+    model: modelName || "",
+    apiBase,
+    protocol:
+      providerProtocol ||
+      (useResponses ? "responses_api" : "openai_chat_compat"),
+    profileOverride: options?.profileOverride,
+  });
+  const selected = resolveModelReasoningSelection(capabilities, reasoning);
+  const omitDefaultTemperature =
+    capabilities.sampling.temperature !== "configurable" ||
+    (capabilities.provider === "openai" &&
+      capabilities.reasoning.kind !== "none" &&
+      capabilities.reasoning.kind !== "unknown");
+  if (!reasoning || selected.kind === "auto") {
+    return { extra: {}, omitTemperature: omitDefaultTemperature };
+  }
+  reasoning = { provider: reasoning.provider, level: selected.option.id };
+  const declarativeControls = compileReasoningControls(capabilities, reasoning);
+  if (declarativeControls) return declarativeControls;
+  if (
+    capabilities.reasoning.kind === "none" &&
+    !supportsReasoningForModel(reasoning.provider, modelName)
+  ) {
     return emptyReasoningPayload();
   }
 
@@ -1662,6 +2328,7 @@ function buildReasoningPayload(
         typeof resolvedOption.value === "number" ? resolvedOption.value : 8192;
     } else {
       thinkingConfig.thinking_level =
+        resolvedOption.value === "minimal" ||
         resolvedOption.value === "low" ||
         resolvedOption.value === "medium" ||
         resolvedOption.value === "high"
@@ -1706,22 +2373,65 @@ function buildReasoningPayload(
   }
 
   if (reasoning.provider === "deepseek") {
-    if (!shouldUseDeepseekThinkingPayload(modelName)) {
+    const profile = getDeepseekReasoningProfileForModel(modelName);
+    const thinkingType =
+      profile.levelToThinkingType[reasoning.level] ??
+      profile.defaultThinkingType;
+    if (!thinkingType) {
+      return emptyReasoningPayload();
+    }
+    const reasoningEffort =
+      profile.levelToReasoningEffort[reasoning.level] ??
+      profile.defaultReasoningEffort;
+    const extra: Record<string, unknown> = {
+      thinking: {
+        type: thinkingType,
+      },
+    };
+    if (thinkingType === "enabled" && reasoningEffort) {
+      if (providerProtocol === "anthropic_messages") {
+        extra.output_config = { effort: reasoningEffort };
+      } else {
+        extra.reasoning_effort = reasoningEffort;
+      }
+    }
+    return {
+      extra,
+      omitTemperature:
+        thinkingType === "enabled" && profile.omitTemperatureWhenThinking,
+    };
+  }
+
+  if (reasoning.provider === "mimo") {
+    const profile = getMimoReasoningProfileForModel(modelName);
+    const thinkingType =
+      profile.levelToThinkingType[reasoning.level] ??
+      profile.levelToThinkingType[profile.defaultLevel] ??
+      null;
+    if (!thinkingType) {
       return emptyReasoningPayload();
     }
     return {
-      extra: {
-        thinking: {
-          type: "enabled",
-        },
-      },
+      extra: { thinking: { type: thinkingType } },
       omitTemperature: false,
     };
   }
 
-  if (reasoning.provider === "kimi") {
-    // Kimi k2/k2.5: "default" = thinking enabled, "minimal" = thinking disabled
-    const thinkingType = reasoning.level === "minimal" ? "disabled" : "enabled";
+  if (
+    reasoning.provider === "minimax" ||
+    reasoning.provider === "glm" ||
+    reasoning.provider === "kimi"
+  ) {
+    const profile = getThinkingSwitchProfileForModel(
+      reasoning.provider,
+      modelName,
+    );
+    const thinkingType =
+      profile?.levelToThinkingType[reasoning.level] ??
+      profile?.levelToThinkingType[profile.defaultLevel];
+    if (!thinkingType) {
+      return emptyReasoningPayload();
+    }
     return {
       extra: { thinking: { type: thinkingType } },
       omitTemperature: false,
@@ -1729,19 +2439,44 @@ function buildReasoningPayload(
   }
 
   if (reasoning.provider === "anthropic") {
+    if (providerProtocol !== "anthropic_messages") {
+      return emptyReasoningPayload();
+    }
     const profile = getAnthropicReasoningProfile(modelName);
-    const budgetTokens = resolveAnthropicThinkingBudget(
-      reasoning.level,
+    const mode = resolveAnthropicThinkingMode({
       profile,
-    );
+      override: options?.anthropicModeOverride,
+    });
+    if (!mode) {
+      return emptyReasoningPayload();
+    }
+    if (mode === "adaptive") {
+      const effort = resolveAnthropicAdaptiveEffort(reasoning.level, profile);
+      return {
+        extra: {
+          thinking: {
+            type: "adaptive",
+          },
+          ...(effort ? { output_config: { effort } } : {}),
+        },
+        omitTemperature: true,
+      };
+    }
+
+    const budgetTokens = resolveAnthropicManualBudget({
+      level: reasoning.level,
+      profile,
+      maxTokens: options?.maxTokens,
+      modelName,
+    });
     return {
       extra: {
         thinking: {
           type: "enabled",
-          budget_tokens: Math.max(1024, Math.floor(budgetTokens)),
+          budget_tokens: budgetTokens,
         },
       },
-      omitTemperature: false,
+      omitTemperature: true,
     };
   }
 
@@ -1754,6 +2489,12 @@ function buildAnthropicMessagesPayload(params: {
   effectiveMaxTokens: number;
   effectiveTemperature: number;
   stream: boolean;
+  reasoning?: ReasoningConfig;
+  apiBase?: string;
+  anthropicModeOverride?: AnthropicReasoningModeOverride;
+  pdfParts?: NativePdfPart[];
+  contextCache?: ContextCachePlan;
+  profileOverride?: ModelProfileOverride;
 }): Record<string, unknown> {
   const systemParts = params.messages
     .filter((m) => m.role === "system")
@@ -1763,38 +2504,105 @@ function buildAnthropicMessagesPayload(params: {
         : m.content.map((c) => ("text" in c ? c.text : "")).join(""),
     )
     .filter(Boolean);
-  const nonSystemMessages = params.messages
-    .filter((m) => m.role !== "system")
-    .map((m) => ({
+  const nonSystemSourceMessages = params.messages.filter(
+    (m) => m.role !== "system",
+  );
+  let lastUserMessageIndex = -1;
+  for (let index = nonSystemSourceMessages.length - 1; index >= 0; index--) {
+    if (nonSystemSourceMessages[index].role === "user") {
+      lastUserMessageIndex = index;
+      break;
+    }
+  }
+  const documentBlocks = (params.pdfParts || []).map((part) => ({
+    type: "document",
+    source: {
+      type: "base64",
+      media_type: "application/pdf",
+      data: part.base64,
+    },
+  }));
+  const cacheControl =
+    params.contextCache?.enabled &&
+    params.contextCache.requestHints?.anthropicBlockCacheControl
+      ? params.contextCache.requestHints.anthropicBlockCacheControl
+      : undefined;
+  // The cached prefix ends at the document context: the system text and the
+  // document are what later turns repeat.
+  let documentContextCached = false;
+  const nonSystemMessages = nonSystemSourceMessages.map((m, index) => {
+    const content: Array<Record<string, unknown>> =
+      typeof m.content === "string"
+        ? [{ type: "text", text: m.content }]
+        : m.content.map((c) => {
+            if (c.type !== "image_url") {
+              if (cacheControl && isDocumentContextPart(c)) {
+                documentContextCached = true;
+                return {
+                  type: "text",
+                  text: c.text,
+                  cache_control: cacheControl,
+                };
+              }
+              return { type: "text", text: (c as { text: string }).text };
+            }
+            const parsed = parseDataUrl(
+              (c as { image_url: { url: string } }).image_url.url,
+            );
+            if (parsed?.mimeType === "application/pdf") {
+              return {
+                type: "document",
+                source: {
+                  type: "base64",
+                  media_type: "application/pdf",
+                  data: parsed.data,
+                },
+              };
+            }
+            return {
+              type: "image",
+              source: {
+                type: "base64",
+                media_type: parsed?.mimeType || "image/jpeg",
+                data: parsed?.data || "",
+              },
+            };
+          });
+    if (index === lastUserMessageIndex && documentBlocks.length) {
+      content.push(...documentBlocks);
+    }
+    return {
       role: m.role as "user" | "assistant",
-      content:
-        typeof m.content === "string"
-          ? [{ type: "text", text: m.content }]
-          : m.content.map((c) =>
-              c.type === "image_url"
-                ? (() => {
-                    const parsed = parseDataUrl(
-                      (c as { image_url: { url: string } }).image_url.url,
-                    );
-                    return {
-                      type: "image",
-                      source: {
-                        type: "base64",
-                        media_type: parsed?.mimeType || "image/jpeg",
-                        data: parsed?.data || "",
-                      },
-                    };
-                  })()
-                : { type: "text", text: (c as { text: string }).text },
-            ),
-    }));
+      content,
+    };
+  });
   const payload: Record<string, unknown> = {
     model: params.model,
     max_tokens: params.effectiveMaxTokens,
     messages: nonSystemMessages,
   };
+  const reasoningPayload = buildReasoningPayload(
+    params.reasoning,
+    false,
+    params.model,
+    params.apiBase,
+    "anthropic_messages",
+    {
+      maxTokens: params.effectiveMaxTokens,
+      anthropicModeOverride: params.anthropicModeOverride,
+      profileOverride: params.profileOverride,
+    },
+  );
+  Object.assign(payload, reasoningPayload.extra);
   if (systemParts.length > 0) {
-    payload.system = systemParts.join("\n\n");
+    const systemText = systemParts.join("\n\n");
+    payload.system =
+      cacheControl && !documentContextCached
+        ? [{ type: "text", text: systemText, cache_control: cacheControl }]
+        : systemText;
+  }
+  if (!reasoningPayload.omitTemperature) {
+    payload.temperature = params.effectiveTemperature;
   }
   if (params.stream) {
     payload.stream = true;
@@ -1805,12 +2613,14 @@ function buildAnthropicMessagesPayload(params: {
 async function parseAnthropicStreamResponse(
   body: ReadableStream<Uint8Array>,
   onDelta: (delta: string) => void,
+  onReasoning?: (event: ReasoningEvent) => void,
   onUsage?: (usage: UsageStats) => void,
-): Promise<string> {
+): Promise<ModelTurnOutcome> {
   const reader = body.getReader() as ReadableStreamDefaultReader<Uint8Array>;
   const decoder = new TextDecoder("utf-8");
   let buffer = "";
   let fullText = "";
+  let completion: ModelTurnCompletion = COMPLETE_MODEL_TURN;
 
   try {
     while (true) {
@@ -1831,12 +2641,28 @@ async function parseAnthropicStreamResponse(
         try {
           const parsed = JSON.parse(data) as {
             type?: string;
-            delta?: { type?: string; text?: string };
+            delta?: {
+              type?: string;
+              text?: string;
+              thinking?: string;
+              stop_reason?: string | null;
+            };
             usage?: { output_tokens?: number };
             message?: {
-              usage?: { input_tokens?: number; output_tokens?: number };
+              stop_reason?: string | null;
+              usage?: {
+                input_tokens?: number;
+                output_tokens?: number;
+                cache_creation_input_tokens?: number;
+                cache_read_input_tokens?: number;
+              };
             };
           };
+          const stopReason =
+            parsed.delta?.stop_reason ?? parsed.message?.stop_reason;
+          if (typeof stopReason === "string") {
+            completion = normalizeProviderCompletion(stopReason);
+          }
           if (
             parsed.type === "content_block_delta" &&
             parsed.delta?.type === "text_delta" &&
@@ -1844,6 +2670,35 @@ async function parseAnthropicStreamResponse(
           ) {
             fullText += parsed.delta.text;
             onDelta(parsed.delta.text);
+          }
+          if (
+            parsed.type === "content_block_delta" &&
+            parsed.delta?.type === "thinking_delta" &&
+            parsed.delta.thinking &&
+            onReasoning
+          ) {
+            onReasoning({ details: parsed.delta.thinking });
+          }
+          if (
+            parsed.type === "message_start" &&
+            parsed.message?.usage &&
+            onUsage
+          ) {
+            // input_tokens leaves out the cached tokens; the prompt is all three.
+            const inputTokens = anthropicPromptTokens(parsed.message.usage);
+            const outputTokens = parsed.message.usage.output_tokens ?? 0;
+            const totalTokens = inputTokens + outputTokens;
+            if (inputTokens > 0 || totalTokens > 0) {
+              const cacheUsage = extractContextCacheUsage(parsed.message.usage);
+              onUsage({
+                promptTokens: inputTokens,
+                completionTokens: outputTokens,
+                totalTokens,
+                ...cacheUsage,
+                contextTokens: inputTokens,
+                contextWindowIsAuthoritative: inputTokens > 0,
+              });
+            }
           }
           if (parsed.type === "message_delta" && parsed.usage && onUsage) {
             const outputTokens = parsed.usage.output_tokens ?? 0;
@@ -1864,13 +2719,19 @@ async function parseAnthropicStreamResponse(
     reader.releaseLock();
   }
 
-  return fullText;
+  return modelTurnOutcome(fullText, completion);
 }
 
 function buildGeminiNativePayload(params: {
+  model: string;
+  apiBase?: string;
   messages: ChatMessage[];
-  effectiveMaxTokens: number;
-  effectiveTemperature: number;
+  outputPolicy: OutputRequestPolicy;
+  /** Omitted from the payload when undefined (Gemini 3 server default). */
+  temperature: number | undefined;
+  reasoning?: ReasoningConfig;
+  pdfParts?: Array<{ base64: string }>;
+  profileOverride?: ModelProfileOverride;
 }): Record<string, unknown> {
   const systemParts = params.messages
     .filter((m) => m.role === "system")
@@ -1881,7 +2742,7 @@ function buildGeminiNativePayload(params: {
           : m.content.map((c) => ("text" in c ? c.text : "")).join(""),
     }))
     .filter((p) => p.text);
-  const contents = params.messages
+  const contents: Array<{ role: string; parts: unknown[] }> = params.messages
     .filter((m) => m.role !== "system")
     .map((m) => ({
       role: m.role === "assistant" ? "model" : "user",
@@ -1904,28 +2765,154 @@ function buildGeminiNativePayload(params: {
                 : { text: (c as { text: string }).text },
             ),
     }));
+  if (params.pdfParts?.length) {
+    let lastUserIdx = -1;
+    for (let i = contents.length - 1; i >= 0; i--) {
+      if (contents[i].role === "user") {
+        lastUserIdx = i;
+        break;
+      }
+    }
+    if (lastUserIdx >= 0) {
+      for (const p of params.pdfParts) {
+        contents[lastUserIdx].parts.push({
+          inlineData: { mimeType: "application/pdf", data: p.base64 },
+        });
+      }
+    }
+  }
+  // User extra parameters ride along here the same as on every other
+  // protocol; a user generationConfig is merged under the envelope so the
+  // dedicated temperature/max-token fields keep the last word on a collision.
+  const extraBody = resolveUserExtraBody(params.profileOverride, params.model);
+  const { generationConfig: extraGenerationConfig, ...extraTop } = (extraBody ||
+    {}) as { generationConfig?: unknown } & Record<string, unknown>;
   const payload: Record<string, unknown> = {
+    ...extraTop,
     contents,
     generationConfig: {
-      maxOutputTokens: params.effectiveMaxTokens,
-      temperature: params.effectiveTemperature,
+      ...(isRecord(extraGenerationConfig) ? extraGenerationConfig : {}),
+      ...(params.outputPolicy.mode === "numeric"
+        ? { maxOutputTokens: params.outputPolicy.tokens }
+        : {}),
+      ...(params.temperature !== undefined
+        ? { temperature: params.temperature }
+        : {}),
     },
   };
+  if (params.reasoning?.provider === "gemini") {
+    const capabilities = getModelCapabilities({
+      provider: "gemini",
+      model: params.model,
+      apiBase: params.apiBase,
+      protocol: "gemini_native",
+      profileOverride: params.profileOverride,
+    });
+    const selection = resolveModelReasoningSelection(
+      capabilities,
+      params.reasoning,
+    );
+    const declarative = compileReasoningControls(
+      capabilities,
+      params.reasoning,
+    );
+    const generationConfig = payload.generationConfig as Record<
+      string,
+      unknown
+    >;
+    const declaredGenerationConfig =
+      declarative?.extra.generationConfig ||
+      declarative?.extra.generation_config;
+    if (
+      declaredGenerationConfig &&
+      typeof declaredGenerationConfig === "object" &&
+      !Array.isArray(declaredGenerationConfig)
+    ) {
+      Object.assign(generationConfig, declaredGenerationConfig);
+    }
+    const declarativeConfig =
+      declarative?.extra.thinkingConfig ||
+      declarative?.extra.thinking_config ||
+      generationConfig.thinkingConfig;
+    if (isRecord(declarativeConfig)) {
+      generationConfig.thinkingConfig =
+        withGeminiThoughtSummaries(declarativeConfig);
+    } else if (selection.kind === "option") {
+      const profile = getGeminiReasoningProfile(params.model);
+      const value =
+        profile.levelToValue[selection.option.id] ??
+        profile.levelToValue[profile.defaultLevel] ??
+        profile.defaultValue;
+      (payload.generationConfig as Record<string, unknown>).thinkingConfig =
+        profile.param === "thinking_budget"
+          ? {
+              includeThoughts: true,
+              thinkingBudget: typeof value === "number" ? value : 8192,
+            }
+          : {
+              includeThoughts: true,
+              thinkingLevel:
+                value === "minimal" ||
+                value === "low" ||
+                value === "medium" ||
+                value === "high"
+                  ? value
+                  : "medium",
+            };
+    }
+    if (declarative?.omitTemperature) delete generationConfig.temperature;
+  }
   if (systemParts.length > 0) {
     payload.systemInstruction = { parts: systemParts };
   }
   return payload;
 }
 
+export function buildPromptCachePayloadHints(
+  contextCache: ContextCachePlan | undefined,
+): Record<string, unknown> {
+  if (!contextCache?.enabled || !contextCache.requestHints) return {};
+  const hints: Record<string, unknown> = {};
+  if (contextCache.requestHints.promptCacheKey) {
+    hints.prompt_cache_key = contextCache.requestHints.promptCacheKey;
+  }
+  if (contextCache.requestHints.promptCacheRetention) {
+    hints.prompt_cache_retention =
+      contextCache.requestHints.promptCacheRetention;
+  }
+  return hints;
+}
+
+function assertCodexAppServerUsesNativeRuntime(
+  authMode: ModelProviderAuthMode,
+): void {
+  if (authMode !== "codex_app_server") return;
+  throw new Error(
+    "Codex App Server is only supported through the native Codex conversation system. " +
+      "Use Codex Direct (Legacy) for the direct backend transport.",
+  );
+}
+
+/**
+ * Gemini marks thought-summary parts with `thought: true` when
+ * `includeThoughts` is requested.  A `thoughtSignature` alone does NOT make a
+ * part a thought: Gemini 3 attaches signatures to regular answer parts too.
+ */
+function isGeminiThoughtSummaryPart(part: { thought?: unknown }): boolean {
+  return part.thought === true;
+}
+
 async function parseGeminiNativeStreamResponse(
   body: ReadableStream<Uint8Array>,
   onDelta: (delta: string) => void,
+  onReasoning?: (event: ReasoningEvent) => void,
   onUsage?: (usage: UsageStats) => void,
-): Promise<string> {
+): Promise<ModelTurnOutcome> {
   const reader = body.getReader() as ReadableStreamDefaultReader<Uint8Array>;
   const decoder = new TextDecoder("utf-8");
   let buffer = "";
   let fullText = "";
+  let completion: ModelTurnCompletion = COMPLETE_MODEL_TURN;
 
   try {
     while (true) {
@@ -1944,18 +2931,35 @@ async function parseGeminiNativeStreamResponse(
         try {
           const parsed = JSON.parse(data) as {
             candidates?: Array<{
-              content?: { parts?: Array<{ text?: string }> };
+              finishReason?: string;
+              content?: {
+                parts?: Array<{ text?: string; thought?: unknown }>;
+              };
             }>;
             usageMetadata?: {
               promptTokenCount?: number;
               candidatesTokenCount?: number;
+              thoughtsTokenCount?: number;
               totalTokenCount?: number;
+              cachedContentTokenCount?: number;
             };
           };
-          const text =
-            parsed.candidates?.[0]?.content?.parts
-              ?.map((p) => p.text || "")
-              .join("") || "";
+          const finishReason = parsed.candidates?.[0]?.finishReason;
+          if (typeof finishReason === "string") {
+            completion = normalizeProviderCompletion(finishReason);
+          }
+          const parts = parsed.candidates?.[0]?.content?.parts || [];
+          const thoughtText = parts
+            .filter((p) => isGeminiThoughtSummaryPart(p))
+            .map((p) => p.text || "")
+            .join("");
+          if (thoughtText && onReasoning) {
+            onReasoning({ details: thoughtText });
+          }
+          const text = parts
+            .filter((p) => !isGeminiThoughtSummaryPart(p))
+            .map((p) => p.text || "")
+            .join("");
           if (text) {
             fullText += text;
             onDelta(text);
@@ -1963,11 +2967,17 @@ async function parseGeminiNativeStreamResponse(
           if (parsed.usageMetadata && onUsage) {
             const total = parsed.usageMetadata.totalTokenCount ?? 0;
             if (total > 0) {
+              const cacheUsage = extractContextCacheUsage(parsed.usageMetadata);
               onUsage({
                 promptTokens: parsed.usageMetadata.promptTokenCount ?? 0,
                 completionTokens:
-                  parsed.usageMetadata.candidatesTokenCount ?? 0,
+                  (parsed.usageMetadata.candidatesTokenCount ?? 0) +
+                  (parsed.usageMetadata.thoughtsTokenCount ?? 0),
                 totalTokens: total,
+                ...cacheUsage,
+                contextTokens: parsed.usageMetadata.promptTokenCount ?? 0,
+                contextWindowIsAuthoritative:
+                  (parsed.usageMetadata.promptTokenCount ?? 0) > 0,
               });
             }
           }
@@ -1980,7 +2990,253 @@ async function parseGeminiNativeStreamResponse(
     reader.releaseLock();
   }
 
-  return fullText;
+  return modelTurnOutcome(fullText, completion);
+}
+
+// ── Ollama native (/api/chat) ────────────────────────────────────────────────
+
+/**
+ * Ollama's chat message shape. Unlike OpenAI, images are not content parts:
+ * they ride alongside the text as an array of bare base64 strings.
+ */
+type OllamaChatMessage = {
+  role: string;
+  content: string;
+  images?: string[];
+};
+
+function toOllamaChatMessages(messages: ChatMessage[]): OllamaChatMessage[] {
+  return messages.map((message) => {
+    if (typeof message.content === "string") {
+      return { role: message.role, content: message.content };
+    }
+    const textParts: string[] = [];
+    const images: string[] = [];
+    for (const part of message.content) {
+      if (part.type === "text") {
+        textParts.push(part.text);
+        continue;
+      }
+      // Ollama wants raw base64 with no data: prefix; a plain URL cannot be
+      // forwarded, so drop it rather than sending something unfetchable.
+      const parsed = parseDataUrl(part.image_url?.url || "");
+      if (parsed?.data) images.push(parsed.data);
+    }
+    return {
+      role: message.role,
+      content: textParts.join("\n"),
+      ...(images.length ? { images } : {}),
+    };
+  });
+}
+
+/**
+ * The one Ollama `/api/chat` envelope builder, shared by chat mode and the
+ * agent adapter so the merge subtleties below exist in exactly one place.
+ */
+export function buildOllamaChatPayload(params: {
+  model: string;
+  /** Pre-converted messages (agent adapter) or ChatMessages (chat mode). */
+  messages: ChatMessage[] | Array<Record<string, unknown>>;
+  messagesAreConverted?: boolean;
+  stream: boolean;
+  temperature?: number;
+  /**
+   * Output cap. Ollama's own default is unlimited (-1); a thinking model that
+   * inherits the plugin's 8192 default can spend the whole budget reasoning and
+   * return empty content, so callers pass -1 unless the user set a value.
+   */
+  numPredict?: number;
+  /** Runtime context window, so what we claim and what Ollama allocates agree. */
+  numCtx?: number;
+  /** Tool definitions (agent mode). User extra params never occupy this key. */
+  tools?: unknown[];
+  reasoningExtra?: Record<string, unknown>;
+}): Record<string, unknown> {
+  const options: Record<string, unknown> = {};
+  if (params.temperature !== undefined)
+    options.temperature = params.temperature;
+  if (params.numPredict !== undefined) options.num_predict = params.numPredict;
+  if (params.numCtx !== undefined) options.num_ctx = params.numCtx;
+  const { options: extraOptions, ...extraTop } = (params.reasoningExtra ||
+    {}) as { options?: unknown } & Record<string, unknown>;
+  // `options` is merged rather than spread over: a user parameter such as
+  // `options.repeat_penalty` would otherwise replace the whole object and
+  // silently drop num_ctx, reinstating the context truncation this protocol
+  // exists to avoid. User keys win within the merge; the envelope does not.
+  const mergedOptions = isRecord(extraOptions)
+    ? { ...options, ...extraOptions }
+    : options;
+  return {
+    model: params.model,
+    messages: params.messagesAreConverted
+      ? params.messages
+      : toOllamaChatMessages(params.messages as ChatMessage[]),
+    stream: params.stream,
+    ...(params.tools?.length ? { tools: params.tools } : {}),
+    ...(Object.keys(mergedOptions).length ? { options: mergedOptions } : {}),
+    ...extraTop,
+  };
+}
+
+/**
+ * With no output limit, num_predict is left out: Ollama already defaults it to
+ * -1 locally, and its cloud models reject a negative value.
+ */
+export function resolveOllamaNumPredict(
+  policy: OutputRequestPolicy,
+): number | undefined {
+  return policy.mode === "numeric" ? policy.tokens : undefined;
+}
+
+export const OLLAMA_NUM_CTX_MIN_TIER = 4_096;
+/** Answer room reserved inside num_ctx when the user set no output limit. */
+export const OLLAMA_AUTO_OUTPUT_RESERVE_TOKENS = 4_096;
+
+/**
+ * Ollama allocates the KV cache for num_ctx up front and offloads layers to
+ * the CPU when it does not fit, so asking for the model's whole window makes
+ * small GPUs crawl. Ask for what this request needs, rounded up to a few
+ * stable power-of-two tiers so the runner is not reloaded on every turn, and
+ * never above the cap the prompt was trimmed to. Omitting num_ctx is not an
+ * option: Ollama's small default would silently truncate long prompts.
+ */
+export function resolveOllamaNumCtx(params: {
+  protocol: ProviderProtocol;
+  /** This request's prompt estimate: messages incl. system prompt, tools, images. */
+  estimatedPromptTokens: number;
+  outputPolicy: OutputRequestPolicy;
+  /** Resolved input limit: trained length, user cap, or the default. */
+  contextWindowTokens: number;
+}): number | undefined {
+  if (params.protocol !== "ollama_native") return undefined;
+  const promptTokens = Number.isFinite(params.estimatedPromptTokens)
+    ? Math.max(0, params.estimatedPromptTokens)
+    : 0;
+  const policy = params.outputPolicy;
+  const reserve =
+    policy.mode === "numeric" &&
+    policy.source === "custom" &&
+    Number.isFinite(policy.tokens) &&
+    policy.tokens > 0
+      ? policy.tokens
+      : OLLAMA_AUTO_OUTPUT_RESERVE_TOKENS;
+  const need = Math.ceil(promptTokens * INPUT_ESTIMATE_SAFETY_RATIO) + reserve;
+  let tier = OLLAMA_NUM_CTX_MIN_TIER;
+  while (tier < need && tier < Number.MAX_SAFE_INTEGER / 2) tier *= 2;
+  const cap = params.contextWindowTokens;
+  return Number.isSafeInteger(cap) && cap > 0 ? Math.min(tier, cap) : tier;
+}
+
+type OllamaChatChunk = {
+  message?: {
+    content?: unknown;
+    thinking?: unknown;
+    tool_calls?: Array<{
+      function?: { name?: string; arguments?: unknown };
+    }>;
+  };
+  done?: boolean;
+  done_reason?: string;
+  prompt_eval_count?: number;
+  eval_count?: number;
+  error?: string;
+};
+
+/** A tool call as Ollama frames it; the agent layer assigns ids itself. */
+export type OllamaRawToolCall = { name: string; arguments: unknown };
+
+/**
+ * Parse Ollama's `/api/chat` stream — the one NDJSON parser for both chat
+ * mode and the agent adapter, so a wire quirk is fixed in exactly one place.
+ *
+ * The framing is NDJSON — one complete JSON object per line, with no `data:`
+ * prefix — so `parseStreamResponse` cannot be reused: it skips every line that
+ * does not start with `data:` and would silently return "".
+ *
+ * `message.thinking` and `message.content` arrive as separate fields, which is
+ * the whole reason this protocol exists (see #363): over Ollama's
+ * OpenAI-compatible endpoint some models put the entire answer in the reasoning
+ * field and leave content empty.
+ *
+ * Ollama emits each tool call complete in a single chunk, so `onToolCall`
+ * fires once per call with no per-index accumulation.
+ */
+export async function parseOllamaChatStream(
+  body: ReadableStream<Uint8Array>,
+  onDelta: (delta: string) => void | Promise<void>,
+  onReasoning?: (event: ReasoningEvent) => void | Promise<void>,
+  onUsage?: (usage: UsageStats) => void | Promise<void>,
+  onToolCall?: (call: OllamaRawToolCall) => void,
+): Promise<ModelTurnOutcome> {
+  const reader = body.getReader() as ReadableStreamDefaultReader<Uint8Array>;
+  const decoder = new TextDecoder("utf-8");
+  let buffer = "";
+  let fullText = "";
+  let completion: ModelTurnCompletion = COMPLETE_MODEL_TURN;
+
+  const handleLine = async (line: string) => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    let parsed: OllamaChatChunk;
+    try {
+      parsed = JSON.parse(trimmed) as OllamaChatChunk;
+    } catch (err) {
+      appLogger.warn("Ollama stream parse error:", err);
+      return;
+    }
+    if (parsed.error) {
+      throw new Error(`Ollama error: ${parsed.error}`);
+    }
+    if (parsed.done) {
+      completion = normalizeProviderCompletion(parsed.done_reason);
+    }
+    const thinking = normalizeStreamText(parsed.message?.thinking ?? "");
+    if (thinking && onReasoning) await onReasoning({ details: thinking });
+    const content = normalizeStreamText(parsed.message?.content ?? "");
+    if (content) {
+      fullText += content;
+      await onDelta(content);
+    }
+    if (onToolCall && Array.isArray(parsed.message?.tool_calls)) {
+      for (const call of parsed.message.tool_calls) {
+        const name = call?.function?.name?.trim();
+        if (!name) continue;
+        onToolCall({ name, arguments: call.function?.arguments });
+      }
+    }
+    if (parsed.done && onUsage) {
+      const promptTokens = parsed.prompt_eval_count ?? 0;
+      const completionTokens = parsed.eval_count ?? 0;
+      const totalTokens = promptTokens + completionTokens;
+      if (totalTokens > 0) {
+        await onUsage({
+          promptTokens,
+          completionTokens,
+          totalTokens,
+          contextTokens: promptTokens,
+          contextWindowIsAuthoritative: promptTokens > 0,
+        });
+      }
+    }
+  };
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() || "";
+      for (const line of lines) await handleLine(line);
+    }
+    // Flush a trailing object that arrived without a closing newline.
+    if (buffer.trim()) await handleLine(buffer);
+  } finally {
+    reader.releaseLock();
+  }
+
+  return modelTurnOutcome(fullText, completion);
 }
 
 function createChatPayloadBuilder(params: {
@@ -1988,22 +3244,39 @@ function createChatPayloadBuilder(params: {
   messages: ChatMessage[];
   useResponses: boolean;
   responseFileIds?: string[];
+  authMode: ModelProviderAuthMode;
   apiBase: string;
+  providerProtocol?: ProviderProtocol;
   effectiveTemperature: number;
-  effectiveMaxTokens: number;
+  outputPolicy: OutputRequestPolicy;
+  outputReserveTokens: number;
+  /** Model context window; the transmitted cap is clamped to the room left in it. */
+  contextWindow: number;
   stream: boolean;
+  contextCache?: ContextCachePlan;
+  profileOverride?: ModelProfileOverride;
+  continuationState?: unknown;
+  /** Codex Direct: the speed choice (ChatParams.serviceTier). */
+  serviceTier?: string;
 }) {
   const {
     model,
     messages,
     useResponses,
     responseFileIds,
+    authMode,
     apiBase,
+    providerProtocol,
     effectiveTemperature,
-    effectiveMaxTokens,
+    outputPolicy,
+    outputReserveTokens,
+    contextWindow,
     stream,
+    contextCache,
+    serviceTier,
   } = params;
   return (reasoningOverride: ReasoningConfig | undefined) => {
+    const isCodexAuth = authMode === "codex_auth";
     const responsesInput = useResponses
       ? buildResponsesInput(messages, responseFileIds, {
           preserveSystemMessages: isGrokApiBase(apiBase),
@@ -2011,32 +3284,80 @@ function createChatPayloadBuilder(params: {
       : null;
     const chatMessages = useResponses
       ? messages
-      : mergeSystemMessagesForChatPayload(messages);
+      : buildChatPayloadMessages(messages);
+    if (useResponses && isCodexAuth && responsesInput) {
+      const codexReasoningEffort = sanitizeCodexDirectReasoningConfig(
+        model,
+        reasoningOverride,
+      )?.effort;
+      const codexInstructionsParts = [
+        responsesInput.instructions || "You are a helpful assistant.",
+        codexReasoningEffort
+          ? "Before the final answer, output one concise high-level reasoning summary wrapped in <thought>...</thought>."
+          : "",
+      ]
+        .map((entry) => entry.trim())
+        .filter(Boolean);
+      const codexPayload = {
+        model,
+        ...responsesInput,
+        instructions: codexInstructionsParts.join("\n\n"),
+        ...(codexReasoningEffort
+          ? { reasoning: { effort: codexReasoningEffort, summary: "detailed" } }
+          : {}),
+        ...buildCodexDirectServiceTierPayload(model, serviceTier),
+        store: false,
+        stream: true,
+      };
+      return codexPayload as Record<string, unknown>;
+    }
 
+    const transmittedPolicy = resolveTransmittedOutputPolicy({
+      policy: outputPolicy,
+      contextWindow,
+      estimatedInputTokens: estimateWirePayloadTokens(
+        useResponses ? responsesInput : chatMessages,
+      ),
+    });
     const reasoningPayload = buildReasoningPayload(
       reasoningOverride,
       useResponses,
       model,
       apiBase,
+      providerProtocol,
+      {
+        maxTokens:
+          transmittedPolicy.mode === "numeric"
+            ? transmittedPolicy.tokens
+            : outputReserveTokens,
+        profileOverride: params.profileOverride,
+      },
     );
     const temperatureParam = reasoningPayload.omitTemperature
       ? {}
       : { temperature: effectiveTemperature };
+    const cachePayloadHints = buildPromptCachePayloadHints(contextCache);
 
     const payload = useResponses
       ? {
           model,
           ...responsesInput,
+          ...(isRecord(params.continuationState) &&
+          typeof params.continuationState.responseId === "string"
+            ? { previous_response_id: params.continuationState.responseId }
+            : {}),
+          ...cachePayloadHints,
           ...reasoningPayload.extra,
           ...temperatureParam,
-          ...buildResponsesTokenParam(effectiveMaxTokens),
+          ...buildResponsesTokenParam(transmittedPolicy),
         }
       : {
           model,
           messages: chatMessages,
+          ...cachePayloadHints,
           ...reasoningPayload.extra,
           ...temperatureParam,
-          ...buildTokenParam(model, effectiveMaxTokens),
+          ...buildTokenParam(model, transmittedPolicy),
         };
 
     if (stream) {
@@ -2066,6 +3387,118 @@ type TemperaturePolicy =
   | { mode: "fixed"; value: number };
 
 const temperaturePolicyCache = new Map<string, TemperaturePolicy>();
+
+type OutputCapRecovery = (
+  | { mode: "omit" }
+  | { mode: "fixed"; value: number }
+) & {
+  /**
+   * "endpoint": the provider's limit for this model; remembered for later
+   * requests. "request": derived from this prompt's size; never cached.
+   */
+  scope: "endpoint" | "request";
+};
+
+const OUTPUT_CAP_KEYS = [
+  "max_tokens",
+  "max_completion_tokens",
+  "max_output_tokens",
+] as const;
+type OutputCapKey = (typeof OUTPUT_CAP_KEYS)[number];
+/** Below this a "maximum" mentioned in an error is not an output limit. */
+const MIN_PLAUSIBLE_OUTPUT_CAP = 256;
+const CONTEXT_LIMIT_RECOVERY_MARGIN = 1_024;
+
+const outputCapRecoveryCache = new Map<string, OutputCapRecovery>();
+
+function findOutputCapKey(
+  payload: Record<string, unknown>,
+): OutputCapKey | null {
+  for (const key of OUTPUT_CAP_KEYS) {
+    if (typeof payload[key] === "number") return key;
+  }
+  return null;
+}
+
+function isAnthropicMessagesUrl(url: string): boolean {
+  return /\/messages(?:\?|$)/.test(url);
+}
+
+function applyOutputCapRecovery(
+  payload: Record<string, unknown>,
+  key: OutputCapKey,
+  recovery: OutputCapRecovery,
+): Record<string, unknown> {
+  const next = { ...payload };
+  if (recovery.mode === "omit") {
+    delete next[key];
+    return next;
+  }
+  const current = Number(payload[key]);
+  next[key] = Number.isFinite(current)
+    ? Math.min(current, recovery.value)
+    : recovery.value;
+  return next;
+}
+
+/**
+ * One-shot recovery for a provider rejecting the transmitted output cap.
+ * A stated maximum is adopted; otherwise the cap is dropped (OpenAI-style
+ * providers fall back to their default) or, for Anthropic Messages where the
+ * field is required, lowered to the compatibility seed.
+ */
+export function getOutputCapRecovery(params: {
+  status: number;
+  message: string;
+  url: string;
+  requested: number;
+}): OutputCapRecovery | null {
+  if (params.status !== 400 && params.status !== 422) return null;
+  const text = params.message.toLowerCase();
+  const capMention = /max[_ ]?(?:completion[_ ]?|output[_ ]?)?tokens/;
+  if (!capMention.test(text)) return null;
+
+  // Anthropic: "input length and max_tokens exceed context limit: A + B > C"
+  const sum = text.match(/(\d[\d,]*)\s*\+\s*(\d[\d,]*)\s*>\s*(\d[\d,]*)/);
+  if (sum) {
+    const input = Number(sum[1].replace(/,/g, ""));
+    const window = Number(sum[3].replace(/,/g, ""));
+    const room = window - input - CONTEXT_LIMIT_RECOVERY_MARGIN;
+    return Number.isSafeInteger(room) && room >= MIN_PLAUSIBLE_OUTPUT_CAP
+      ? { mode: "fixed", value: room, scope: "request" }
+      : null;
+  }
+
+  // Only numbers in sentences that talk about tokens count; JSON envelopes
+  // carry status codes and ids that must not be mistaken for the limit.
+  const candidates: number[] = [];
+  for (const segment of text.split(/[.;\n"]/)) {
+    if (!/tokens/.test(segment)) continue;
+    for (const match of segment.matchAll(/\d[\d,]*/g)) {
+      const value = Number(match[0].replace(/,/g, ""));
+      if (
+        Number.isSafeInteger(value) &&
+        value >= MIN_PLAUSIBLE_OUTPUT_CAP &&
+        value < params.requested
+      ) {
+        candidates.push(value);
+      }
+    }
+  }
+  if (candidates.length) {
+    return { mode: "fixed", value: Math.max(...candidates), scope: "endpoint" };
+  }
+  if (isAnthropicMessagesUrl(params.url)) {
+    return params.requested > AUTO_REQUIRED_OUTPUT_TOKEN_SEED
+      ? {
+          mode: "fixed",
+          value: AUTO_REQUIRED_OUTPUT_TOKEN_SEED,
+          scope: "endpoint",
+        }
+      : null;
+  }
+  return { mode: "omit", scope: "endpoint" };
+}
 
 function getTemperaturePolicyKey(
   url: string,
@@ -2128,7 +3561,8 @@ function getTemperatureRecoveryPolicy(
     text.includes("not allowed") ||
     text.includes("unknown parameter") ||
     text.includes("invalid parameter") ||
-    text.includes("invalid temperature")
+    text.includes("invalid temperature") ||
+    text.includes("deprecated")
   ) {
     return { mode: "omit" };
   }
@@ -2136,9 +3570,14 @@ function getTemperatureRecoveryPolicy(
   return null;
 }
 
-type RequestAuthState = {
+export type RequestAuthState = {
   mode: ModelProviderAuthMode;
   token: string;
+  codex?: {
+    authPath: string;
+    refreshToken: string;
+    accountId?: string;
+  };
   copilot?: {
     githubToken: string;
   };
@@ -2147,9 +3586,16 @@ type RequestAuthState = {
 function buildAuthHeaders(
   token: string,
   mode?: ModelProviderAuthMode,
+  accountId?: string,
 ): Record<string, string> {
   if (mode === "copilot_auth") {
     return buildCopilotHeaders(token);
+  }
+  if (mode === "codex_auth") {
+    return buildCodexAuthHeaders(
+      { token, accountId },
+      { "Content-Type": "application/json" },
+    );
   }
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -2158,6 +3604,35 @@ function buildAuthHeaders(
     headers.Authorization = `Bearer ${token}`;
   }
   return headers;
+}
+
+async function refreshCodexAuthState(
+  state: RequestAuthState,
+  signal?: AbortSignal,
+): Promise<RequestAuthState> {
+  if (state.mode !== "codex_auth") return state;
+  const session =
+    state.codex?.authPath && state.codex.refreshToken
+      ? {
+          token: state.token,
+          authPath: state.codex.authPath,
+          refreshToken: state.codex.refreshToken,
+          accountId: state.codex.accountId,
+        }
+      : await resolveCodexAuthSession({ signal, fetchFn: getFetch() });
+  const refreshed = await refreshCodexAuthSession(session, {
+    signal,
+    fetchFn: getFetch(),
+  });
+  return {
+    mode: "codex_auth",
+    token: refreshed.token,
+    codex: {
+      authPath: refreshed.authPath,
+      refreshToken: refreshed.refreshToken,
+      ...(refreshed.accountId ? { accountId: refreshed.accountId } : {}),
+    },
+  };
 }
 
 async function refreshCopilotAuthState(
@@ -2185,6 +3660,7 @@ async function postWithTemperatureFallback(params: {
   payload: Record<string, unknown>;
   signal?: AbortSignal;
   headers?: Record<string, string>;
+  scope: ProviderRequestScope;
 }) {
   const policyKey = getTemperaturePolicyKey(params.url, params.payload);
   const hasTemperature = Object.prototype.hasOwnProperty.call(
@@ -2192,11 +3668,18 @@ async function postWithTemperatureFallback(params: {
     "temperature",
   );
   const send = (bodyPayload: Record<string, unknown>, auth: RequestAuthState) =>
-    getFetch()(params.url, {
-      method: "POST",
-      headers: params.headers ?? buildAuthHeaders(auth.token, auth.mode),
-      body: JSON.stringify(bodyPayload),
-      signal: params.signal,
+    sendProviderRequest({
+      url: params.url,
+      scope: params.scope,
+      fetchFn: getFetch(),
+      init: {
+        method: "POST",
+        headers:
+          params.headers ??
+          buildAuthHeaders(auth.token, auth.mode, auth.codex?.accountId),
+        body: JSON.stringify(bodyPayload),
+        signal: params.signal,
+      },
     });
 
   let requestPayload = params.payload;
@@ -2204,11 +3687,26 @@ async function postWithTemperatureFallback(params: {
   if (hasTemperature && cachedPolicy) {
     requestPayload = applyTemperaturePolicy(params.payload, cachedPolicy);
   }
+  const outputCapKey = findOutputCapKey(requestPayload);
+  const cachedCapRecovery = outputCapRecoveryCache.get(policyKey);
+  if (outputCapKey && cachedCapRecovery) {
+    requestPayload = applyOutputCapRecovery(
+      requestPayload,
+      outputCapKey,
+      cachedCapRecovery,
+    );
+  }
 
   let authState = params.auth;
   let res = await send(requestPayload, authState);
   if (res.status === 401) {
-    if (authState.mode === "copilot_auth" && authState.copilot?.githubToken) {
+    if (authState.mode === "codex_auth" && authState.codex?.refreshToken) {
+      authState = await refreshCodexAuthState(authState, params.signal);
+      res = await send(requestPayload, authState);
+    } else if (
+      authState.mode === "copilot_auth" &&
+      authState.copilot?.githubToken
+    ) {
       authState = await refreshCopilotAuthState(authState, params.signal);
       res = await send(requestPayload, authState);
     }
@@ -2226,7 +3724,13 @@ async function postWithTemperatureFallback(params: {
     );
     res = await send(fallbackPayload, authState);
     if (res.status === 401) {
-      if (authState.mode === "copilot_auth" && authState.copilot?.githubToken) {
+      if (authState.mode === "codex_auth" && authState.codex?.refreshToken) {
+        authState = await refreshCodexAuthState(authState, params.signal);
+        res = await send(fallbackPayload, authState);
+      } else if (
+        authState.mode === "copilot_auth" &&
+        authState.copilot?.githubToken
+      ) {
         authState = await refreshCopilotAuthState(authState, params.signal);
         res = await send(fallbackPayload, authState);
       }
@@ -2236,17 +3740,45 @@ async function postWithTemperatureFallback(params: {
       return res;
     }
     const secondErr = await res.text();
-    throw new Error(
-      `${res.status} ${res.statusText} (${params.url}) - ${secondErr}`,
+    throw providerHttpError(res, params.url, secondErr);
+  }
+  const retryCapKey = findOutputCapKey(requestPayload);
+  const capRecovery = retryCapKey
+    ? getOutputCapRecovery({
+        status: res.status,
+        message: firstErr,
+        url: params.url,
+        requested: Number(requestPayload[retryCapKey]),
+      })
+    : null;
+  if (capRecovery && retryCapKey) {
+    const fallbackPayload = applyOutputCapRecovery(
+      requestPayload,
+      retryCapKey,
+      capRecovery,
     );
+    appLogger.debug("LLM: Retrying after output cap rejection", {
+      url: params.url,
+      key: retryCapKey,
+      requested: requestPayload[retryCapKey],
+      recovery: capRecovery,
+      error: firstErr,
+    });
+    res = await send(fallbackPayload, authState);
+    if (res.ok) {
+      if (capRecovery.scope === "endpoint") {
+        outputCapRecoveryCache.set(policyKey, capRecovery);
+      }
+      return res;
+    }
+    const secondErr = await res.text();
+    throw providerHttpError(res, params.url, secondErr);
   }
 
-  throw new Error(
-    `${res.status} ${res.statusText} (${params.url}) - ${firstErr}`,
-  );
+  throw providerHttpError(res, params.url, firstErr);
 }
 
-function parseStatusFromErrorMessage(message: string): number | null {
+export function parseStatusFromErrorMessage(message: string): number | null {
   const match = message.trim().match(/^(\d{3})\b/);
   if (!match) return null;
   const value = Number.parseInt(match[1], 10);
@@ -2264,14 +3796,18 @@ function isReasoningErrorMessage(errorMessage: string): boolean {
     text.includes("enable_thinking") ||
     text.includes("chat_template_kwargs") ||
     text.includes("thinking_level") ||
-    text.includes("thinking_budget")
+    text.includes("thinking_budget") ||
+    text.includes("budget_tokens") ||
+    // Ollama rejects an unsupported think level, e.g. a string level sent to a
+    // model that only accepts a boolean.
+    text.includes("think")
   );
 }
 
 function getReasoningRecoverySelection(params: {
-  currentReasoning: ReasoningConfig | undefined;
+  currentReasoning: ReasoningSelection | undefined;
   modelName?: string;
-}): ReasoningConfig | undefined | null {
+}): ReasoningSelection | undefined | null {
   const { currentReasoning, modelName } = params;
   if (!currentReasoning) return null;
   const defaultLevel = getReasoningDefaultLevelForModel(
@@ -2287,14 +3823,55 @@ function getReasoningRecoverySelection(params: {
   return undefined;
 }
 
-async function postWithReasoningFallback(params: {
+function getReasoningSelectionKey(
+  reasoningSelection: ReasoningSelection | undefined,
+): string {
+  if (!reasoningSelection) return "none";
+  return [
+    reasoningSelection.provider,
+    reasoningSelection.level,
+    reasoningSelection.effort || "",
+    reasoningSelection.anthropicModeOverride || "",
+  ].join(":");
+}
+
+export function getAnthropicMessagesReasoningRecoverySelection(params: {
+  currentReasoning: ReasoningSelection | undefined;
+  modelName?: string;
+}): ReasoningSelection | undefined | null {
+  const { currentReasoning, modelName } = params;
+  if (!currentReasoning) return null;
+  if (currentReasoning.provider !== "anthropic") {
+    return getReasoningRecoverySelection(params);
+  }
+  const profile = getAnthropicReasoningProfile(modelName);
+  const currentMode = resolveAnthropicThinkingMode({
+    profile,
+    override: currentReasoning.anthropicModeOverride,
+  });
+  if (currentMode === "adaptive" && profile.supportsManualThinking) {
+    return {
+      provider: "anthropic",
+      level: currentReasoning.level,
+      anthropicModeOverride: "manual",
+    };
+  }
+  return undefined;
+}
+
+export async function postWithReasoningFallback(params: {
   url: string;
+  scope: ProviderRequestScope;
   auth: RequestAuthState;
   modelName?: string;
-  initialReasoning: ReasoningConfig | undefined;
+  initialReasoning: ReasoningSelection | undefined;
   buildPayload: (
-    reasoningOverride: ReasoningConfig | undefined,
+    reasoningOverride: ReasoningSelection | undefined,
   ) => Record<string, unknown>;
+  getRecoverySelection?: (params: {
+    currentReasoning: ReasoningSelection | undefined;
+    modelName?: string;
+  }) => ReasoningSelection | undefined | null;
   signal?: AbortSignal;
   headers?: Record<string, string>;
 }) {
@@ -2303,9 +3880,7 @@ async function postWithReasoningFallback(params: {
   const maxRetries = 2;
   let lastError: unknown;
   const attemptedSelections = new Set<string>([
-    reasoningSelection
-      ? `${reasoningSelection.provider}:${reasoningSelection.level}`
-      : "none",
+    getReasoningSelectionKey(reasoningSelection),
   ]);
 
   while (retries <= maxRetries) {
@@ -2313,6 +3888,7 @@ async function postWithReasoningFallback(params: {
     try {
       return await postWithTemperatureFallback({
         url: params.url,
+        scope: params.scope,
         auth: params.auth,
         payload,
         signal: params.signal,
@@ -2324,19 +3900,25 @@ async function postWithReasoningFallback(params: {
       if (!isReasoningErrorMessage(message)) {
         throw err;
       }
-      const recovered = getReasoningRecoverySelection({
+      const recovered = (
+        params.getRecoverySelection || getReasoningRecoverySelection
+      )({
         currentReasoning: reasoningSelection,
         modelName: params.modelName,
       });
       if (recovered === null) {
         throw err;
       }
-      const nextKey = recovered
-        ? `${recovered.provider}:${recovered.level}`
-        : "none";
+      const nextKey = getReasoningSelectionKey(recovered);
       if (attemptedSelections.has(nextKey)) {
         throw err;
       }
+      appLogger.debug("LLM: Retrying after reasoning payload rejection", {
+        model: params.modelName,
+        from: getReasoningSelectionKey(reasoningSelection),
+        to: nextKey,
+        error: message,
+      });
       attemptedSelections.add(nextKey);
       reasoningSelection = recovered;
       retries += 1;
@@ -2358,14 +3940,61 @@ function extractResponsesOutputText(data: {
       ?.flatMap((item) => item.content || [])
       .find((content) => content.type === "output_text" && content.text)
       ?.text || "";
-  return firstText || JSON.stringify(data);
+  return firstText;
 }
 
-async function resolveRequestAuthState(params: {
+function extractResponsesOutcome(data: {
+  id?: string;
+  status?: string;
+  incomplete_details?: { reason?: string } | null;
+  output_text?: string;
+  output?: Array<{
+    content?: Array<{ type?: string; text?: string }>;
+  }>;
+}): ModelTurnOutcome {
+  let completion = normalizeProviderCompletion(
+    data.incomplete_details?.reason,
+    { responseStatus: data.status },
+  );
+  if (
+    data.status?.toLowerCase() === "incomplete" &&
+    completion.status === "complete"
+  ) {
+    completion = {
+      status: "blocked",
+      reason: "other",
+      providerReason: "incomplete",
+    };
+  }
+  return modelTurnOutcome(
+    extractResponsesOutputText(data),
+    completion,
+    completion.status === "incomplete" && data.id
+      ? { responseId: data.id }
+      : undefined,
+  );
+}
+
+export async function resolveRequestAuthState(params: {
   authMode: ModelProviderAuthMode;
   apiKey: string;
   signal?: AbortSignal;
 }): Promise<RequestAuthState> {
+  if (params.authMode === "codex_auth") {
+    const resolved = await resolveCodexAuthSession({
+      signal: params.signal,
+      fetchFn: getFetch(),
+    });
+    return {
+      mode: "codex_auth",
+      token: resolved.token,
+      codex: {
+        authPath: resolved.authPath,
+        refreshToken: resolved.refreshToken,
+        ...(resolved.accountId ? { accountId: resolved.accountId } : {}),
+      },
+    };
+  }
   if (params.authMode === "copilot_auth") {
     const token = await resolveCopilotAccessToken({
       githubToken: params.apiKey,
@@ -2387,59 +4016,172 @@ async function resolveRequestAuthState(params: {
 // API Functions
 // =============================================================================
 
+function resolveAndLogOutputPolicy(params: {
+  setting?: OutputTokenLimitSetting;
+  model: string;
+  apiBase: string;
+  protocol: ProviderProtocol;
+  authMode: ModelProviderAuthMode;
+  profileOverride?: ModelProfileOverride;
+}): OutputRequestPolicy {
+  const policy = resolveOutputRequestPolicy(params);
+  appLogger.debug("LLM: Resolved per-response output policy", {
+    model: params.model,
+    protocol: params.protocol,
+    settingMode: params.setting?.mode || "auto",
+    resolutionSource: policy.source,
+    transmittedPolicy:
+      policy.mode === "numeric"
+        ? { mode: "numeric", tokens: policy.tokens }
+        : { mode: policy.mode },
+  });
+  return policy;
+}
+
 /**
- * Handles anthropic_messages and gemini_native protocols for both streaming and
- * non-streaming calls. Passing onDelta enables streaming.
+ * Handles anthropic_messages, gemini_native and ollama_native protocols for
+ * both streaming and non-streaming calls. Passing onDelta enables streaming.
  */
 async function callNativeProtocol(params: {
-  protocol: "anthropic_messages" | "gemini_native";
+  protocol: "anthropic_messages" | "gemini_native" | "ollama_native";
   apiBase: string;
   apiKey: string;
   model: string;
   messages: ChatMessage[];
-  effectiveMaxTokens: number;
-  effectiveTemperature: number;
+  outputPolicy: OutputRequestPolicy;
+  /** Model context window; a numeric cap is clamped to the room left in it. */
+  contextWindow: number;
+  /** Raw request temperature; protocol-specific defaults are applied here. */
+  rawTemperature?: number | string;
   signal?: AbortSignal;
   onDelta?: (delta: string) => void;
+  onReasoning?: (event: ReasoningEvent) => void;
   onUsage?: (usage: UsageStats) => void;
-}): Promise<string> {
+  attachments?: ChatFileAttachment[];
+  reasoning?: ReasoningConfig;
+  contextCache?: ContextCachePlan;
+  /** ollama_native only: runtime context window to allocate. */
+  numCtx?: number;
+  profileOverride?: ModelProfileOverride;
+  requestScope: ProviderRequestScope;
+}): Promise<ModelTurnOutcome> {
   const {
     protocol,
     apiBase,
     apiKey,
     model,
     messages,
-    effectiveMaxTokens,
-    effectiveTemperature,
+    outputPolicy,
+    rawTemperature,
     signal,
     onDelta,
+    onReasoning,
     onUsage,
   } = params;
   const isStreaming = Boolean(onDelta);
   const url =
     protocol === "anthropic_messages"
       ? resolveAnthropicMessagesEndpoint(apiBase)
-      : resolveGeminiNativeEndpoint({ apiBase, model, stream: isStreaming });
-  const headers = buildProviderTransportHeaders({ protocol, apiKey });
-  const body =
+      : protocol === "ollama_native"
+        ? resolveOllamaNativeEndpoint(apiBase)
+        : resolveGeminiNativeEndpoint({ apiBase, model, stream: isStreaming });
+  const headers = buildProviderAuthHeaders({
+    protocol,
+    apiKey,
+  });
+  const pdfParts: Array<{ base64: string }> = [];
+  if (
+    (protocol === "anthropic_messages" || protocol === "gemini_native") &&
+    params.attachments?.length
+  ) {
+    for (const att of params.attachments) {
+      if (!att.storedPath) continue;
+      const mime = att.mimeType || "";
+      if (
+        mime !== "application/pdf" &&
+        !att.name?.toLowerCase().endsWith(".pdf")
+      )
+        continue;
+      try {
+        const base64 = await readFileRefAsBase64(att.storedPath);
+        pdfParts.push({ base64 });
+      } catch (err) {
+        appLogger.warn(
+          `LLM: Failed to read PDF attachment for ${protocol}`,
+          err,
+        );
+      }
+    }
+  }
+  const transmittedPolicy =
     protocol === "anthropic_messages"
-      ? buildAnthropicMessagesPayload({
+      ? resolveTransmittedOutputPolicy({
+          policy: outputPolicy,
+          contextWindow: params.contextWindow,
+          estimatedInputTokens: estimateWirePayloadTokens({
+            messages,
+            pdfParts,
+          }),
+        })
+      : outputPolicy;
+  const buildBody = (reasoningOverride: ReasoningSelection | undefined) =>
+    protocol === "ollama_native"
+      ? buildOllamaChatPayload({
           model,
           messages,
-          effectiveMaxTokens,
-          effectiveTemperature,
           stream: isStreaming,
+          temperature: normalizeTemperature(rawTemperature),
+          numPredict: resolveOllamaNumPredict(outputPolicy),
+          numCtx: params.numCtx,
+          reasoningExtra: buildReasoningPayload(
+            reasoningOverride,
+            false,
+            model,
+            apiBase,
+            "ollama_native",
+            { profileOverride: params.profileOverride },
+          ).extra,
         })
-      : buildGeminiNativePayload({
-          messages,
-          effectiveMaxTokens,
-          effectiveTemperature,
-        });
-  const res = await getFetch()(url, {
-    method: "POST",
+      : protocol === "anthropic_messages"
+        ? buildAnthropicMessagesPayload({
+            model,
+            messages,
+            effectiveMaxTokens:
+              transmittedPolicy.mode === "numeric"
+                ? transmittedPolicy.tokens
+                : AUTO_REQUIRED_OUTPUT_TOKEN_SEED,
+            effectiveTemperature: normalizeTemperature(rawTemperature),
+            stream: isStreaming,
+            reasoning: reasoningOverride,
+            apiBase,
+            anthropicModeOverride: reasoningOverride?.anthropicModeOverride,
+            pdfParts: pdfParts.length ? pdfParts : undefined,
+            contextCache: params.contextCache,
+            profileOverride: params.profileOverride,
+          })
+        : buildGeminiNativePayload({
+            model,
+            apiBase,
+            messages,
+            outputPolicy,
+            temperature: resolveGeminiTemperature(model, rawTemperature),
+            reasoning: reasoningOverride,
+            pdfParts: pdfParts.length ? pdfParts : undefined,
+            profileOverride: params.profileOverride,
+          });
+  const res = await postWithReasoningFallback({
+    url,
+    scope: params.requestScope,
+    auth: { mode: "api_key", token: apiKey },
     headers,
-    body: JSON.stringify(body),
+    modelName: model,
+    initialReasoning: params.reasoning,
+    buildPayload: buildBody,
     signal,
+    getRecoverySelection:
+      protocol === "anthropic_messages"
+        ? getAnthropicMessagesReasoningRecoverySelection
+        : undefined,
   });
   if (!res.ok) {
     throw new Error(`${res.status} (${url}) - ${await res.text()}`);
@@ -2447,62 +4189,134 @@ async function callNativeProtocol(params: {
   if (isStreaming) {
     if (!res.body) return callNativeProtocol({ ...params, onDelta: undefined });
     return protocol === "anthropic_messages"
-      ? parseAnthropicStreamResponse(res.body, onDelta!, onUsage)
-      : parseGeminiNativeStreamResponse(res.body, onDelta!, onUsage);
+      ? parseAnthropicStreamResponse(res.body, onDelta!, onReasoning, onUsage)
+      : protocol === "ollama_native"
+        ? parseOllamaChatStream(res.body, onDelta!, onReasoning, onUsage)
+        : parseGeminiNativeStreamResponse(
+            res.body,
+            onDelta!,
+            onReasoning,
+            onUsage,
+          );
+  }
+  if (protocol === "ollama_native") {
+    const data = (await res.json()) as OllamaChatChunk;
+    const thinking = normalizeStreamText(data?.message?.thinking ?? "");
+    if (thinking && onReasoning) onReasoning({ details: thinking });
+    // Deliberately no fallback to `thinking` when content is empty: if the
+    // server put the answer in the reasoning field that is the server's bug,
+    // and silently promoting it would hide a misconfiguration (see #363).
+    return modelTurnOutcome(
+      normalizeStreamText(data?.message?.content ?? ""),
+      normalizeProviderCompletion(data.done_reason),
+    );
   }
   if (protocol === "anthropic_messages") {
     const data = (await res.json()) as {
       content?: Array<{ type?: string; text?: string }>;
+      stop_reason?: string | null;
     };
-    return (
-      data?.content?.find((c) => c.type === "text")?.text ??
-      JSON.stringify(data)
+    return modelTurnOutcome(
+      data?.content?.find((c) => c.type === "text")?.text ?? "",
+      normalizeProviderCompletion(data.stop_reason),
     );
   }
   const data = (await res.json()) as {
-    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    candidates?: Array<{
+      finishReason?: string;
+      content?: { parts?: Array<{ text?: string; thought?: unknown }> };
+    }>;
   };
-  return (
-    data.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("") ??
-    JSON.stringify(data)
+  return modelTurnOutcome(
+    data.candidates?.[0]?.content?.parts
+      ?.filter((p) => !isGeminiThoughtSummaryPart(p))
+      .map((p) => p.text || "")
+      .join("") ?? "",
+    normalizeProviderCompletion(data.candidates?.[0]?.finishReason),
   );
 }
 
 /**
  * Call LLM API (non-streaming)
  */
-export async function callLLM(params: ChatParams): Promise<string> {
+export async function callLLM(params: ChatParams): Promise<ModelTurnOutcome> {
+  const requestScope = params.requestScope ?? createProviderRequestScope();
+  params = { ...params, requestScope };
+  await preflightRequestModelCapabilities(params);
   const prepared = prepareChatRequest(params);
-  const { apiBase, apiKey, authMode, model, messages, providerProtocol } =
-    prepared;
+  const {
+    apiBase,
+    apiKey,
+    authMode,
+    model,
+    messages,
+    inputCap,
+    providerProtocol,
+  } = prepared;
+  if (authMode === "codex_auth") {
+    assertCodexDirectModelAvailable(model);
+  }
+  const outputPolicy = resolveAndLogOutputPolicy({
+    setting: params.outputTokenLimit,
+    model,
+    apiBase,
+    protocol: providerProtocol,
+    authMode,
+    profileOverride: params.profileOverride,
+  });
   if (
     providerProtocol === "anthropic_messages" ||
-    providerProtocol === "gemini_native"
+    providerProtocol === "gemini_native" ||
+    providerProtocol === "ollama_native"
   ) {
     return callNativeProtocol({
       protocol: providerProtocol,
       apiBase,
       apiKey,
+      requestScope,
       model,
       messages,
-      effectiveMaxTokens: normalizeMaxTokens(params.maxTokens),
-      effectiveTemperature: normalizeTemperature(params.temperature),
+      outputPolicy,
+      contextWindow: inputCap.limitTokens,
+      rawTemperature: params.temperature,
       signal: params.signal,
+      attachments: params.attachments,
+      reasoning: params.reasoning,
+      contextCache: params.contextCache,
+      numCtx: resolveOllamaNumCtx({
+        protocol: providerProtocol,
+        estimatedPromptTokens: inputCap.estimatedAfterTokens,
+        outputPolicy,
+        contextWindowTokens: inputCap.limitTokens,
+      }),
+      profileOverride: params.profileOverride,
     });
   }
-  if (authMode === "codex_app_server") {
-    return callLLMStream(params, () => {});
+  assertCodexAppServerUsesNativeRuntime(authMode);
+  if (authMode === "codex_auth") {
+    return callLLMStream(params, () => undefined, undefined, undefined);
   }
   const auth = await resolveRequestAuthState({
     authMode,
     apiKey,
     signal: params.signal,
   });
-  const useResponses = providerProtocol === "responses_api";
+  if (inputCap.capped) {
+    appLogger.debug("LLM: Applied model-aware input cap", {
+      model,
+      beforeTokens: inputCap.estimatedBeforeTokens,
+      afterTokens: inputCap.estimatedAfterTokens,
+      capTokens: inputCap.limitTokens,
+      softCapTokens: inputCap.softLimitTokens,
+      effects: inputCap.effects,
+    });
+  }
+  const useResponses =
+    providerProtocol === "responses_api" ||
+    providerProtocol === "codex_responses";
   // Only upload files via /v1/files for providers that actually host that endpoint.
   // Third-party relays using responses_api get inline base64 instead (via buildResponsesInput).
-  const canUploadFiles =
-    useResponses && providerSupportsResponsesEndpoint(apiBase);
+  const canUploadFiles = useResponses && providerSupportsFileUploads(apiBase);
   const responseFileIds = canUploadFiles
     ? await uploadFilesForResponses({
         apiBase,
@@ -2512,7 +4326,16 @@ export async function callLLM(params: ChatParams): Promise<string> {
       })
     : [];
   const effectiveTemperature = normalizeTemperature(params.temperature);
-  const effectiveMaxTokens = normalizeMaxTokens(params.maxTokens);
+  const outputReserveTokens = resolveOutputReserve(
+    params.outputTokenLimit,
+    model,
+    {
+      apiBase,
+      protocol: providerProtocol,
+      authMode,
+      profileOverride: params.profileOverride,
+    },
+  );
 
   const url = resolveProviderTransportEndpoint({
     protocol: providerProtocol,
@@ -2521,7 +4344,7 @@ export async function callLLM(params: ChatParams): Promise<string> {
     stream: false,
     authMode,
   });
-  const requestHeaders = buildProviderTransportHeaders({
+  const requestHeaders = buildProviderAuthHeaders({
     protocol: providerProtocol,
     apiKey: auth.token,
     authMode,
@@ -2531,13 +4354,22 @@ export async function callLLM(params: ChatParams): Promise<string> {
     messages,
     useResponses,
     responseFileIds,
+    authMode,
     apiBase,
+    providerProtocol,
     effectiveTemperature,
-    effectiveMaxTokens,
+    outputPolicy,
+    outputReserveTokens,
+    contextWindow: inputCap.limitTokens,
     stream: false,
+    contextCache: params.contextCache,
+    profileOverride: params.profileOverride,
+    continuationState: params.continuationState,
+    serviceTier: params.serviceTier,
   });
   const res = await postWithReasoningFallback({
     url,
+    scope: requestScope,
     auth,
     headers: requestHeaders,
     modelName: model,
@@ -2547,16 +4379,18 @@ export async function callLLM(params: ChatParams): Promise<string> {
   });
 
   const data = (await res.json()) as CompletionResponse & {
+    id?: string;
+    status?: string;
+    incomplete_details?: { reason?: string } | null;
     output_text?: string;
     output?: Array<{ content?: Array<{ type?: string; text?: string }> }>;
   };
   if (useResponses) {
-    return extractResponsesOutputText(data);
+    return extractResponsesOutcome(data);
   }
-  return (
-    data?.choices?.[0]?.message?.content ??
-    data?.choices?.[0]?.text ??
-    JSON.stringify(data)
+  return modelTurnOutcome(
+    data?.choices?.[0]?.message?.content ?? data?.choices?.[0]?.text ?? "",
+    normalizeProviderCompletion(data?.choices?.[0]?.finish_reason),
   );
 }
 
@@ -2568,53 +4402,93 @@ export async function callLLMStream(
   onDelta: (delta: string) => void,
   onReasoning?: (event: ReasoningEvent) => void,
   onUsage?: (usage: UsageStats) => void,
-): Promise<string> {
+): Promise<ModelTurnOutcome> {
+  const requestScope = params.requestScope ?? createProviderRequestScope();
+  params = { ...params, requestScope };
+  await preflightRequestModelCapabilities(params);
   const prepared = prepareChatRequest(params);
-  const { apiBase, apiKey, authMode, model, messages, providerProtocol } =
-    prepared;
+  const {
+    apiBase,
+    apiKey,
+    authMode,
+    model,
+    messages,
+    inputCap,
+    providerProtocol,
+  } = prepared;
+  if (authMode === "codex_auth") {
+    assertCodexDirectModelAvailable(model);
+  }
+  const outputPolicy = resolveAndLogOutputPolicy({
+    setting: params.outputTokenLimit,
+    model,
+    apiBase,
+    protocol: providerProtocol,
+    authMode,
+    profileOverride: params.profileOverride,
+  });
   if (
     providerProtocol === "anthropic_messages" ||
-    providerProtocol === "gemini_native"
+    providerProtocol === "gemini_native" ||
+    providerProtocol === "ollama_native"
   ) {
     return callNativeProtocol({
       protocol: providerProtocol,
       apiBase,
       apiKey,
+      requestScope,
       model,
       messages,
-      effectiveMaxTokens: normalizeMaxTokens(params.maxTokens),
-      effectiveTemperature: normalizeTemperature(params.temperature),
-      signal: params.signal,
-      onDelta,
-      onUsage,
-    });
-  }
-  if (authMode === "codex_app_server") {
-    if (params.attachments?.length) {
-      throw new Error(
-        "Codex accepts paper text and page images, not binary file attachments.",
-      );
-    }
-    return runCodexChat({
-      model,
-      messages,
-      reasoning: params.reasoning,
+      outputPolicy,
+      contextWindow: inputCap.limitTokens,
+      rawTemperature: params.temperature,
       signal: params.signal,
       onDelta,
       onReasoning,
       onUsage,
+      attachments: params.attachments,
+      reasoning: params.reasoning,
+      contextCache: params.contextCache,
+      numCtx: resolveOllamaNumCtx({
+        protocol: providerProtocol,
+        estimatedPromptTokens: inputCap.estimatedAfterTokens,
+        outputPolicy,
+        contextWindowTokens: inputCap.limitTokens,
+      }),
+      profileOverride: params.profileOverride,
     });
   }
+  assertCodexAppServerUsesNativeRuntime(authMode);
   const auth = await resolveRequestAuthState({
     authMode,
     apiKey,
     signal: params.signal,
   });
-  const useResponses = providerProtocol === "responses_api";
+  if (inputCap.capped) {
+    appLogger.debug("LLM: Applied model-aware input cap", {
+      model,
+      beforeTokens: inputCap.estimatedBeforeTokens,
+      afterTokens: inputCap.estimatedAfterTokens,
+      capTokens: inputCap.limitTokens,
+      softCapTokens: inputCap.softLimitTokens,
+      effects: inputCap.effects,
+    });
+  }
+  if (
+    authMode === "codex_auth" &&
+    Array.isArray(params.attachments) &&
+    params.attachments.length
+  ) {
+    throw new Error(
+      "codex auth currently does not support file attachments in this plugin v1.",
+    );
+  }
+  const useResponses =
+    providerProtocol === "responses_api" ||
+    providerProtocol === "codex_responses";
   // Only upload files via /v1/files for providers that actually host that endpoint.
   // Third-party relays using responses_api get inline base64 instead (via buildResponsesInput).
-  const canUploadFiles =
-    useResponses && providerSupportsResponsesEndpoint(apiBase);
+  const canUploadFiles = useResponses && providerSupportsFileUploads(apiBase);
   const responseFileIds = canUploadFiles
     ? await uploadFilesForResponses({
         apiBase,
@@ -2624,7 +4498,16 @@ export async function callLLMStream(
       })
     : [];
   const effectiveTemperature = normalizeTemperature(params.temperature);
-  const effectiveMaxTokens = normalizeMaxTokens(params.maxTokens);
+  const outputReserveTokens = resolveOutputReserve(
+    params.outputTokenLimit,
+    model,
+    {
+      apiBase,
+      protocol: providerProtocol,
+      authMode,
+      profileOverride: params.profileOverride,
+    },
+  );
 
   const url = resolveProviderTransportEndpoint({
     protocol: providerProtocol,
@@ -2633,7 +4516,7 @@ export async function callLLMStream(
     stream: true,
     authMode,
   });
-  const requestHeaders = buildProviderTransportHeaders({
+  const requestHeaders = buildProviderAuthHeaders({
     protocol: providerProtocol,
     apiKey: auth.token,
     authMode,
@@ -2643,15 +4526,23 @@ export async function callLLMStream(
     messages,
     useResponses,
     responseFileIds,
+    authMode,
     apiBase,
+    providerProtocol,
     effectiveTemperature,
-    effectiveMaxTokens,
+    outputPolicy,
+    outputReserveTokens,
+    contextWindow: inputCap.limitTokens,
     stream: true,
+    contextCache: params.contextCache,
+    profileOverride: params.profileOverride,
+    serviceTier: params.serviceTier,
   });
   const res = await postWithReasoningFallback({
     url,
+    scope: requestScope,
     auth,
-    headers: requestHeaders,
+    ...(authMode === "codex_auth" ? {} : { headers: requestHeaders }),
     modelName: model,
     initialReasoning: params.reasoning,
     buildPayload,
@@ -2662,10 +4553,13 @@ export async function callLLMStream(
   if (!res.body) {
     if (useResponses) {
       const data = (await res.json()) as {
+        id?: string;
+        status?: string;
+        incomplete_details?: { reason?: string } | null;
         output_text?: string;
         output?: Array<{ content?: Array<{ type?: string; text?: string }> }>;
       };
-      return extractResponsesOutputText(data);
+      return extractResponsesOutcome(data);
     }
     return callLLM(params);
   }
@@ -2676,84 +4570,24 @@ export async function callLLMStream(
 }
 
 /**
- * Lightweight pre-check: will `callEmbeddings` work with the current config?
- * Returns `true` if a viable embedding endpoint is available (either a
- * separate provider or a main provider that supports embeddings).
- * Does NOT make any network calls.
- */
-export function checkEmbeddingAvailability(): boolean {
-  const embeddingProvider = (getPref("embeddingProvider") || "").trim();
-  const embeddingApiBase = (getPref("embeddingApiBase") || "").trim();
-
-  if (!embeddingApiBase) return false;
-
-  // Custom/local providers may not need a key
-  if (embeddingProvider === "custom") return true;
-  return Boolean(resolveSeparateEmbeddingApiKey(embeddingProvider));
-}
-
-export async function callEmbeddings(input: string[]): Promise<number[][]> {
-  const resolvedEmbedding = getResolvedEmbeddingConfig();
-
-  const apiBase = resolvedEmbedding.apiBase;
-  const apiKey = resolvedEmbedding.apiKey;
-  const embeddingModel = resolvedEmbedding.model;
-  const embeddingProvider = (getPref("embeddingProvider") || "")
-    .toString()
-    .trim();
-
-  // Custom providers (local/ollama) may not need an API key
-  if (!apiKey && embeddingProvider !== "custom") {
-    throw new Error(
-      `Embedding provider "${embeddingProvider}" requires an API key. ` +
-        "Set it in Settings → Customization → Semantic Search.",
-    );
-  }
-
-  const payload = {
-    model: embeddingModel,
-    input,
-  };
-
-  const url = resolveEndpoint(apiBase, EMBEDDINGS_ENDPOINT);
-  const res = await getFetch()(url, {
-    method: "POST",
-    headers: buildAuthHeaders(apiKey),
-    body: JSON.stringify(payload),
-  });
-
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`${res.status} ${res.statusText} - ${text}`);
-  }
-
-  const data = (await res.json()) as EmbeddingResponse;
-  const embeddings = data?.data || [];
-  // Only sort by index when all items carry valid indices; otherwise
-  // preserve the original order to avoid misaligning embeddings with inputs.
-  const hasIndices =
-    embeddings.length > 0 &&
-    embeddings.every((item) => typeof item.index === "number");
-  const ordered = hasIndices
-    ? [...embeddings].sort((a, b) => a.index! - b.index!)
-    : embeddings;
-  return ordered.map((item) => item.embedding || []);
-}
-
-/**
  * Parse SSE stream response
  */
-async function parseStreamResponse(
+export async function parseStreamResponse(
   body: ReadableStream<Uint8Array>,
   onDelta: (delta: string) => void,
   onReasoning?: (event: ReasoningEvent) => void,
   onUsage?: (usage: UsageStats) => void,
-): Promise<string> {
+): Promise<ModelTurnOutcome> {
   const reader = body.getReader() as ReadableStreamDefaultReader<Uint8Array>;
   const decoder = new TextDecoder("utf-8");
   let buffer = "";
   let fullText = "";
-  const thoughtState: ThoughtTagState = { inThought: false, buffer: "" };
+  let completion: ModelTurnCompletion = COMPLETE_MODEL_TURN;
+  const thoughtState: ThoughtTagState = {
+    inThought: false,
+    buffer: "",
+    sawAnswerText: false,
+  };
 
   try {
     while (true) {
@@ -2773,11 +4607,15 @@ async function parseStreamResponse(
 
         try {
           const parsed = JSON.parse(data) as {
-            choices?: StreamChoice[];
+            choices?: Array<StreamChoice & { finish_reason?: string | null }>;
             usage?: {
               prompt_tokens?: number;
               completion_tokens?: number;
               total_tokens?: number;
+              prompt_tokens_details?: { cached_tokens?: number };
+              prompt_cache_hit_tokens?: number;
+              prompt_cache_miss_tokens?: number;
+              cached_tokens?: number;
             };
           };
           if (parsed.usage && onUsage) {
@@ -2786,14 +4624,22 @@ async function parseStreamResponse(
               (parsed.usage.prompt_tokens ?? 0) +
                 (parsed.usage.completion_tokens ?? 0);
             if (totalTokens > 0) {
+              const cacheUsage = extractContextCacheUsage(parsed.usage);
               onUsage({
                 promptTokens: parsed.usage.prompt_tokens ?? 0,
                 completionTokens: parsed.usage.completion_tokens ?? 0,
                 totalTokens,
+                ...cacheUsage,
+                contextTokens: parsed.usage.prompt_tokens ?? 0,
+                contextWindowIsAuthoritative:
+                  (parsed.usage.prompt_tokens ?? 0) > 0,
               });
             }
           }
           const choice = parsed?.choices?.[0];
+          if (typeof choice?.finish_reason === "string") {
+            completion = normalizeProviderCompletion(choice.finish_reason);
+          }
           const reasoningDelta = normalizeStreamText(
             choice?.delta?.reasoning_content ??
               choice?.delta?.reasoning ??
@@ -2825,42 +4671,49 @@ async function parseStreamResponse(
             onDelta(answer);
           }
         } catch (err) {
-          ztoolkit.log("LLM stream parse error:", err);
+          appLogger.warn("LLM stream parse error:", err);
         }
       }
     }
   } finally {
-    if (thoughtState.buffer) {
-      if (thoughtState.inThought && onReasoning) {
-        onReasoning({ details: thoughtState.buffer });
-      } else {
-        fullText += thoughtState.buffer;
-        onDelta(thoughtState.buffer);
+    const tail = resolveUnterminatedThought(thoughtState);
+    if (tail.text) {
+      if (tail.asAnswer) {
+        fullText += tail.text;
+        onDelta(tail.text);
+      } else if (onReasoning) {
+        onReasoning({ details: tail.text });
       }
     }
     reader.releaseLock();
   }
 
-  return fullText;
+  return modelTurnOutcome(fullText, completion);
 }
 
-async function parseResponsesStream(
+export async function parseResponsesStream(
   body: ReadableStream<Uint8Array>,
   onDelta: (delta: string) => void,
   onReasoning?: (event: ReasoningEvent) => void,
   onUsage?: (usage: UsageStats) => void,
-): Promise<string> {
+): Promise<ModelTurnOutcome> {
   const reader = body.getReader() as ReadableStreamDefaultReader<Uint8Array>;
   const decoder = new TextDecoder("utf-8");
   let buffer = "";
   let fullText = "";
-  const thoughtState: ThoughtTagState = { inThought: false, buffer: "" };
+  let completion: ModelTurnCompletion = COMPLETE_MODEL_TURN;
+  const thoughtState: ThoughtTagState = {
+    inThought: false,
+    buffer: "",
+    sawAnswerText: false,
+  };
   let sawAnswerDelta = false;
   let sawAnswerFinal = false;
   let sawSummaryDelta = false;
   let sawDetailsDelta = false;
   let sawSummaryFinal = false;
   let sawDetailsFinal = false;
+  let responseId: string | undefined;
 
   const normalizeReasoningText = (value: unknown): string => {
     if (typeof value === "string") return value;
@@ -3075,18 +4928,40 @@ async function parseResponsesStream(
               text?: unknown;
             };
             response?: {
+              id?: string;
+              status?: string;
+              incomplete_details?: { reason?: string } | null;
               output_text?: unknown;
               output?: unknown;
               usage?: {
                 input_tokens?: number;
                 output_tokens?: number;
                 total_tokens?: number;
+                input_tokens_details?: { cached_tokens?: number };
+                prompt_tokens_details?: { cached_tokens?: number };
               };
             };
           };
 
           const eventType =
             typeof parsed.type === "string" ? parsed.type.toLowerCase() : "";
+          if (typeof parsed.response?.id === "string") {
+            responseId = parsed.response.id;
+          }
+
+          if (eventType === "response.incomplete") {
+            completion = normalizeProviderCompletion(
+              parsed.response?.incomplete_details?.reason,
+              { responseStatus: parsed.response?.status || "incomplete" },
+            );
+            if (completion.status === "complete") {
+              completion = {
+                status: "blocked",
+                reason: "other",
+                providerReason: "incomplete",
+              };
+            }
+          }
 
           if (eventType === "response.output_text.delta" && parsed.delta) {
             emitAnswer(parsed.delta, "delta");
@@ -3266,6 +5141,7 @@ async function parseResponsesStream(
           }
 
           if (eventType === "response.completed") {
+            completion = COMPLETE_MODEL_TURN;
             emitAnswer(
               parsed.response?.output_text ??
                 extractOutputTextFromOutputs(parsed.response?.output),
@@ -3277,10 +5153,14 @@ async function parseResponsesStream(
                 u.total_tokens ??
                 (u.input_tokens ?? 0) + (u.output_tokens ?? 0);
               if (total > 0) {
+                const cacheUsage = extractContextCacheUsage(u);
                 onUsage({
                   promptTokens: u.input_tokens ?? 0,
                   completionTokens: u.output_tokens ?? 0,
                   totalTokens: total,
+                  ...cacheUsage,
+                  contextTokens: u.input_tokens ?? 0,
+                  contextWindowIsAuthoritative: (u.input_tokens ?? 0) > 0,
                 });
               }
             }
@@ -3299,29 +5179,28 @@ async function parseResponsesStream(
             }
           }
         } catch (err) {
-          ztoolkit.log("LLM responses stream parse error:", err);
+          appLogger.warn("LLM responses stream parse error:", err);
         }
       }
     }
   } finally {
-    if (thoughtState.buffer) {
-      if (thoughtState.inThought && onReasoning) {
-        onReasoning({ details: thoughtState.buffer });
-      } else {
-        fullText += thoughtState.buffer;
-        onDelta(thoughtState.buffer);
+    const tail = resolveUnterminatedThought(thoughtState);
+    if (tail.text) {
+      if (tail.asAnswer) {
+        fullText += tail.text;
+        onDelta(tail.text);
+      } else if (onReasoning) {
+        onReasoning({ details: tail.text });
       }
     }
     reader.releaseLock();
   }
 
-  return fullText;
-}
-function parseDataUrl(url: string): { mimeType: string; data: string } | null {
-  const match = /^data:([^;,]+);base64,(.+)$/i.exec(url.trim());
-  if (!match) return null;
-  return {
-    mimeType: match[1],
-    data: match[2],
-  };
+  return modelTurnOutcome(
+    fullText,
+    completion,
+    completion.status === "incomplete" && responseId
+      ? { responseId }
+      : undefined,
+  );
 }

@@ -11,6 +11,8 @@ import {
   setSelectedTextContextEntries,
   setSelectedTextExpandedIndex,
 } from "../contextResolution";
+import { isOpenNoteContext } from "../noteEditing/openNoteContext";
+import type { SelectedTextContext } from "../types";
 
 export function clearSelectedTextState(
   pinnedSelectedTextKeys: Map<number, Set<string>>,
@@ -21,15 +23,37 @@ export function clearSelectedTextState(
   clearPinnedContextOwner(pinnedSelectedTextKeys, itemId);
 }
 
+/**
+ * What stays in the composer after a send: the pinned chips, and the chips
+ * the note tracker keeps current for this conversation (the open note).
+ * Every other chip went with the message, a selection handed over from a
+ * note included.
+ */
 export function retainPinnedTextState(
   pinnedSelectedTextKeys: Map<number, Set<string>>,
   itemId: number,
 ): void {
-  const retained = retainPinnedSelectedTextContexts(
-    pinnedSelectedTextKeys,
+  const contexts = getSelectedTextContextEntries(itemId);
+  const isKeptCurrent = (context: SelectedTextContext) =>
+    isOpenNoteContext(itemId, context);
+  const kept = new Set([
+    ...contexts.filter(isKeptCurrent),
+    ...retainPinnedSelectedTextContexts(
+      pinnedSelectedTextKeys,
+      itemId,
+      contexts.filter((context) => !isKeptCurrent(context)),
+    ),
+  ]);
+  // A kept chip keeps its text across sends; its question was for the turn
+  // just sent (D5).
+  const withoutQuestion = (context: SelectedTextContext) => {
+    if (context.userQuery === undefined) return context;
+    const { userQuery: _sentQuestion, ...rest } = context;
+    return rest;
+  };
+  setSelectedTextContextEntries(
     itemId,
-    getSelectedTextContextEntries(itemId),
+    contexts.filter((context) => kept.has(context)).map(withoutQuestion),
   );
-  setSelectedTextContextEntries(itemId, retained);
   setSelectedTextExpandedIndex(itemId, null);
 }

@@ -8,6 +8,7 @@
  */
 
 import {
+  ATTACHMENT_DELIVERY_CONTRACT_VERSION,
   relaySubmitQuery,
   relayPollResponse,
   relayNewChat,
@@ -19,6 +20,7 @@ import {
   type RelayCompletionReason,
   type RelayRunState,
   type RelayTurnStatus,
+  type RelayTurnDiagnostic,
   type ScrapedTranscriptSnapshot,
 } from "./relayServer";
 
@@ -48,7 +50,7 @@ function normalizeWebChatAnswerText(text: string | null | undefined): string {
     .trim();
 }
 
-function hasMeaningfulWebChatAnswerText(
+export function hasMeaningfulWebChatAnswerText(
   text: string | null | undefined,
 ): boolean {
   const normalized = normalizeWebChatAnswerText(text).toLowerCase();
@@ -98,8 +100,7 @@ function hasMeaningfulWebChatAnswerText(
 function normalizeHistoryHostname(hostname: string | null | undefined): string {
   return String(hostname || "")
     .trim()
-    .toLowerCase()
-    .replace(/^www\./, "");
+    .toLowerCase();
 }
 
 /** Convert a Uint8Array to base64, safe for large buffers. */
@@ -118,9 +119,9 @@ export function bytesToBase64(bytes: Uint8Array): string {
 // Submit query (direct state access)
 // ---------------------------------------------------------------------------
 
-type SubmitQueryResult = { seq: number; sessionId?: string };
+export type SubmitQueryResult = { seq: number; sessionId?: string };
 
-type WebChatTurnMetadata = {
+export type WebChatTurnMetadata = {
   remoteChatUrl: string | null;
   remoteChatId: string | null;
   userTurnKey: string | null;
@@ -140,6 +141,8 @@ export async function submitQuery(
   chatgptMode?: string,
   forceNewChat?: boolean,
   target?: string,
+  expectedChatUrl?: string | null,
+  expectedChatId?: string | null,
 ): Promise<SubmitQueryResult> {
   if (signal?.aborted) throw createAbortError();
 
@@ -150,7 +153,14 @@ export async function submitQuery(
     images: images || null,
     chatgpt_mode: chatgptMode || null,
     target: target || null,
+    ...(expectedChatUrl !== undefined
+      ? { expected_chat_url: expectedChatUrl }
+      : {}),
+    ...(expectedChatId !== undefined
+      ? { expected_chat_id: expectedChatId }
+      : {}),
     force_new_chat: forceNewChat === true,
+    delivery_contract_version: ATTACHMENT_DELIVERY_CONTRACT_VERSION,
   });
 
   if (!result.ok) {
@@ -189,6 +199,7 @@ type PollResponseData = {
     baseline_transcript_count?: number;
     baseline_transcript_hash?: string | null;
     turn_status?: RelayTurnStatus | null;
+    diagnostic?: RelayTurnDiagnostic | null;
   }>;
   partial_text: string | null;
   partial_thinking: string | null;
@@ -204,6 +215,7 @@ type PollResponseData = {
   baseline_transcript_count: number;
   baseline_transcript_hash: string | null;
   turn_status: RelayTurnStatus | null;
+  diagnostic: RelayTurnDiagnostic | null;
   current_seq: number;
 };
 
@@ -228,9 +240,10 @@ export type WebChatPollResult = WebChatTurnMetadata & {
   thinkingRevision: number;
   runState: RelayRunState;
   completionReason: RelayCompletionReason | null;
+  diagnostic: RelayTurnDiagnostic | null;
 };
 
-type WebChatRemoteState = WebChatTurnMetadata;
+export type WebChatRemoteState = WebChatTurnMetadata;
 
 function normalizeChatUrl(url: string | null | undefined): string {
   return String(url || "")
@@ -260,7 +273,7 @@ function withRemoteState<T extends Partial<WebChatRemoteState>>(
   };
 }
 
-async function waitForRemoteReady(
+export async function waitForRemoteReady(
   _host: string,
   timeoutMs = REMOTE_READY_TIMEOUT_MS,
   signal?: AbortSignal,
@@ -385,6 +398,7 @@ export async function pollForResponse(
         match.turn_status ||
         data.turn_status ||
         (runState === "incomplete" ? "incomplete" : null),
+      diagnostic: match.diagnostic || data.diagnostic || null,
     });
 
     emitAnswerSnapshot(result.text, {
@@ -553,18 +567,18 @@ export async function sendNewChat(_host: string): Promise<void> {
 // Chat history (direct state access)
 // ---------------------------------------------------------------------------
 
-type WebChatHistorySession = {
+export type WebChatHistorySession = {
   id: string;
   title: string;
   chatUrl: string | null;
 };
 
-type WebChatHistorySnapshot = {
+export type WebChatHistorySnapshot = {
   sessions: WebChatHistorySession[];
   siteSync: Record<string, RelayHistorySiteSyncEntry>;
 };
 
-type WebChatScrapedTranscriptSnapshot = ScrapedTranscriptSnapshot;
+export type WebChatScrapedTranscriptSnapshot = ScrapedTranscriptSnapshot;
 
 export async function fetchChatHistorySnapshot(
   _host: string,
@@ -589,20 +603,13 @@ export function getWebChatHistorySiteSyncEntry(
   );
 }
 
-export function getWebChatHistorySiteStatus(
-  snapshot: WebChatHistorySnapshot,
-  siteHostname: string | null | undefined,
-): RelayHistorySiteSyncEntry["status"] | null {
-  return getWebChatHistorySiteSyncEntry(snapshot, siteHostname)?.status || null;
-}
-
 export function isWebChatHistorySiteFailure(
   entry: RelayHistorySiteSyncEntry | null | undefined,
 ): boolean {
   return entry?.status === "invalid_source" || entry?.status === "timeout";
 }
 
-async function fetchScrapedTranscriptSnapshot(
+export async function fetchScrapedTranscriptSnapshot(
   _host: string,
 ): Promise<WebChatScrapedTranscriptSnapshot | null> {
   return relayGetScrapedTranscriptSnapshot();
@@ -872,7 +879,7 @@ type RefreshResult = Array<{
 }>;
 
 /**
- * Navigate to a ChatGPT conversation and re-scrape messages.
+ * Navigate to a provider conversation and re-scrape messages.
  *
  * Priority for finding the target conversation:
  * 1. Explicit `chatUrl` / `chatId` (from the persisted message metadata)

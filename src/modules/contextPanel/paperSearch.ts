@@ -1,27 +1,29 @@
-import type { PaperContextRef } from "./types";
-import { sanitizeText } from "./textUtils";
+import { sanitizeText } from "../../utils/textSanitization";
+import {
+  libraryIndexService,
+  type LibraryIndexItem,
+  type LibraryIndexSnapshot,
+} from "../../services/libraryIndexService";
+import type {
+  PaperBrowseCollectionCandidate,
+  PaperSearchGroupCandidate,
+  PaperSearchTagCandidate,
+} from "../../services/libraryIndexDtos";
+import { trimmedStringOrNull } from "../../core/values";
+export type {
+  PaperBrowseCollectionCandidate,
+  PaperSearchAttachmentCandidate,
+  PaperSearchGroupCandidate,
+  PaperSearchTagCandidate,
+} from "../../services/libraryIndexDtos";
 
-export type PaperSearchAttachmentCandidate = {
-  contextItemId: number;
-  title: string;
-  score: number;
-  contentType?: string;
-};
-
-export type PaperSearchGroupCandidate = Omit<
-  PaperContextRef,
-  "contextItemId"
-> & {
-  attachments: PaperSearchAttachmentCandidate[];
-  score: number;
-  modifiedAt: number;
-};
-
-export type PaperSearchToken = {
+export type PaperSearchSlashToken = {
   query: string;
-  tokenStart: number;
+  slashStart: number;
   caretEnd: number;
 };
+
+export type SkillSearchDollarToken = PaperSearchSlashToken;
 
 type IndexedPaperAttachment = {
   contextItemId: number;
@@ -38,6 +40,11 @@ type IndexedPaperCandidate = {
   year?: string;
   attachments: IndexedPaperAttachment[];
   modifiedAt: number;
+  addedAt: number;
+  collectionIDs: number[];
+  tags: string[];
+  tagsAuto: string[];
+  itemKind?: "standalone-note";
   normalized: {
     title: string;
     shortTitle: string;
@@ -49,9 +56,12 @@ type IndexedPaperCandidate = {
   };
 };
 
-type PaperSearchLibraryIndex = {
-  libraryID: number;
-  candidates: IndexedPaperCandidate[];
+type IndexedCollection = {
+  collectionId: number;
+  name: string;
+  parentID: number;
+  childCollectionIDs: number[];
+  childItemIDs: number[];
 };
 
 type PaperSearchScore = {
@@ -60,11 +70,7 @@ type PaperSearchScore = {
 };
 
 const DEFAULT_PAPER_SEARCH_LIMIT = 20;
-const paperSearchLibraryIndexCache = new Map<number, PaperSearchLibraryIndex>();
-const paperSearchLibraryLoadTasks = new Map<
-  number,
-  Promise<PaperSearchLibraryIndex>
->();
+const ZOTERO_NOTE_CONTENT_TYPE = "application/x-zotero-note";
 
 function normalizeText(value: unknown): string {
   if (typeof value !== "string") return "";
@@ -99,236 +105,146 @@ function getSearchTokens(normalizedQuery: string): string[] {
   return Array.from(new Set(normalizedQuery.split(/\s+/g).filter(Boolean)));
 }
 
-function extractYear(value: string): string | undefined {
-  const match = value.match(/\b(19|20)\d{2}\b/);
-  return match?.[0];
+function compareByAddedNewestFirst(
+  a: PaperSearchGroupCandidate,
+  b: PaperSearchGroupCandidate,
+): number {
+  const addedDelta = (b.addedAt || 0) - (a.addedAt || 0);
+  if (addedDelta !== 0) return addedDelta;
+  const modifiedDelta = b.modifiedAt - a.modifiedAt;
+  if (modifiedDelta !== 0) return modifiedDelta;
+  return a.title.localeCompare(b.title, undefined, { sensitivity: "base" });
 }
 
-function toModifiedTimestamp(value: unknown): number {
-  const text = normalizeText(value);
-  if (!text) return 0;
-  const parsed = Date.parse(text);
-  return Number.isFinite(parsed) ? parsed : 0;
-}
-
-function getItemFieldText(
-  item: Zotero.Item,
-  field: _ZoteroTypes.Item.ItemField,
-): string {
+function resolveLibraryDisplayName(libraryID: number): string {
   try {
-    return normalizeText(item.getField(field));
-  } catch (_err) {
-    return "";
-  }
-}
-
-function getPdfChildAttachments(item: Zotero.Item): Zotero.Item[] {
-  const out: Zotero.Item[] = [];
-  if (!item?.isRegularItem?.()) return out;
-  const attachments = item.getAttachments();
-  for (const attachmentId of attachments) {
-    const attachment = Zotero.Items.get(attachmentId);
-    if (
-      attachment &&
-      attachment.isAttachment() &&
-      attachment.attachmentContentType === "application/pdf"
-    ) {
-      out.push(attachment);
-    }
-  }
-  return out;
-}
-
-function resolveAttachmentTitle(
-  attachment: Zotero.Item,
-  index: number,
-  total: number,
-): string {
-  const title = getItemFieldText(attachment, "title");
-  if (title) return title;
-  const filename = normalizeText(
-    (attachment as unknown as { attachmentFilename?: string })
-      .attachmentFilename || "",
-  );
-  if (filename) return filename;
-  if (total > 1) return `PDF ${index + 1}`;
-  return "PDF";
-}
-
-function buildIndexedAttachments(
-  attachments: Zotero.Item[],
-): IndexedPaperAttachment[] {
-  return attachments.map((attachment, index) => {
-    const title = resolveAttachmentTitle(attachment, index, attachments.length);
-    const contentType =
-      normalizeText(
-        (attachment as unknown as { attachmentContentType?: string })
-          .attachmentContentType || "",
-      ) || undefined;
-    return {
-      contextItemId: attachment.id,
-      title,
-      normalizedTitle: normalizePaperSearchText(title),
-      contentType,
-    };
-  });
-}
-
-function getCreatorDisplayName(
-  creator: _ZoteroTypes.Item.Creator | null | undefined,
-): string {
-  if (!creator) return "";
-  const parts = [
-    normalizeText(creator.firstName),
-    normalizeText(creator.lastName),
-  ]
-    .filter(Boolean)
-    .join(" ")
-    .trim();
-  return parts || normalizeText(creator.lastName);
-}
-
-function collectCreators(item: Zotero.Item): string[] {
-  const creators: string[] = [];
-  const seen = new Set<string>();
-  try {
-    const rawCreators = item.getCreators();
-    for (const creator of rawCreators) {
-      const name = getCreatorDisplayName(creator);
-      const normalizedName = normalizePaperSearchText(name);
-      if (!normalizedName || seen.has(normalizedName)) continue;
-      seen.add(normalizedName);
-      creators.push(name);
-    }
+    const libraries = (
+      Zotero as unknown as {
+        Libraries?: {
+          getName?: (targetLibraryID: number) => unknown;
+          get?: (
+            targetLibraryID: number,
+          ) => { name?: unknown } | null | undefined;
+        };
+      }
+    ).Libraries;
+    const directName = normalizeText(libraries?.getName?.(libraryID));
+    if (directName) return directName;
+    const library = libraries?.get?.(libraryID);
+    const objectName = normalizeText(library?.name);
+    if (objectName) return objectName;
   } catch (_err) {
     void _err;
   }
-  const firstCreator =
-    normalizeText(item.firstCreator) || getItemFieldText(item, "firstCreator");
-  const normalizedFirst = normalizePaperSearchText(firstCreator);
-  if (normalizedFirst && !seen.has(normalizedFirst)) {
-    creators.unshift(firstCreator);
-  }
-  return creators;
+  return "My Library";
 }
 
-function collectVenue(item: Zotero.Item): string {
-  const fields: _ZoteroTypes.Item.ItemField[] = [
-    "publicationTitle",
-    "journalAbbreviation",
-    "proceedingsTitle",
-    "conferenceName",
-  ];
-  const values = fields
-    .map((field) => getItemFieldText(item, field))
-    .filter(Boolean);
-  if (!values.length) return "";
-  const deduped: string[] = [];
-  const seen = new Set<string>();
-  for (const value of values) {
-    const normalized = normalizePaperSearchText(value);
-    if (!normalized || seen.has(normalized)) continue;
-    seen.add(normalized);
-    deduped.push(value);
-  }
-  return deduped.join(" ");
-}
-
-function buildIndexedCandidate(
-  item: Zotero.Item,
+function indexedCandidateFromLibraryItem(
+  snapshot: LibraryIndexSnapshot,
+  item: LibraryIndexItem,
+  pdfOnly: boolean,
 ): IndexedPaperCandidate | null {
-  if (!item?.isRegularItem?.()) return null;
-  const attachments = buildIndexedAttachments(getPdfChildAttachments(item));
-  if (!attachments.length) return null;
+  if (item.deleted) return null;
+  if (pdfOnly && item.kind !== "regular") return null;
+  if (!pdfOnly && item.kind === "standalone-attachment") return null;
 
-  const title = getItemFieldText(item, "title") || `Item ${item.id}`;
-  const citationKey = getItemFieldText(item, "citationKey") || undefined;
-  const creators = collectCreators(item);
-  const firstCreator = creators[0] || undefined;
-  const year = extractYear(getItemFieldText(item, "date")) || undefined;
-  const shortTitle = getItemFieldText(item, "shortTitle");
-  const doi = getItemFieldText(item, "DOI");
-  const venue = collectVenue(item);
-
+  const attachmentIds = pdfOnly
+    ? snapshot.pdfAttachmentIdsByItemId.get(item.itemId) || []
+    : snapshot.childAttachmentIdsByItemId.get(item.itemId) || [];
+  const attachments: IndexedPaperAttachment[] = [];
+  for (const attachmentId of attachmentIds) {
+    const attachment = snapshot.attachmentById.get(attachmentId);
+    if (!attachment || (!pdfOnly && attachment.isMineruPackage)) continue;
+    attachments.push({
+      contextItemId: attachment.attachmentId,
+      title: attachment.title,
+      normalizedTitle: normalizePaperSearchText(attachment.title),
+      contentType: attachment.contentType,
+    });
+  }
+  if (!pdfOnly) {
+    for (const noteId of snapshot.childNoteIdsByItemId.get(item.itemId) || []) {
+      const note = snapshot.childNoteById.get(noteId);
+      if (!note) continue;
+      attachments.push({
+        contextItemId: note.noteId,
+        title: note.title,
+        normalizedTitle: normalizePaperSearchText(note.title),
+        contentType: ZOTERO_NOTE_CONTENT_TYPE,
+      });
+    }
+  }
+  if (item.kind === "standalone-note") {
+    attachments.push({
+      contextItemId: item.itemId,
+      title: item.title,
+      normalizedTitle: normalizePaperSearchText(item.title),
+      contentType: ZOTERO_NOTE_CONTENT_TYPE,
+    });
+  }
+  if (pdfOnly && !attachments.length) return null;
+  const normalized = snapshot.searchableFieldsByItemId.get(item.itemId);
   return {
-    itemId: item.id,
-    title,
-    citationKey,
-    firstCreator,
-    year,
+    itemId: item.itemId,
+    title: item.title,
+    citationKey: item.citationKey || undefined,
+    firstCreator: item.firstCreator || undefined,
+    year: item.year || undefined,
     attachments,
-    modifiedAt: toModifiedTimestamp(item.dateModified),
+    modifiedAt: item.modifiedAt,
+    addedAt: item.addedAt,
+    collectionIDs: [...item.collectionIds],
+    tags: [...item.tags],
+    tagsAuto: [...item.automaticTags],
+    itemKind: item.kind === "standalone-note" ? "standalone-note" : undefined,
     normalized: {
-      title: normalizePaperSearchText(title),
-      shortTitle: normalizePaperSearchText(shortTitle),
-      citationKey: normalizePaperSearchText(citationKey || ""),
-      doi: normalizePaperSearchText(doi),
-      creator: normalizePaperSearchText(creators.join(" ")),
-      venue: normalizePaperSearchText(venue),
-      year: normalizePaperSearchText(year || ""),
+      title: normalized?.title || normalizePaperSearchText(item.title),
+      shortTitle:
+        normalized?.shortTitle || normalizePaperSearchText(item.shortTitle),
+      citationKey:
+        normalized?.citationKey || normalizePaperSearchText(item.citationKey),
+      doi: normalized?.doi || normalizePaperSearchText(item.doi),
+      creator:
+        normalized?.creators ||
+        normalizePaperSearchText(item.creators.join(" ")),
+      venue: normalized?.venue || normalizePaperSearchText(item.venue),
+      year: normalized?.year || normalizePaperSearchText(item.year),
     },
   };
 }
 
-async function buildPaperSearchLibraryIndex(
-  libraryID: number,
-): Promise<PaperSearchLibraryIndex> {
-  let items: Zotero.Item[] = [];
-  try {
-    items = await Zotero.Items.getAll(libraryID, true, false, false);
-  } catch (err) {
-    ztoolkit.log("LLM: Failed to build paper picker index", err);
-    return { libraryID, candidates: [] };
+function* indexedCandidates(
+  snapshot: LibraryIndexSnapshot,
+  pdfOnly: boolean,
+): Generator<IndexedPaperCandidate> {
+  for (const itemId of snapshot.topLevelItemOrder) {
+    const item = snapshot.itemById.get(itemId);
+    if (!item) continue;
+    const candidate = indexedCandidateFromLibraryItem(snapshot, item, pdfOnly);
+    if (candidate) yield candidate;
   }
-
-  const candidates: IndexedPaperCandidate[] = [];
-  for (const item of items) {
-    const candidate = buildIndexedCandidate(item);
-    if (candidate) {
-      candidates.push(candidate);
-    }
-  }
-
-  return {
-    libraryID,
-    candidates,
-  };
 }
 
-async function getPaperSearchLibraryIndex(
-  libraryID: number,
-): Promise<PaperSearchLibraryIndex> {
-  const cached = paperSearchLibraryIndexCache.get(libraryID);
-  if (cached) return cached;
-
-  const pending = paperSearchLibraryLoadTasks.get(libraryID);
-  if (pending) return pending;
-
-  const loadTask = buildPaperSearchLibraryIndex(libraryID)
-    .then((index) => {
-      paperSearchLibraryIndexCache.set(libraryID, index);
-      return index;
-    })
-    .finally(() => {
-      paperSearchLibraryLoadTasks.delete(libraryID);
-    });
-  paperSearchLibraryLoadTasks.set(libraryID, loadTask);
-  return loadTask;
-}
-
-export function invalidatePaperSearchCache(libraryID?: number): void {
-  if (
-    typeof libraryID === "number" &&
-    Number.isFinite(libraryID) &&
-    libraryID > 0
-  ) {
-    const normalizedLibraryID = Math.floor(libraryID);
-    paperSearchLibraryIndexCache.delete(normalizedLibraryID);
-    paperSearchLibraryLoadTasks.delete(normalizedLibraryID);
-    return;
+function* indexedCollections(
+  snapshot: LibraryIndexSnapshot,
+): Generator<IndexedCollection> {
+  for (const collection of snapshot.collectionById.values()) {
+    if (collection.deleted) continue;
+    yield {
+      collectionId: collection.collectionId,
+      name: collection.name,
+      parentID: collection.parentCollectionId,
+      childCollectionIDs: [
+        ...(snapshot.childCollectionIdsByCollectionId.get(
+          collection.collectionId,
+        ) || []),
+      ],
+      childItemIDs: [
+        ...(snapshot.directItemIdsByCollectionId.get(collection.collectionId) ||
+          []),
+      ],
+    };
   }
-  paperSearchLibraryIndexCache.clear();
-  paperSearchLibraryLoadTasks.clear();
 }
 
 function buildVisibleCandidate(
@@ -349,7 +265,6 @@ function buildVisibleCandidate(
       contextItemId: attachment.contextItemId,
       title: attachment.title,
       score: 0,
-      contentType: attachment.contentType,
     }));
   if (!attachments.length) return null;
   return {
@@ -361,6 +276,10 @@ function buildVisibleCandidate(
     attachments,
     score: 0,
     modifiedAt: candidate.modifiedAt,
+    addedAt: candidate.addedAt,
+    collectionIds: candidate.collectionIDs,
+    tags: candidate.tags,
+    tagsAuto: candidate.tagsAuto,
   };
 }
 
@@ -561,10 +480,86 @@ function scoreCandidate(
   };
 }
 
+export function parsePaperSearchSlashToken(
+  input: string,
+  caret: number,
+): PaperSearchSlashToken | null {
+  const safeInput = sanitizeText(typeof input === "string" ? input : "");
+  const normalizedCaret = Number.isFinite(caret)
+    ? Math.max(0, Math.min(safeInput.length, Math.floor(caret)))
+    : safeInput.length;
+
+  let slashIndex = safeInput.lastIndexOf("/", normalizedCaret - 1);
+  while (slashIndex >= 0) {
+    if (slashIndex === 0 || /\s/u.test(safeInput[slashIndex - 1] || "")) {
+      let tokenEnd = slashIndex + 1;
+      while (
+        tokenEnd < safeInput.length &&
+        !/\s/u.test(safeInput[tokenEnd] || "")
+      ) {
+        tokenEnd += 1;
+      }
+      if (normalizedCaret > tokenEnd) {
+        return null;
+      }
+      return {
+        query: sanitizeText(
+          safeInput.slice(slashIndex + 1, Math.min(normalizedCaret, tokenEnd)),
+        ),
+        slashStart: slashIndex,
+        caretEnd: normalizedCaret,
+      };
+    }
+    slashIndex = safeInput.lastIndexOf("/", slashIndex - 1);
+  }
+  return null;
+}
+
+export function parseSkillSearchDollarToken(
+  input: string,
+  caret: number,
+): SkillSearchDollarToken | null {
+  const safeInput = sanitizeText(typeof input === "string" ? input : "");
+  const normalizedCaret = Number.isFinite(caret)
+    ? Math.max(0, Math.min(safeInput.length, Math.floor(caret)))
+    : safeInput.length;
+
+  let dollarIndex = safeInput.lastIndexOf("$", normalizedCaret - 1);
+  while (dollarIndex >= 0) {
+    if (dollarIndex === 0 || /\s/u.test(safeInput[dollarIndex - 1] || "")) {
+      let tokenEnd = dollarIndex + 1;
+      while (
+        tokenEnd < safeInput.length &&
+        /[A-Za-z0-9_-]/u.test(safeInput[tokenEnd] || "")
+      ) {
+        tokenEnd += 1;
+      }
+      if (normalizedCaret > tokenEnd) {
+        return null;
+      }
+      return {
+        query: sanitizeText(
+          safeInput.slice(dollarIndex + 1, Math.min(normalizedCaret, tokenEnd)),
+        ),
+        slashStart: dollarIndex,
+        caretEnd: normalizedCaret,
+      };
+    }
+    dollarIndex = safeInput.lastIndexOf("$", dollarIndex - 1);
+  }
+  return null;
+}
+
+/**
+ * Detects an `@token` at or before the caret position.
+ * Mirrors parsePaperSearchSlashToken but uses `@` as the trigger character.
+ * The returned value reuses the PaperSearchSlashToken shape (slashStart refers
+ * to the `@` character position).
+ */
 export function parseAtSearchToken(
   input: string,
   caret: number,
-): PaperSearchToken | null {
+): PaperSearchSlashToken | null {
   const safeInput = sanitizeText(typeof input === "string" ? input : "");
   const normalizedCaret = Number.isFinite(caret)
     ? Math.max(0, Math.min(safeInput.length, Math.floor(caret)))
@@ -587,7 +582,7 @@ export function parseAtSearchToken(
         query: sanitizeText(
           safeInput.slice(atIndex + 1, Math.min(normalizedCaret, tokenEnd)),
         ),
-        tokenStart: atIndex,
+        slashStart: atIndex,
         caretEnd: normalizedCaret,
       };
     }
@@ -612,13 +607,13 @@ export async function searchPaperCandidates(
   const queryTokens = getSearchTokens(normalizedQuery);
   if (!queryTokens.length) return [];
 
-  const libraryIndex = await getPaperSearchLibraryIndex(Math.floor(libraryID));
+  const snapshot = await libraryIndexService.getSnapshot(Math.floor(libraryID));
   const rankedCandidates: Array<{
     candidate: PaperSearchGroupCandidate;
     matchedTokenCount: number;
   }> = [];
 
-  for (const indexedCandidate of libraryIndex.candidates) {
+  for (const indexedCandidate of indexedCandidates(snapshot, true)) {
     const visibleCandidate = buildVisibleCandidate(
       indexedCandidate,
       excludeContextItemId,
@@ -654,4 +649,351 @@ export async function searchPaperCandidates(
   return rankedCandidates
     .slice(0, normalizedLimit)
     .map((entry) => entry.candidate);
+}
+
+function buildVisibleItemCandidate(
+  candidate: IndexedPaperCandidate,
+): PaperSearchGroupCandidate {
+  return {
+    itemId: candidate.itemId,
+    title: candidate.title,
+    citationKey: candidate.citationKey,
+    firstCreator: candidate.firstCreator,
+    year: candidate.year,
+    itemKind: candidate.itemKind,
+    attachments: candidate.attachments.map((att) => ({
+      contextItemId: att.contextItemId,
+      title: att.title,
+      score: 0,
+      contentType: att.contentType,
+    })),
+    score: 0,
+    modifiedAt: candidate.modifiedAt,
+    addedAt: candidate.addedAt,
+    collectionIds: candidate.collectionIDs,
+    tags: candidate.tags,
+    tagsAuto: candidate.tagsAuto,
+  };
+}
+
+export async function searchAllItemCandidates(
+  libraryID: number,
+  query: string,
+  limit = DEFAULT_PAPER_SEARCH_LIMIT,
+): Promise<PaperSearchGroupCandidate[]> {
+  if (!Number.isFinite(libraryID) || libraryID <= 0) return [];
+  const normalizedQuery = normalizePaperSearchText(query);
+  if (!normalizedQuery) return [];
+  const normalizedLimit = Number.isFinite(limit)
+    ? Math.max(1, Math.floor(limit))
+    : DEFAULT_PAPER_SEARCH_LIMIT;
+  const queryTokens = getSearchTokens(normalizedQuery);
+  if (!queryTokens.length) return [];
+
+  const snapshot = await libraryIndexService.getSnapshot(Math.floor(libraryID));
+  const rankedCandidates: Array<{
+    candidate: PaperSearchGroupCandidate;
+    matchedTokenCount: number;
+  }> = [];
+
+  for (const indexedCandidate of indexedCandidates(snapshot, false)) {
+    const visibleCandidate = buildVisibleItemCandidate(indexedCandidate);
+    const scored = scoreCandidate(
+      indexedCandidate,
+      visibleCandidate,
+      normalizedQuery,
+      queryTokens,
+    );
+    if (!scored) continue;
+    visibleCandidate.score = scored.score;
+    rankedCandidates.push({
+      candidate: visibleCandidate,
+      matchedTokenCount: scored.matchedTokenCount,
+    });
+  }
+
+  rankedCandidates.sort((a, b) => {
+    const scoreDelta = b.candidate.score - a.candidate.score;
+    if (scoreDelta !== 0) return scoreDelta;
+    const matchedTokenDelta = b.matchedTokenCount - a.matchedTokenCount;
+    if (matchedTokenDelta !== 0) return matchedTokenDelta;
+    return b.candidate.modifiedAt - a.candidate.modifiedAt;
+  });
+
+  return rankedCandidates.slice(0, normalizedLimit).map((e) => e.candidate);
+}
+
+export { ZOTERO_NOTE_CONTENT_TYPE };
+
+/** A paper open in a reader tab, with the attachment that tab shows. */
+export type OpenTabPaperCandidate = {
+  group: PaperSearchGroupCandidate;
+  attachmentIndex: number;
+};
+
+/**
+ * The papers behind open reader tabs, one per paper, in tab order.
+ *
+ * `attachmentIds` are the tabs' attachment ids in tab-bar order. A paper open
+ * in two tabs (say its PDF and its EPUB) is listed once, with its first tab's
+ * attachment. Tabs whose attachment has no parent item in this library are
+ * skipped, as the rest of the picker skips standalone attachments. With a
+ * query, only papers matching every query word are kept.
+ */
+export async function listOpenTabPaperCandidates(
+  libraryID: number,
+  attachmentIds: readonly number[],
+  query = "",
+): Promise<OpenTabPaperCandidate[]> {
+  if (!Number.isFinite(libraryID) || libraryID <= 0) return [];
+  if (!attachmentIds.length) return [];
+  const snapshot = await libraryIndexService.getSnapshot(Math.floor(libraryID));
+  const normalizedQuery = normalizePaperSearchText(query);
+  const queryTokens = normalizedQuery ? getSearchTokens(normalizedQuery) : [];
+  const seenItemIds = new Set<number>();
+  const results: OpenTabPaperCandidate[] = [];
+  for (const attachmentId of attachmentIds) {
+    const parentItemId = snapshot.parentItemIdByChildId.get(attachmentId);
+    if (!parentItemId || seenItemIds.has(parentItemId)) continue;
+    const item = snapshot.itemById.get(parentItemId);
+    if (!item) continue;
+    const indexed = indexedCandidateFromLibraryItem(snapshot, item, false);
+    if (!indexed) continue;
+    const group = buildVisibleItemCandidate(indexed);
+    const attachmentIndex = group.attachments.findIndex(
+      (attachment) => attachment.contextItemId === attachmentId,
+    );
+    if (attachmentIndex < 0) continue;
+    if (queryTokens.length) {
+      const scored = scoreCandidate(
+        indexed,
+        group,
+        normalizedQuery,
+        queryTokens,
+      );
+      if (!scored || scored.matchedTokenCount < queryTokens.length) continue;
+    }
+    seenItemIds.add(parentItemId);
+    results.push({ group, attachmentIndex });
+  }
+  return results;
+}
+
+const DEFAULT_COLLECTION_SEARCH_LIMIT = 5;
+const DEFAULT_TAG_SEARCH_LIMIT = 5;
+
+export async function searchCollectionCandidates(
+  libraryID: number,
+  query: string,
+  limit = DEFAULT_COLLECTION_SEARCH_LIMIT,
+): Promise<PaperBrowseCollectionCandidate[]> {
+  if (!Number.isFinite(libraryID) || libraryID <= 0) return [];
+  const normalizedQuery = normalizePaperSearchText(query);
+  if (!normalizedQuery) return [];
+  const normalizedLimit = Number.isFinite(limit)
+    ? Math.max(1, Math.floor(limit))
+    : DEFAULT_COLLECTION_SEARCH_LIMIT;
+  const queryTokens = getSearchTokens(normalizedQuery);
+  if (!queryTokens.length) return [];
+
+  const snapshot = await libraryIndexService.getSnapshot(Math.floor(libraryID));
+  const ranked: Array<{
+    collection: IndexedCollection;
+    score: number;
+    matchedTokenCount: number;
+  }> = [];
+
+  for (const collection of indexedCollections(snapshot)) {
+    const normalizedName = normalizePaperSearchText(collection.name);
+    if (!normalizedName) continue;
+    const scoreState: PaperSearchScore = { score: 0, matchedTokens: new Set() };
+    const nameScore = scoreField(
+      scoreState,
+      normalizedName,
+      normalizedQuery,
+      queryTokens,
+      { exact: 1000, prefix: 900, contains: 700, tokenBonus: 80 },
+    );
+    if (nameScore <= 0) continue;
+    ranked.push({
+      collection,
+      score: nameScore,
+      matchedTokenCount: scoreState.matchedTokens.size,
+    });
+  }
+
+  ranked.sort((a, b) => {
+    const scoreDelta = b.score - a.score;
+    if (scoreDelta !== 0) return scoreDelta;
+    const matchedTokenDelta = b.matchedTokenCount - a.matchedTokenCount;
+    if (matchedTokenDelta !== 0) return matchedTokenDelta;
+    return a.collection.name.localeCompare(b.collection.name, undefined, {
+      sensitivity: "base",
+    });
+  });
+
+  return ranked.slice(0, normalizedLimit).map((e) => ({
+    collectionId: e.collection.collectionId,
+    name: e.collection.name,
+    childCollections: [],
+    papers: [],
+  }));
+}
+
+export async function searchTagCandidates(
+  libraryID: number,
+  query: string,
+  limit = DEFAULT_TAG_SEARCH_LIMIT,
+): Promise<PaperSearchTagCandidate[]> {
+  if (!Number.isFinite(libraryID) || libraryID <= 0) return [];
+  const normalizedQuery = normalizePaperSearchText(query);
+  if (!normalizedQuery) return [];
+  const normalizedLimit = Number.isFinite(limit)
+    ? Math.max(1, Math.floor(limit))
+    : DEFAULT_TAG_SEARCH_LIMIT;
+  const queryTokens = getSearchTokens(normalizedQuery);
+  if (!queryTokens.length) return [];
+
+  const snapshot = await libraryIndexService.getSnapshot(Math.floor(libraryID));
+  const ranked = new Map<
+    string,
+    {
+      name: string;
+      itemIds: Set<number>;
+      manualItemIds: Set<number>;
+      automaticItemIds: Set<number>;
+      score: number;
+      matchedTokenCount: number;
+    }
+  >();
+
+  const addTag = (
+    candidate: IndexedPaperCandidate,
+    rawName: string,
+    isAutomatic: boolean,
+  ): void => {
+    const name = trimmedStringOrNull(rawName);
+    if (!name) return;
+    const normalizedName = normalizePaperSearchText(name);
+    if (!normalizedName) return;
+    const scoreState: PaperSearchScore = {
+      score: 0,
+      matchedTokens: new Set<string>(),
+    };
+    const tagScore = scoreField(
+      scoreState,
+      normalizedName,
+      normalizedQuery,
+      queryTokens,
+      { exact: 1000, prefix: 900, contains: 700, tokenBonus: 80 },
+    );
+    if (tagScore <= 0) return;
+
+    let entry = ranked.get(name);
+    if (!entry) {
+      entry = {
+        name,
+        itemIds: new Set<number>(),
+        manualItemIds: new Set<number>(),
+        automaticItemIds: new Set<number>(),
+        score: tagScore,
+        matchedTokenCount: scoreState.matchedTokens.size,
+      };
+      ranked.set(name, entry);
+    }
+    entry.itemIds.add(candidate.itemId);
+    if (isAutomatic) entry.automaticItemIds.add(candidate.itemId);
+    else entry.manualItemIds.add(candidate.itemId);
+    entry.score = Math.max(entry.score, tagScore);
+    entry.matchedTokenCount = Math.max(
+      entry.matchedTokenCount,
+      scoreState.matchedTokens.size,
+    );
+  };
+
+  for (const candidate of indexedCandidates(snapshot, false)) {
+    for (const tag of candidate.tags) addTag(candidate, tag, false);
+    for (const tag of candidate.tagsAuto) addTag(candidate, tag, true);
+  }
+
+  return [...ranked.values()]
+    .sort((a, b) => {
+      const scoreDelta = b.score - a.score;
+      if (scoreDelta !== 0) return scoreDelta;
+      const matchedTokenDelta = b.matchedTokenCount - a.matchedTokenCount;
+      if (matchedTokenDelta !== 0) return matchedTokenDelta;
+      const countDelta = b.itemIds.size - a.itemIds.size;
+      if (countDelta !== 0) return countDelta;
+      return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
+    })
+    .slice(0, normalizedLimit)
+    .map((entry) => ({
+      name: entry.name,
+      normalizedName: entry.name,
+      count: entry.itemIds.size,
+      includeAutomatic: entry.automaticItemIds.size > 0,
+      isAutomatic:
+        entry.automaticItemIds.size > 0 && entry.manualItemIds.size === 0,
+      score: entry.score,
+    }));
+}
+
+export async function browseAllItemCandidates(
+  libraryID: number,
+): Promise<PaperBrowseCollectionCandidate[]> {
+  if (!Number.isFinite(libraryID) || libraryID <= 0) return [];
+  const snapshot = await libraryIndexService.getSnapshot(Math.floor(libraryID));
+  const visibleCandidates = new Map<number, PaperSearchGroupCandidate>();
+  const unfiledItems: PaperSearchGroupCandidate[] = [];
+  for (const candidate of indexedCandidates(snapshot, false)) {
+    const visible = buildVisibleItemCandidate(candidate);
+    visibleCandidates.set(candidate.itemId, visible);
+    if (candidate.collectionIDs.length === 0) unfiledItems.push(visible);
+  }
+
+  const collections = [...indexedCollections(snapshot)];
+  const collectionMap = new Map<number, PaperBrowseCollectionCandidate>();
+  for (const collection of collections) {
+    collectionMap.set(collection.collectionId, {
+      collectionId: collection.collectionId,
+      name: collection.name,
+      childCollections: [],
+      papers: [],
+    });
+  }
+
+  for (const collection of collections) {
+    const node = collectionMap.get(collection.collectionId);
+    if (!node) continue;
+    for (const childCollectionID of collection.childCollectionIDs) {
+      const child = collectionMap.get(childCollectionID);
+      if (child) node.childCollections.push(child);
+    }
+    for (const childItemID of collection.childItemIDs) {
+      const candidate = visibleCandidates.get(childItemID);
+      if (candidate) node.papers.push(candidate);
+    }
+  }
+
+  const topLevelCollections: PaperBrowseCollectionCandidate[] = [];
+  for (const collection of collections) {
+    const node = collectionMap.get(collection.collectionId);
+    if (!node) continue;
+    if (!collection.parentID || !collectionMap.has(collection.parentID)) {
+      topLevelCollections.push(node);
+    }
+  }
+
+  unfiledItems.sort(compareByAddedNewestFirst);
+
+  if (unfiledItems.length) {
+    topLevelCollections.push({
+      collectionId: 0,
+      name: resolveLibraryDisplayName(libraryID),
+      childCollections: [],
+      papers: unfiledItems,
+    });
+  }
+
+  return topLevelCollections;
 }

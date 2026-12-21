@@ -1,143 +1,317 @@
-import { refreshCodexModels } from "../../codex/models";
+import { syncSegmentedChatModeTabs } from "./segmentedChatModeTabs";
+import { finishPendingRuntimeSessionResets } from "./runtimeSessionReset";
+import { appLogger } from "../../core/logging";
+import {
+  bindTaskProgressToggle,
+  disposeTaskProgressPanel,
+  syncTaskProgressPanel,
+} from "./taskProgress/panel";
+import {
+  TASK_PROGRESS_OPEN_PASSAGE_EVENT,
+  TASK_PROGRESS_REMOVE_PAPER_EVENT,
+} from "./taskProgress/view";
+import {
+  TASK_PROGRESS_OFFER_EVENT,
+  TASK_PROGRESS_OPEN_SOURCE_EVENT,
+  TASK_PROGRESS_SHOW_IN_ANSWER_EVENT,
+  type TaskProgressOfferDetail,
+  type TaskProgressOpenSourceDetail,
+  type TaskProgressShowInAnswerDetail,
+} from "./taskProgress/outsideView";
+import type { TaskPaperPassageTarget } from "./taskProgress/passageSource";
+import {
+  findCitationChipForItem,
+  navigateToTaskPaperPassage,
+} from "./assistantCitationLinks";
+import { openWebSourceLink } from "./webSourcesSidePanel";
+import {
+  clearAnswerQuoteHighlights,
+  findAnswerRoots,
+  highlightAnswerQuote,
+  highlightAnswerQuoteCard,
+  highlightQuotedAnswerText,
+  highlightSentenceBeforeMark,
+  SHOW_QUOTED_ANSWER_TEXT_EVENT,
+  type ShowQuotedAnswerTextDetail,
+  sentenceClosingMarks,
+  pulseAnswerQuote,
+} from "./answerQuoteHighlight";
+import { resolveTaskPaperScopeItemIds } from "../../agent/context/taskPaperScopeListing";
+import { libraryIndexService } from "../../services/libraryIndexService";
+/* eslint-disable @typescript-eslint/no-require-imports */
 import { createElement } from "../../utils/domHelpers";
 import { t } from "../../utils/i18n";
-import type { RuntimeModelEntry } from "../../utils/modelProviders";
+import { CLAUDE_FAST_MODE_TIER } from "../../claudeCode/constants";
+import { effortGaugeLevel } from "./effortGauge";
 import {
-  getLastUsedModelEntryId,
+  describeClaudeFastModeUnavailable,
+  getClaudeFastModeReport,
+  onClaudeFastModeReport,
+} from "../../claudeCode/fastModeStatus";
+import {
+  bindHistoryOriginCard,
+  observeHistoryActivity,
+} from "./historyActivity";
+import { isLivePanelBody } from "./panelLiveness";
+import { revealLocalPath } from "../../utils/revealLocalPath";
+import { isReaderApiEntry } from "../../agent/reader/readerChoiceFromSelection";
+import type { RuntimeModelEntry } from "../../utils/modelProviders";
+import type { ConversationSystem } from "../../shared/types";
+import {
+  isConversationSystem,
+  isRuntimeConversationSystem as isRuntimeSystem,
+  mapRuntimeConversationSystems,
+  RUNTIME_CONVERSATION_SYSTEM_DESCRIPTORS,
+  RUNTIME_CONVERSATION_SYSTEMS,
+  usesExternalTurnHost,
+} from "../../core/conversations/conversationSystems";
+import {
+  isRuntimeConversationSystemEnabled,
+  isRuntimeListed,
+} from "../../shared/conversationSystemPrefs";
+import {
   getModelEntryById,
+  groupModelChoices,
 } from "../../utils/modelProviders";
 import {
-  AUTO_SCROLL_BOTTOM_THRESHOLD,
+  bindSurfaceChoices,
+  demoteConversationSystemOnEverySurface,
+} from "./surfaceChoices";
+import {
+  buildQueuedFollowUpThreadKey,
+  enqueueQueuedFollowUp,
+  getQueuedFollowUps,
+  registerQueuedFollowUpBody,
+  removeQueuedFollowUp,
+  steerQueuedFollowUp,
+  type QueuedFollowUpInput,
+  restoreQueuedFollowUp,
+  scheduleQueuedFollowUpDrainForThread,
+  SCHEDULE_QUEUED_FOLLOW_UP_DRAIN_PROPERTY,
+  SCHEDULE_QUEUED_FOLLOW_UP_THREAD_DRAIN_PROPERTY,
+  setQueuedFollowUpBodySyncCallback,
+  shiftQueuedFollowUp,
+  unregisterQueuedFollowUpBody,
+} from "./queuedFollowUps";
+import { canSteerTurn } from "../../agent/steering/turnSteering";
+import {
+  buildDefaultUpstreamGlobalConversationKey,
+  config,
   MAX_SELECTED_IMAGES,
-  MAX_SELECTED_PAPER_CONTEXTS,
-  PERSISTED_HISTORY_LIMIT,
   formatFigureCountLabel,
   formatFileCountLabel,
-  FONT_SCALE_MIN_PERCENT,
-  FONT_SCALE_MAX_PERCENT,
-  FONT_SCALE_STEP_PERCENT,
-  FONT_SCALE_DEFAULT_PERCENT,
-  UPLOAD_FILE_EXPANDED_LABEL,
-  UPLOAD_FILE_COMPACT_LABEL,
-  REASONING_COMPACT_LABEL,
-  ACTION_LAYOUT_CONTEXT_ICON_WIDTH_PX,
-  ACTION_LAYOUT_DROPDOWN_ICON_WIDTH_PX,
-  ACTION_LAYOUT_MODEL_WRAP_MIN_CHARS,
-  ACTION_LAYOUT_MODEL_FULL_MAX_LINES,
-  PAPER_HISTORY_LIMIT,
+  GLOBAL_CONVERSATION_KEY_BASE,
+  isUpstreamGlobalConversationKey,
   PREFERENCES_PANE_ID,
-  MAX_UPLOAD_PDF_SIZE_BYTES,
 } from "./constants";
+import { bindChatScrollLifecycle } from "./chatScrollLifecycle";
+import { getChatCoveredTop } from "./chatScrollGeometry";
 import {
-  selectedModelCache,
+  isChatViewportVisible,
+  navigateChatToMessage,
+} from "./chatScrollSnapshots";
+import {
+  flushPendingChatRender,
+  getPendingChatRender,
+} from "./progressiveChatRender";
+import { bindChatLatestButton } from "./chatLatestButton";
+import { bindFloatingComposer } from "./chatFloatingComposer";
+import {
+  createConversationTurnNavigator,
+  disposeConversationTurnNavigator,
+  SIDEBAR_TURN_NAVIGATOR_MIN_WIDTH_PX,
+  STANDALONE_TURN_NAVIGATOR_MIN_WIDTH_PX,
+} from "./conversationTurnNavigator";
+import { resizeTextareaToContent } from "./textareaSizing";
+import {
+  noteQuoteValidationUserActivity,
+  QUOTE_PROVENANCE_REVALIDATION_REQUEST_EVENT,
+} from "./quoteValidationActivity";
+import { createContextIcon } from "./contextIcons";
+import {
   selectedReasoningCache,
+  selectedReasoningProviderCache,
+  reasoningCacheKey,
+  clearSelectedReasoningForSurface,
+  selectedRuntimeModeCache,
   selectedImageCache,
   selectedFileAttachmentCache,
   selectedImagePreviewExpandedCache,
   selectedImagePreviewActiveIndexCache,
   selectedFilePreviewExpandedCache,
   selectedPaperContextCache,
+  selectedPaperContextListExpandedCache,
   selectedOtherRefContextCache,
+  selectedCollectionContextCache,
+  selectedTagContextCache,
+  initializedConversationComposeContextKeys,
   paperContextModeOverrides,
   selectedPaperPreviewExpandedCache,
   pinnedSelectedTextKeys,
   pinnedImageKeys,
   pinnedFileKeys,
   setCancelledRequestId,
-  setPendingRequestId,
   getPendingRequestId,
   getAbortController,
   isRequestPending,
-  panelFontScalePercent,
-  setPanelFontScalePercent,
-  responseMenuTarget,
+  isRequestOwner,
+  getResponseMenuTarget,
   setResponseMenuTarget,
-  promptMenuTarget,
+  getPromptMenuTarget,
   setPromptMenuTarget,
+  releaseMenuTargets,
   chatHistory,
   loadedConversationKeys,
-  activePaperConversationByPaper,
+  webChatIsolatedConversationKeys,
+  markWebChatConversationForceNewChat,
+  clearWebChatConversationForceNewChat,
+  consumeWebChatConversationForceNewChat,
   draftInputCache,
+  webChatDraftInputCache,
   activeContextPanels,
+  unregisterContextPanel,
+  activeContextPanelRawItems,
   activeContextPanelStateSync,
-  inlineEditTarget,
-  setInlineEditTarget,
-  inlineEditCleanup,
-  setInlineEditCleanup,
-  setInlineEditInputSection,
-  setInlineEditSavedDraft,
-  pdfTextCache,
+  addAutoLockedGlobalConversationKey,
+  removeAutoLockedGlobalConversationKey,
+  isAutoLockedGlobalConversation,
 } from "./state";
+import { paperTextStore } from "../../services/paperContent/paperTextStore";
 import {
-  sanitizeText,
   setStatus,
-  clampNumber,
   buildQuestionWithSelectedTextContexts,
   buildModelPromptWithFileContext,
   resolvePromptText,
-  getSelectedTextWithinBubble,
   getAttachmentTypeLabel,
 } from "./textUtils";
-import { normalizeAttachmentContentHash } from "./normalizers";
-import {
-  positionMenuBelowButton,
-  positionMenuAtPointer,
-} from "./menuPositioning";
+import { resolveSelectedTextAnchors } from "./selectedTextAnchors";
+import { positionMenuAtPointer } from "./menuPositioning";
 import {
   getAvailableModelEntries,
-  getSelectedModelEntryForItem,
+  getStringPref,
+  getAgentModeEnabled,
+  getClaudeCodeModeEnabled,
   applyPanelFontScale,
   getAdvancedModelParamsForEntry,
-  setSelectedModelEntryForItem,
-  getLastUsedReasoningLevel,
-  setLastUsedReasoningLevel,
-  getLastUsedPaperConversationKey,
-  setLastUsedPaperConversationKey,
-  removeLastUsedPaperConversationKey,
-  buildPaperStateKey,
+  getLockedGlobalConversationKey,
+  setLockedGlobalConversationKey,
 } from "./prefHelpers";
 import {
+  isTornSurface,
+  recall,
+  recallActive,
+  remember,
+  rememberMode,
+  type SelectionSurface,
+} from "./conversationSelection";
+import { refreshConfiguredProviderModelCatalogs } from "../../utils/modelProviders";
+import {
+  refreshModelCapabilityRegistry,
+  subscribeModelCapabilities,
+} from "../../modelCapabilities";
+import type { ModelProfileOverride } from "../../modelCapabilities";
+import {
   sendQuestion,
+  runAutoCompactCommandInChat,
   refreshChat,
-  expandOlderChatHistory,
   syncUserContextAlignmentWidths,
   getConversationKey,
+  shouldMoveToOwnWebChatSession,
   ensureConversationLoaded,
   persistChatScrollSnapshot,
-  isScrollUpdateSuspended,
+  requestChatScrollFollowBottom,
+  disposeChatRendering,
   withScrollGuard,
-  copyRenderedMarkdownToClipboard,
   refreshConversationPanels,
+  beginPanelRequest,
+  finishPanelRequest,
+  clearPendingRequestIdAndSync,
   detectReasoningProvider,
   getReasoningOptions,
   getSelectedReasoningForItem,
   retryLatestAssistantResponse,
+  editLatestUserMessageAndRetry,
   editUserTurnAndRetry,
   findLatestRetryPair,
+  registerContextPanelModelSync,
+  type EditLatestTurnMarker,
+  loadEarlierConversationMessages,
+  loadWholeConversationHistory,
 } from "./chat";
-import { shouldBackfillOlderChatMessages } from "./chatRenderWindow";
+import { scheduleConversationQuoteRevalidation } from "./quoteValidation/scheduling";
 import {
-  getActiveReaderForSelectedTab,
+  getWorkflowTestSendInterceptor,
+  notifyWorkflowTestSendSettled,
+} from "./workflowTestHooks";
+import { isEphemeralConversationKey } from "../../shared/conversationKeySpace";
+import {
+  bindSidePanelHost,
+  bindStandalonePanelHost,
+  bindTestPanelHost,
+  canCommitPanelConversation,
+  capturePanelOperationLease,
+  evaluatePanelOwnership,
+  getPanelHostBinding,
+  isPanelHostCompatibleWithPaper,
+  isPanelOperationLeaseCurrent,
+  renderPanelOwnershipBlocked,
+  requireCurrentPanelOwnership,
+  isSidePanelBody,
+  resolveSelectionSurfaceForBody,
+  shouldOwnershipFenceSwallowEvent,
+} from "./panelHostOwnership";
+import { clearCompletedPanelLifecycleSignature } from "./panelLifecycleSignature";
+import { runInPlacePaperSwitch } from "./inPlacePaperSwitch";
+import {
+  publishPanelHandle,
+  unpublishPanelHandle,
+  type PanelHandle,
+} from "./panelHandle";
+import {
+  resolveStandaloneConversationSwitch,
+  type StandaloneConversationSwitchDecision,
+} from "./standaloneConversationSwitch";
+import {
+  buildSeededConversationHandover,
+  buildSeededConversationMessages,
+  normalizeSeededTurns,
+  seededConversationNeedsHandover,
+  seedConversationRefusal,
+} from "./seededConversation";
+import { createChatInputLock } from "./chatInputLock";
+import {
+  addComposerContextHandoff,
+  readComposerContextHandoff,
+} from "./contexts/composerContextHandoff";
+import {
+  askSideQuestionFromSlashItem,
+  isSideQuestionAvailable,
+  parseSideQuestionCommand,
+} from "./sideChatSlashItem";
+import {
   getActiveContextAttachmentFromTabs,
   addSelectedTextContext,
   applySelectedTextPreview,
-  formatSelectedTextContextPageLabel,
   getSelectedTextContextEntries,
-  getSelectedTextExpandedIndex,
   resolveContextSourceItem,
+  resolveContextSourceItemAsync,
   setSelectedTextContextEntries,
-  setSelectedTextExpandedIndex,
+  updateSelectedTextContextQueryForItem,
 } from "./contextResolution";
-import { renderShortcuts } from "./shortcuts";
 import {
-  flashPageInLivePdfReader,
-  scrollToExactQuoteInReader,
-} from "./livePdfSelectionLocator";
-import {
+  isTextLikeAttachmentSourceMode,
   resolvePaperContextRefFromAttachment,
-  resolvePaperContextRefFromItem,
-} from "./paperAttribution";
-import { buildPaperKey } from "./pdfContext";
+} from "../../services/paperContent/paperAttribution";
+import {
+  filterManualPaperContextsAgainstAutoLoaded,
+  resolveRuntimeModeForConversation,
+} from "./modeBehavior";
+import { shouldRenderDynamicSlashMenu } from "./slashMenuBehavior";
+import { FULL_PDF_UNSUPPORTED_MESSAGE } from "./pdfSupportMessages";
+import { buildPaperKey } from "../../services/paperContent/pdfContext";
+import { ownerScopedPaperKey } from "../../shared/paperKey";
+import { isSupportedContextAttachment } from "../../services/paperContent/contextAttachmentSupport";
+import { getContextSourceModeCssClassName } from "../../services/paperContent/contextSourceModes";
 import {
   getPaperModeOverride,
   setPaperModeOverride,
@@ -146,10 +320,22 @@ import {
   getPaperContentSourceOverride,
   setPaperContentSourceOverride,
   clearPaperContentSourceOverrides,
-  getNextContentSourceMode,
   clearSelectedPaperState,
   clearAllRefContextState,
 } from "./contexts/paperContextState";
+import {
+  getMineruBatchState,
+  onBatchStateChange,
+  pauseBatchProcessing,
+  processSelectedItems,
+} from "../mineruBatchProcessor";
+import { getAutoWatchStatus, pauseAutoWatch } from "../mineruAutoWatch";
+import {
+  getItemStatus,
+  getMineruStatus,
+  onProcessingStatusChange,
+} from "../mineruProcessingStatus";
+import { isMineruEnabled } from "../../utils/mineruConfig";
 import {
   clearSelectedImageState as clearSelectedImageState_,
   retainPinnedImageState as retainPinnedImageState_,
@@ -162,95 +348,148 @@ import {
   clearSelectedTextState as clearSelectedTextState_,
   retainPinnedTextState as retainPinnedTextState_,
 } from "./contexts/textContextState";
-import { optimizeImageDataUrl } from "./imageOptimize";
-import { renderAllPdfPages } from "./pdfPageCapture";
+import { composeContextStore } from "./contexts/composeContextStore";
+import {
+  buildAttachedConversationRef,
+  formatAttachedConversationLabel,
+  isPastConversationEntry,
+  listPastConversationEntries,
+  listPastConversationPage,
+  searchPastConversationEntries,
+} from "./pastConversationSource";
+import { createHistorySearchPopupController } from "./setupHandlers/controllers/historySearchPopupController";
+import {
+  MAX_ATTACHED_CONVERSATIONS,
+  normalizeAttachedConversationRefs,
+} from "../../services/context/normalizers";
+import { optimizeImageDataUrl } from "./screenshot";
 import {
   persistAttachmentBlob,
-  readAttachmentBytes,
-  extractManagedBlobHash,
   isManagedBlobPath,
   removeAttachmentFile,
-  removeConversationAttachmentFiles,
-} from "./attachmentStorage";
-import {
-  clearConversation as clearStoredConversation,
-  clearConversationTitle,
-  createPaperConversation,
-  deleteTurnMessages,
-  deletePaperConversation,
-  loadConversation,
-  getPaperConversation,
-  listPaperConversations,
-  ensurePaperV1Conversation,
-  setPaperConversationTitle,
-  touchPaperConversationTitle,
-} from "../../utils/chatStore";
+} from "../../services/attachmentStorage";
+import { conversationRepository } from "../../core/conversations/repository";
 import {
   ATTACHMENT_GC_MIN_AGE_MS,
-  clearConversationAttachmentRefs,
   collectAndDeleteUnreferencedBlobs,
-  replaceConversationAttachmentRefs,
 } from "../../utils/attachmentRefStore";
 import type {
-  Message,
+  ChatRuntimeMode,
   ReasoningLevelSelection,
   ReasoningOption,
   AdvancedModelParams,
-  ChatAttachment,
   PaperContextRef,
   OtherContextRef,
+  CollectionContextRef,
+  TagContextRef,
+  AttachedConversationRef,
   PaperContextSendMode,
   PaperContentSourceMode,
-  SelectedTextContext,
+  ResolvedContextSource,
 } from "./types";
 import type { ReasoningLevel as LLMReasoningLevel } from "../../utils/llmClient";
 import type { ReasoningConfig as LLMReasoningConfig } from "../../utils/llmClient";
 import {
-  searchPaperCandidates,
-  normalizePaperSearchText,
-  parseAtSearchToken,
-  type PaperSearchAttachmentCandidate,
-  type PaperSearchGroupCandidate,
-  type PaperSearchToken,
+  parsePaperSearchSlashToken,
+  parseSkillSearchDollarToken,
+  type PaperSearchSlashToken,
 } from "./paperSearch";
+import { getAgentApi, initAgentSubsystem } from "../../agent/index";
 import {
-  createPaperPortalItem,
+  resolveConversationSystemForItem,
+  resolveDisplayConversationKind,
   resolveConversationBaseItem,
+  resolvePaperChatSourceItem,
   resolveInitialPanelItemState,
-  resolveActiveLibraryID,
+  isPaperlessSelection,
+  resolvePreferredConversationSystem,
+  resolveShortcutMode,
 } from "./portalScope";
+import { isGlobalPortalItem } from "../../services/context/portalItems";
+import { resolveActiveLibraryID } from "../../utils/zoteroLibraryScope";
+import type { RuntimeConversationSystem } from "../../core/conversations/conversationSystems";
+import { resolveSidebarChatModeToggleState } from "./sidebarChatModeToggle";
+import {
+  removeSidebarModeSwitchDot,
+  showSidebarModeSwitchDot,
+  syncSidebarModeSwitch,
+} from "./sidebarModeSwitch";
 import { getPanelDomRefs } from "./setupHandlers/domRefs";
 import {
-  ADD_MENU_OPEN_CLASS,
+  chooseAutoLoadedContextPanelItem,
+  chooseCurrentPaperBaseItemForMode,
+  isAutoLoadedSnapshotForCurrentPaper,
+} from "./paperContextPreloadIdentity";
+import type { SetupHandlersContext } from "./setupHandlers/types";
+import {
+  observeElementDisconnected,
+  PanelLifecycle,
+} from "./setupHandlers/lifecycle";
+import { createWebChatFeature } from "./setupHandlers/features/webChat";
+import {
   MODEL_MENU_OPEN_CLASS,
-  REASONING_MENU_OPEN_CLASS,
   RETRY_MODEL_MENU_OPEN_CLASS,
+  SLASH_MENU_OPEN_CLASS,
   isFloatingMenuOpen,
   positionFloatingMenu,
   setFloatingMenuOpen,
 } from "./setupHandlers/controllers/menuController";
 import {
+  MODEL_PICKER_DEFAULT_HEIGHT,
+  positionModelPicker,
+} from "./setupHandlers/controllers/modelPickerSurface";
+import {
+  appendSpeedToggles,
+  appendModelLevels,
+  effortLabel,
+  renderModelPicker,
+  appendModelRow,
+  isEffortAuto,
+  sameEffortValue,
+  type EffortChoice,
+  type EffortControl,
+} from "./setupHandlers/controllers/modelPickerCard";
+import {
+  createReaderMenuController,
+  describeReaderSelection,
+  formatReaderTooltipLine,
+  type ReaderLevelChoices,
+} from "./setupHandlers/controllers/readerMenuController";
+import {
+  AUTO_READER_LEVEL,
+  readerRuntimeKeyForSystem,
+  sortReaderLevels,
+  type ReaderRuntimeKey,
+  type ReaderSelection,
+} from "../../shared/readerSelection";
+import { readerLevelChoices } from "../../utils/utilityLLM";
+import {
+  MENUS_CLOSED_BY_MODEL_MENU,
+  MENUS_CLOSED_BY_RETRY_MODEL_MENU,
+  createMenuRegistry,
+} from "./setupHandlers/controllers/menuRegistry";
+import { createActionLayoutController } from "./setupHandlers/controllers/actionLayoutController";
+import {
   getReasoningLevelDisplayLabel,
-  isReasoningDisplayLabelActive,
-  isImageContextUnsupportedModel,
+  getScreenshotDisabledHint,
+  isScreenshotUnsupportedModel,
   getModelPdfSupport,
 } from "./setupHandlers/controllers/modelReasoningController";
+import { createHistorySearchDocument } from "./setupHandlers/controllers/historySearchController";
 import {
-  PAPER_HISTORY_UNDO_WINDOW_MS,
-  type ConversationHistoryEntry,
-  type HistorySwitchTarget,
-  type PendingHistoryDeletion,
-  formatPaperHistoryTimestamp,
-  formatHistoryRowDisplayTitle,
-  normalizeConversationTitleSeed,
-  normalizeHistoryTitle,
-} from "./setupHandlers/controllers/conversationHistoryController";
+  createWebChatModeController,
+  type LeaveWebChatModeOptions,
+} from "./setupHandlers/controllers/webChatModeController";
 import {
+  formatPaperContextCardAttachmentLine,
   formatPaperContextChipLabel,
+  formatPaperContextChipTitle,
+  hasPaperChipSourceMenuOption,
+  isPaperContextReaderFocusableSourceMode,
   normalizePaperContextEntries,
-  resolvePaperContextDisplayMetadata,
-  resolveAttachmentTitle,
+  resolvePaperContextForcedSendMode,
 } from "./setupHandlers/controllers/composeContextController";
+import { getPaperContextCollapseState } from "./setupHandlers/controllers/paperContextCollapseController";
 import {
   isPinnedFile,
   isPinnedImage,
@@ -258,10 +497,6 @@ import {
   prunePinnedImageKeys,
   removePinnedFile,
   removePinnedImage,
-  removePinnedSelectedText,
-  togglePinnedFile,
-  togglePinnedImage,
-  togglePinnedSelectedText,
 } from "./setupHandlers/controllers/pinnedContextController";
 import {
   createFileIntakeController,
@@ -270,31 +505,270 @@ import {
   isZoteroItemDragEvent,
   parseZoteroItemDragData,
 } from "./setupHandlers/controllers/fileIntakeController";
-import { createSendFlowController } from "./setupHandlers/controllers/sendFlowController";
-import { createClearConversationController } from "./setupHandlers/controllers/clearConversationController";
-import { loadConversationHistoryScope } from "./historyLoader";
+import {
+  createSendFlowController,
+  type SendFlowOptions,
+} from "./setupHandlers/controllers/sendFlowController";
+import { cancelVisiblePendingConfirmationCards } from "./setupHandlers/controllers/cancelPendingConfirmationController";
+import {
+  buildInlineEditRetryContextSnapshot,
+  resolveInlineEditSubmitText,
+} from "./setupHandlers/controllers/inlineEditRetryController";
+import {
+  endInlineEdit,
+  getInlineEditTarget,
+  releaseInlineEdit,
+} from "./inlineEditState";
+import { attachAssistantSelectionPopup } from "./setupHandlers/controllers/assistantSelectionPopupController";
+import { attachMenuActionController } from "./setupHandlers/controllers/menuActionController";
+import { createPdfPaperAttachmentResolver } from "./setupHandlers/controllers/pdfPaperAttachmentResolver";
+import { createLocalPdfResourceResolver } from "./setupHandlers/controllers/localPdfResourceResolver";
+import { isZoteroPdfAttachmentCandidate } from "./setupHandlers/controllers/pdfAttachmentPolicy";
+import { resolvePdfModeModelInputs } from "./setupHandlers/controllers/pdfPaperModelInputController";
+import {
+  FOOTER_PERMISSION_MENU_OPEN_CLASS,
+  attachFooterPermissionControl,
+} from "./footerPermissionControl";
+import { resolveRuntimeBadgeState } from "./runtimeBadge";
+import { attachFooterQuotaControl } from "./footerQuotaControl";
+import { readFooterQuota } from "./footerQuotaReader";
+import { resolveQuotaTarget } from "../../providers/quota";
+import { createWebChatHistoryController } from "./setupHandlers/controllers/webChatHistoryController";
+import {
+  createHistoryLifecycleController,
+  disposePendingDeletionSubscriptionForBody,
+  disposeConversationCatalogSubscriptionForBody,
+  type RuntimeHistoryTarget,
+} from "./setupHandlers/controllers/historyLifecycleController";
+import { resolveUnifiedHistorySystems } from "./unifiedHistorySource";
+import { attachComposePreviewInteractionController } from "./setupHandlers/controllers/composePreviewInteractionController";
+import {
+  canRemoveOpenNotePaper,
+  isOpenNotePaperRemoved,
+  removeOpenNotePaper,
+} from "./noteEditing/openNoteContext";
+import { attachFontScaleShortcutController } from "./setupHandlers/controllers/fontScaleShortcutController";
+import { attachComposerTextSizeController } from "./setupHandlers/controllers/composerTextSizeController";
+import { attachHeaderMoreMenuController } from "./setupHandlers/controllers/headerMoreMenuController";
+import { updateHeaderFit } from "./setupHandlers/controllers/headerSpacing";
+import { attachComposeCaptureController } from "./setupHandlers/controllers/composeCaptureController";
+import { attachFloatingMenuInteractionController } from "./setupHandlers/controllers/floatingMenuInteractionController";
+import { createPaperPickerController } from "./setupHandlers/controllers/paperPickerController";
+import { createActionCommandController } from "./setupHandlers/controllers/actionCommandController";
+import { parseInlineActionCommand } from "./setupHandlers/controllers/actionCommandParams";
+import { addZoteroItemsAsDefaultContext } from "./contextSelectionActions";
+import { registerContextSurfaceActionTarget } from "./zoteroItemContextMenu";
+import {
+  createCoalescedFrameScheduler,
+  getOrCreateKeyedInFlightTask,
+} from "./setupHandlers/controllers/uiSchedulingController";
+import {
+  buildPaperSourceOptions as buildPaperSourceOptionsController,
+  canRevealMineruCacheForSourceOption,
+  resolvePaperPdfSupportForConversation,
+  shouldDowngradePdfSourceForConversation,
+  type MineruSourceAction,
+  type MineruSourceUiState,
+  type PaperSourceOption,
+} from "./setupHandlers/controllers/paperSourceOptionsController";
+import { clearAllAgentToolCaches } from "../../agent/tools";
+import { clearAgentConversationState } from "./agentConversationCleanup";
+import { renderShortcuts } from "./shortcuts";
 
-type ConversationHistoryRefreshMode = "selection" | "mutation" | "menu-open";
+import {
+  buildClaudeScope,
+  getClaudeRuntimeModelEntries as getFallbackClaudeRuntimeModelEntries,
+  invalidateAllClaudeHotRuntimes,
+  listClaudeEfforts,
+  listClaudeModels,
+  refreshClaudeSlashCommands,
+} from "../../claudeCode/runtime";
+import {
+  getClaudeBridgeUrl,
+  getClaudeSettingSourcesCsvByPref,
+} from "../../claudeCode/prefs";
+import {
+  buildClaudeRuntimeModelEntries,
+  type ClaudeModelCatalogEntry,
+  type ClaudeModelCatalogRequestContext,
+} from "../../claudeCode/modelCatalog";
+import { isCodexAppServerModeEnabled } from "../../codexAppServer/prefs";
+import { getConfiguredCodexAppServerBinaryPath } from "../../codexAppServer/binaryPath";
+import { buildCodexAppServerReasoningConfig } from "../../codexAppServer/reasoning";
+import {
+  buildCodexRuntimeModelEntries,
+  formatCodexAppServerReasoningLabel,
+  getCodexAppServerReasoningChoices,
+  getCodexServiceTierChoices,
+  loadCodexAppServerModelCatalog,
+  resolveCodexAppServerReasoningSelection,
+  type CodexAppServerModelCatalogEntry,
+} from "../../codexAppServer/modelCatalog";
+import {
+  CODEX_STANDARD_SERVICE_TIER,
+  resolveCodexServiceTier,
+  type CodexReasoningChoice,
+} from "../../codex/catalogSelection";
+import { loadAntigravityPickerModelCatalog } from "../../antigravity/runtime";
+import type { AntigravityModelCatalog } from "../../antigravity/modelCatalog";
+import { DEFAULT_TEMPERATURE } from "../../utils/llmDefaults";
+import {
+  retainClaudeRuntimeForBody,
+  releaseClaudeRuntimeForBody,
+} from "../../claudeCode/runtimeRetention";
+import { openPluginPreferencesTab } from "../../utils/preferencesStartTab";
+import { installChatShellResizeBehavior } from "./chatShellResize";
+import {
+  createCodexDirectModelReasoningController,
+  type CodexDirectModelReasoningController,
+} from "./setupHandlers/controllers/codexDirectModelReasoningController";
+
+type ActionMenuTrigger = "/" | "$";
+type ActiveActionToken = PaperSearchSlashToken & {
+  trigger: ActionMenuTrigger;
+};
+
+setQueuedFollowUpBodySyncCallback((body) => {
+  try {
+    activeContextPanelStateSync.get(body)?.();
+  } catch (_err) {
+    void _err;
+  }
+});
 
 /** Monotonic counter incremented every time setupHandlers rebuilds a panel. */
 let setupHandlersGeneration = 0;
 
-type SetupHandlersHooks = {
-  onConversationHistoryChanged?: () => void;
-  onWebChatModeChanged?: (isWebChat: boolean) => void;
-  clearWebChatNewChatIntent?: () => void;
-  getCurrentModelName?: () => string | null;
+export type ContextPreviewRenderMetrics = {
+  previousHeight: number;
+  nextHeight: number;
 };
+
+export type SetupHandlersHooks = {
+  onConversationHistoryChanged?: () => void;
+  /**
+   * The panel moved to another conversation by itself (its own New chat
+   * button, a deleted chat's fallback). The standalone window adopts it, so
+   * its state and Miscellaneous view follow the chat the panel shows.
+   * Fired only when the key changed; a window-driven switch has already moved
+   * the window to this key, which makes the handler a no-op.
+   */
+  onConversationIdentityChanged?: (
+    item: Zotero.Item,
+    conversationKey: number,
+  ) => void;
+  onDefaultContextRendered?: () => void;
+  onContextPreviewRendered?: (metrics: ContextPreviewRenderMetrics) => void;
+  onWebChatModeChanged?: (isWebChat: boolean) => void;
+  prepareItemsAsDefaultContextTarget?: () =>
+    | Promise<boolean | void>
+    | boolean
+    | void;
+  /** Called by standalone to clear force-new-chat intent before loading a session. */
+  clearWebChatNewChatIntent?: () => void;
+  /**
+   * Called by standalone before it switches the conversation runtime while the
+   * mounted panel is in WebChat, so a non-webchat model entry is restored
+   * before the remount. Resolves false when the panel was not in WebChat.
+   */
+  leaveWebChatMode?: () => Promise<boolean>;
+  /** Called by standalone to resolve the currently selected model consistently. */
+  getCurrentModelName?: () => string | null;
+  /**
+   * Called when the runtime badge menu picks a runtime. The standalone window
+   * owns its runtime and remounts the panel, so it switches itself (with a
+   * fresh draft). Without this hook the panel switches the sidebar runtime.
+   */
+  requestConversationSystem?: (system: ConversationSystem) => void;
+};
+
+const setupHandlersCleanupByBody = new WeakMap<Element, () => void>();
+
+export function disposeSetupHandlers(body: Element): void {
+  setupHandlersCleanupByBody.get(body)?.();
+}
 
 export function setupHandlers(
   body: Element,
   initialItem?: Zotero.Item | null,
   hooks?: SetupHandlersHooks,
 ) {
-  const resolvedInitialState = resolveInitialPanelItemState(initialItem);
+  const existingPanelRoot = body.querySelector(
+    "#llm-main",
+  ) as HTMLElement | null;
+  // A repeated lifecycle callback for the same completed DOM must be a true
+  // no-op. Disposing before this check would tear down cleanup-managed
+  // observers and registrations, then return without replacing them.
+  if (existingPanelRoot?.dataset.handlersInitialized) {
+    return;
+  }
+  disposeSetupHandlers(body);
+  const existingConversationSystem =
+    existingPanelRoot?.dataset?.conversationSystem;
+  const preferredConversationSystem = isConversationSystem(
+    existingConversationSystem,
+  )
+    ? existingConversationSystem
+    : resolveConversationSystemForItem(initialItem);
+  const preferredConversationMode =
+    existingPanelRoot?.dataset?.conversationKind === "global"
+      ? "global"
+      : existingPanelRoot?.dataset?.conversationKind === "paper"
+        ? "paper"
+        : undefined;
+  // Which surface's remembered selection this panel reads and writes: the
+  // standalone window's own, or the one every sidebar panel shares.
+  const selectionSurface = (): SelectionSurface =>
+    resolveSelectionSurfaceForBody(body);
+  // The window and its side chat: neither takes nor releases the sidebar's
+  // library lock. Only the sidebar (embedded) surface writes prefs.
+  const isStandaloneSelectionSurface = () => selectionSurface() !== "embedded";
+  // The window's temporary side chat (markSidePanelBody): API runtime only,
+  // never saved, and never a Zotero "Add as context" target.
+  const isSidePanel = isSidePanelBody(body);
+  // WebChat drives one browser session that only the sidebar and the
+  // standalone window use: a side chat is never saved, and a torn-off window
+  // never takes the session from the standalone window.
+  const offersWebChatModels = () =>
+    !isSidePanel && !isTornSurface(selectionSurface());
+  // The model and backend this panel's surface has chosen (surfaceChoices.ts):
+  // the sidebar's are the saved prefs; the window's live in memory.
+  const panelChoices = bindSurfaceChoices(selectionSurface);
+  const resolvedInitialState = resolveInitialPanelItemState(initialItem, {
+    conversationSystem: preferredConversationSystem,
+    conversationMode: preferredConversationMode,
+    surface: selectionSurface(),
+  });
+  const rawPanelItem =
+    activeContextPanelRawItems.get(body) || initialItem || null;
+  if (__env__ !== "production" && !getPanelHostBinding(body)) {
+    // A body declares its own surface (a torn window's "torn:<id>"); the
+    // standalone window's is the default.
+    const declaredSurface = selectionSurface();
+    if (isSidePanel) {
+      bindSidePanelHost(body, rawPanelItem);
+    } else if (existingPanelRoot?.dataset.standalone === "true") {
+      bindStandalonePanelHost(
+        body,
+        rawPanelItem,
+        isTornSurface(declaredSurface) ? declaredSurface : "standalone",
+      );
+    } else {
+      bindTestPanelHost(body, rawPanelItem);
+    }
+  }
+  const resolveLiveRawPanelItem = (): Zotero.Item | null => {
+    if (activeContextPanelRawItems.has(body)) {
+      return activeContextPanelRawItems.get(body) || null;
+    }
+    return rawPanelItem;
+  };
   let item = resolvedInitialState.item;
-  let basePaperItem = resolvedInitialState.basePaperItem;
+  let basePaperItem =
+    resolvedInitialState.basePaperItem ||
+    resolveConversationBaseItem(rawPanelItem);
 
+  const panelRefs = getPanelDomRefs(body);
   const {
     inputBox,
     inputSection,
@@ -303,29 +777,49 @@ export function setupHandlers(
     modelBtn,
     modelSlot,
     modelMenu,
-    reasoningBtn,
-    reasoningSlot,
-    reasoningMenu,
+    runtimeModeBtn,
+    runtimeMenu,
     actionsRow,
     actionsLeft,
+    popoutBtn,
     settingsBtn,
+    exportBtn,
     clearBtn,
+    headerMoreBtn,
+    headerMoreMenu,
     titleStatic,
     historyBar,
     historyNewBtn,
+    historyNewMenu,
+    historyNewOpenBtn,
+    historyNewPaperBtn,
     historyToggleBtn,
+    historyModeIndicator,
     historyMenu,
+    chatModeTabs,
+    paperChatTabBtn,
+    libraryChatTabBtn,
+    modeSwitch,
     historyRowMenu,
     historyRowRenameBtn,
     historyUndo,
     historyUndoText,
     historyUndoBtn,
+    topToast,
+    selectTextBtn,
+    screenshotBtn,
     uploadBtn,
     uploadInput,
-    addMenu,
-    addUploadOption,
-    addReferenceOption,
+    slashMenu,
+    slashUploadOption,
+    slashReferenceOption,
+    slashPastConversationOption,
+    slashPdfPageOption,
+    slashPdfMultiplePagesOption,
+    slashSideChatOption,
+    slashSideQuestionOption,
     imagePreview,
+    contextPreviews,
     selectedContextList,
     previewStrip,
     previewExpanded,
@@ -342,73 +836,197 @@ export function setupHandlers(
     paperPreviewList,
     paperPicker,
     paperPickerList,
+    actionPicker,
+    actionPickerList,
+    actionHitlPanel,
+    shortcutMenu,
+    queueBar,
     responseMenu,
     responseMenuCopyBtn,
+    responseMenuNoteBtn,
+    responseMenuForkBtn,
     responseMenuDeleteBtn,
     promptMenu,
+    promptMenuForkBtn,
     promptMenuDeleteBtn,
+    exportMenu,
+    exportMenuCopyBtn,
+    exportMenuNoteBtn,
     retryModelMenu,
     status,
+    permissionControl,
+    permissionButton,
+    permissionMenu,
     chatBox,
     panelRoot,
-  } = getPanelDomRefs(body);
+    textSizeBtn,
+  } = panelRefs;
 
   if (!inputBox || !sendBtn) {
-    ztoolkit.log("LLM: Could not find input or send button");
+    appLogger.warn("LLM: Could not find input or send button");
     return;
   }
 
   if (!panelRoot) {
-    ztoolkit.log("LLM: Could not find panel root");
+    appLogger.warn("LLM: Could not find panel root");
     return;
   }
 
-  // Guard: skip re-wiring if handlers were already attached to this exact
-  // panelRoot element.  buildUI() creates a fresh panelRoot each time, so
-  // the stamp is only present when setupHandlers is called twice on the
-  // same DOM tree without an intervening rebuild.
-  const thisGen = String(++setupHandlersGeneration);
-  if (panelRoot.dataset.handlersAttached) {
-    return;
+  const panelLifecycle = new PanelLifecycle();
+
+  const isStandalonePanel = panelRoot.dataset.standalone === "true";
+  // The header's Task progress button. The standalone window binds its own
+  // title-bar button to this body, so its hidden header button stays unbound.
+  const taskProgressToggleBtn = body.querySelector(
+    "#llm-task-progress-toggle",
+  ) as HTMLButtonElement | null;
+  const unbindTaskProgressToggle =
+    taskProgressToggleBtn && !isStandalonePanel
+      ? bindTaskProgressToggle(body, taskProgressToggleBtn)
+      : null;
+  // The sidebar's corner handle resizes the chat area. The standalone window
+  // has none: users resize the window itself.
+  const shellResizeWin = body.ownerDocument?.defaultView;
+  const uninstallChatShellResize =
+    !isStandalonePanel && shellResizeWin
+      ? installChatShellResizeBehavior(shellResizeWin, body as HTMLElement)
+      : null;
+  const chatShell = body.querySelector(
+    "#llm-chat-shell",
+  ) as HTMLDivElement | null;
+  if (chatBox && chatShell) {
+    createConversationTurnNavigator({
+      body,
+      chatShell,
+      chatBox,
+      conversationKey: item ? getConversationKey(item) : null,
+      minimumWidthPx: isStandalonePanel
+        ? STANDALONE_TURN_NAVIGATOR_MIN_WIDTH_PX
+        : SIDEBAR_TURN_NAVIGATOR_MIN_WIDTH_PX,
+    });
   }
+
+  const thisGen = String(++setupHandlersGeneration);
   panelRoot.dataset.handlersAttached = thisGen;
+  panelRoot.dataset.rawContextItemId = rawPanelItem
+    ? `${Number(rawPanelItem.id || 0) || ""}`
+    : "";
 
   activeContextPanels.set(body, () => item);
-  void renderShortcuts(body, item);
-
-  // Disconnect previous ResizeObservers to prevent accumulation across
-  // successive setupHandlers calls (each call creates fresh observers).
-  const prevObservers = (body as any).__llmResizeObservers as
-    | ResizeObserver[]
-    | undefined;
-  if (prevObservers) {
-    for (const obs of prevObservers) obs.disconnect();
-    delete (body as any).__llmResizeObservers;
+  const ownershipProtectedEventTypes = [
+    "pointerdown",
+    "mousedown",
+    "click",
+    "command",
+    "keydown",
+    "input",
+    "change",
+    "paste",
+    "drop",
+  ] as const;
+  const enforcePanelOwnershipForEvent = (event: Event) => {
+    if (!item) return;
+    const target = event.target as Node | null;
+    if (target !== body && target && !panelRoot.contains(target)) return;
+    // The decision itself lives in panelHostOwnership.ts: a panel that refuses
+    // its own input must still be escapable, so events aimed at the runtime
+    // toggles (which re-resolve the panel's scope before switching) and
+    // application accelerators the panel does not bind are delivered, while
+    // everything else stays fenced. Without that, any scope bug degrades into a
+    // dead, apparently unquittable UI.
+    if (!shouldOwnershipFenceSwallowEvent(body, item, event)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  };
+  for (const eventType of ownershipProtectedEventTypes) {
+    body.addEventListener(eventType, enforcePanelOwnershipForEvent, true);
   }
+  let isWebChatModeActive = () => panelRoot.dataset.webchatMode === "true";
+  let leaveWebChatMode: (
+    options?: LeaveWebChatModeOptions,
+  ) => Promise<boolean> = async () => false;
+  const getQueuedFollowUpThreadKey = (): string | null =>
+    buildQueuedFollowUpThreadKey({
+      conversationSystem: currentConversationSystem,
+      conversationKey: item ? getConversationKey(item) : null,
+      webChatActive: isWebChatModeActive(),
+    });
+  const queuedFollowUpBody = body as Element & {
+    __llmQueuedFollowUpRegisteredThreadKey?: string | null;
+  };
+  let registeredQueuedFollowUpThreadKey: string | null =
+    queuedFollowUpBody.__llmQueuedFollowUpRegisteredThreadKey || null;
+  const syncQueuedFollowUpRegistration = () => {
+    const nextThreadKey = getQueuedFollowUpThreadKey();
+    if (registeredQueuedFollowUpThreadKey === nextThreadKey) return;
+    unregisterQueuedFollowUpBody(registeredQueuedFollowUpThreadKey, body);
+    registeredQueuedFollowUpThreadKey = nextThreadKey;
+    queuedFollowUpBody.__llmQueuedFollowUpRegisteredThreadKey =
+      registeredQueuedFollowUpThreadKey;
+    registerQueuedFollowUpBody(registeredQueuedFollowUpThreadKey, body);
+  };
+
+  let renderQueuedFollowUpInputs: () => void = () => {};
+  let scheduleQueuedFollowUpDrain: () => void = () => {};
+  let isQueuedFollowUpSendAvailable: () => boolean = () => false;
+  let steerComposerInput: () => boolean = () => false;
+  let queueFollowUpInput: (
+    text: string,
+    options?: { preserveInputDraft?: boolean },
+  ) => boolean = () => false;
+
+  let quotaControl: ReturnType<typeof attachFooterQuotaControl> | null = null;
+  let quotaPendingConversationKey: number | null = null;
+  let quotaRequestWasPending = false;
+  const syncRequestUiForCurrentConversation = () => {
+    const activeConversationKey = item ? getConversationKey(item) : null;
+    const isWebChatActive = isWebChatModeActive();
+    const isCurrentConversationPending =
+      activeConversationKey !== null &&
+      Number.isFinite(activeConversationKey) &&
+      isRequestPending(activeConversationKey);
+    if (
+      quotaRequestWasPending &&
+      !isCurrentConversationPending &&
+      quotaPendingConversationKey === activeConversationKey
+    ) {
+      void quotaControl?.sync(true);
+    }
+    quotaPendingConversationKey = activeConversationKey;
+    quotaRequestWasPending = isCurrentConversationPending;
+    if (sendBtn) {
+      sendBtn.style.display = isCurrentConversationPending ? "none" : "";
+      sendBtn.disabled = !item;
+      sendBtn.title = "Send";
+    }
+    if (cancelBtn) {
+      cancelBtn.style.display = isCurrentConversationPending ? "" : "none";
+    }
+    if (inputBox) {
+      inputBox.disabled =
+        !item || (isCurrentConversationPending && isWebChatActive);
+    }
+    renderQueuedFollowUpInputs();
+  };
 
   // buildUI() wipes body.textContent whenever onAsyncRender fires (item
   // navigation), which destroys the cancel/send button DOM mid-stream.
-  // Re-apply the generating state immediately so the user never sees a stale
-  // idle UI while a request is still running in the background.
-  // Only disable the composer if the current conversation has a pending request.
-  const earlyConversationKey = item ? getConversationKey(item) : null;
-  if (earlyConversationKey !== null && isRequestPending(earlyConversationKey)) {
-    if (sendBtn) sendBtn.style.display = "none";
-    if (cancelBtn) cancelBtn.style.display = "";
-    if (inputBox) inputBox.disabled = true;
-    // History controls are intentionally left enabled so the user can
-    // switch conversations or create new ones while a request is in flight.
-  }
+  // Re-apply the current conversation's request state immediately so a panel
+  // switch never inherits stale send/cancel UI from another conversation.
+  syncRequestUiForCurrentConversation();
 
   const panelDoc = body.ownerDocument;
   if (!panelDoc) {
-    ztoolkit.log("LLM: Could not find panel document");
+    appLogger.warn("LLM: Could not find panel document");
     return;
   }
   const panelWin = panelDoc?.defaultView || null;
   const ElementCtor = panelDoc.defaultView?.Element;
   const isElementNode = (value: unknown): value is Element =>
     Boolean(ElementCtor && value instanceof ElementCtor);
+  const headerTop = body.querySelector(
+    ".llm-header-top",
+  ) as HTMLDivElement | null;
   panelRoot.tabIndex = 0;
   applyPanelFontScale(panelRoot);
 
@@ -416,8 +1034,520 @@ export function setupHandlers(
     try {
       hooks?.onConversationHistoryChanged?.();
     } catch (err) {
-      ztoolkit.log("LLM: conversation history hook failed", err);
+      appLogger.warn("LLM: standalone history hook failed", err);
     }
+  };
+  const isGlobalMode = () => resolveDisplayConversationKind(item) === "global";
+  const isPaperMode = () => resolveDisplayConversationKind(item) === "paper";
+  const mountedConversationSystem = panelRoot.dataset.conversationSystem;
+  const initialConversationSystem: ConversationSystem = isRuntimeSystem(
+    mountedConversationSystem,
+  )
+    ? mountedConversationSystem
+    : resolvePreferredConversationSystem({
+        item,
+        surface: selectionSurface(),
+      });
+  let currentConversationSystem: ConversationSystem =
+    resolvePreferredConversationSystem({
+      item,
+      preferredSystem: initialConversationSystem,
+      surface: selectionSurface(),
+    });
+  const getConversationSystem = (): ConversationSystem =>
+    currentConversationSystem;
+  const isClaudeConversationSystem = () =>
+    getConversationSystem() === "claude_code";
+  const isCodexConversationSystem = () => getConversationSystem() === "codex";
+  const isAntigravityConversationSystem = () =>
+    getConversationSystem() === "antigravity";
+  const isRuntimeConversationSystem = () =>
+    isRuntimeSystem(getConversationSystem());
+  /** The panel's runtime, or null for the plugin's own systems. */
+  const getRuntimeConversationSystem = (): RuntimeConversationSystem | null => {
+    const system = getConversationSystem();
+    return isRuntimeSystem(system) ? system : null;
+  };
+  const shouldRenderDynamicSlashMenuForCurrentConversation = () =>
+    shouldRenderDynamicSlashMenu({
+      itemPresent: Boolean(item),
+      isWebChat: isWebChatModeActive(),
+      runtimeMode: getCurrentRuntimeMode(),
+      conversationSystem: getConversationSystem(),
+    });
+  panelRoot.dataset.conversationSystem = currentConversationSystem;
+  syncQueuedFollowUpRegistration();
+  // A side chat is never saved, so it cannot use a runtime that keeps
+  // provider-side state (Claude Code, Codex): their switches stay hidden.
+  const isRuntimeModeAvailable = (system: RuntimeConversationSystem) =>
+    !isSidePanel && isRuntimeConversationSystemEnabled(system);
+  let claudeModelCatalogStatus: "idle" | "loading" | "ready" | "error" = "idle";
+  let claudeModelCatalogError = "";
+  let claudeModelCatalogModels: ClaudeModelCatalogEntry[] = [];
+  let claudeModelCatalogLegacy = false;
+  let claudeModelCatalogInFlight: Promise<void> | null = null;
+  let claudeModelCatalogInFlightForced = false;
+  let claudeModelCatalogRequestId = 0;
+  let claudeModelCatalogIdentity = "";
+  let claudeModelCatalogLoadedAt = 0;
+  const CLAUDE_MODEL_CATALOG_UI_TTL_MS = 60_000;
+  let codexModelCatalogStatus: "idle" | "loading" | "ready" | "error" = "idle";
+  let codexModelCatalogError = "";
+  let codexModelCatalogModels: CodexAppServerModelCatalogEntry[] = [];
+  /** The `service_tier` the user's Codex config sets, read with the catalog. */
+  let codexConfigServiceTier: string | undefined;
+  let codexModelCatalogInFlight: Promise<void> | null = null;
+  let codexModelCatalogPath = "";
+  let codexModelCatalogRequestId = 0;
+  let antigravityModelCatalogStatus: "idle" | "loading" | "ready" | "error" =
+    "idle";
+  let antigravityModelCatalogError = "";
+  let antigravityModelCatalog: AntigravityModelCatalog | null = null;
+  let antigravityModelCatalogInFlight: Promise<void> | null = null;
+  let antigravityModelCatalogRequestId = 0;
+  const resolveClaudeModelCatalogContext = ():
+    | ClaudeModelCatalogRequestContext
+    | undefined => {
+    if (!item) return undefined;
+    const conversationKey = getConversationKey(item);
+    const kind = resolveDisplayConversationKind(item);
+    const baseItem = resolveConversationBaseItem(item);
+    const libraryID = Number(item.libraryID || baseItem?.libraryID || 0);
+    if (
+      !Number.isFinite(conversationKey) ||
+      conversationKey <= 0 ||
+      !kind ||
+      !Number.isFinite(libraryID) ||
+      libraryID <= 0
+    ) {
+      return undefined;
+    }
+    const scope = buildClaudeScope({
+      libraryID: Math.floor(libraryID),
+      kind,
+      paperItemID:
+        kind === "paper" ? Number(baseItem?.id || 0) || undefined : undefined,
+      paperTitle:
+        kind === "paper"
+          ? String(baseItem?.getField?.("title") || "").trim() || undefined
+          : undefined,
+    });
+    return {
+      conversationKey,
+      scopeType: scope.scopeType,
+      scopeId: scope.scopeId,
+      scopeLabel: scope.scopeLabel,
+    };
+  };
+  const resolveClaudeModelCatalogIdentity = (
+    context = resolveClaudeModelCatalogContext(),
+  ) =>
+    [
+      getClaudeBridgeUrl().trim().replace(/\/+$/, ""),
+      getClaudeSettingSourcesCsvByPref(),
+      context?.conversationKey || "runtime-root",
+      context?.scopeType || "",
+      context?.scopeId || "",
+    ].join("|");
+  const refreshOpenRuntimeModelMenus = () => {
+    updateModelButton();
+    if (isFloatingMenuOpen(modelMenu)) refreshOpenModelMenu();
+  };
+  const ensureClaudeModelCatalogLoaded = (force = false): Promise<void> => {
+    if (!isClaudeConversationSystem()) return Promise.resolve();
+    const context = resolveClaudeModelCatalogContext();
+    const identity = resolveClaudeModelCatalogIdentity(context);
+    const identityChanged = identity !== claudeModelCatalogIdentity;
+    if (
+      !force &&
+      !identityChanged &&
+      claudeModelCatalogStatus === "ready" &&
+      Date.now() - claudeModelCatalogLoadedAt < CLAUDE_MODEL_CATALOG_UI_TTL_MS
+    ) {
+      return Promise.resolve();
+    }
+    if (
+      claudeModelCatalogInFlight &&
+      !identityChanged &&
+      (!force || claudeModelCatalogInFlightForced)
+    ) {
+      // Rapid re-opens piggyback on the running FORCED fetch instead of
+      // launching a parallel one; an unforced in-flight load never satisfies
+      // a forced request (its data may come from the bridge cache).
+      return claudeModelCatalogInFlight;
+    }
+    if (identityChanged) {
+      claudeModelCatalogModels = [];
+      claudeModelCatalogLegacy = false;
+      claudeModelCatalogLoadedAt = 0;
+    }
+    claudeModelCatalogStatus = "loading";
+    claudeModelCatalogError = "";
+    claudeModelCatalogIdentity = identity;
+    claudeModelCatalogInFlightForced = force;
+    const requestId = ++claudeModelCatalogRequestId;
+    refreshOpenRuntimeModelMenus();
+    claudeModelCatalogInFlight = initAgentSubsystem()
+      .then((coreRuntime) =>
+        listClaudeModels(coreRuntime, force, context, {
+          conversationSystem: getConversationSystem(),
+        }),
+      )
+      .then((catalog) => {
+        if (
+          requestId !== claudeModelCatalogRequestId ||
+          identity !== resolveClaudeModelCatalogIdentity()
+        ) {
+          return;
+        }
+        claudeModelCatalogModels = catalog.models;
+        claudeModelCatalogLegacy = catalog.legacy;
+        claudeModelCatalogStatus = "ready";
+        claudeModelCatalogError = "";
+        claudeModelCatalogLoadedAt = Date.now();
+      })
+      .catch((error: unknown) => {
+        if (
+          requestId !== claudeModelCatalogRequestId ||
+          identity !== resolveClaudeModelCatalogIdentity()
+        ) {
+          return;
+        }
+        claudeModelCatalogStatus = "error";
+        claudeModelCatalogError =
+          error instanceof Error ? error.message : String(error);
+        appLogger.warn("Claude Code: failed to load model catalog", error);
+      })
+      .finally(() => {
+        if (requestId !== claudeModelCatalogRequestId) return;
+        claudeModelCatalogInFlight = null;
+        claudeModelCatalogInFlightForced = false;
+        refreshOpenRuntimeModelMenus();
+      });
+    return claudeModelCatalogInFlight;
+  };
+  const getClaudeRuntimeModelEntries = (): RuntimeModelEntry[] =>
+    buildClaudeRuntimeModelEntries({
+      models: claudeModelCatalogModels,
+      selectedModel: panelChoices.getClaudeRuntimeModel(),
+    });
+  const getSelectedClaudeRuntimeEntry = (): RuntimeModelEntry => {
+    const selectedModel = panelChoices.getClaudeRuntimeModel();
+    const entries = getClaudeRuntimeModelEntries();
+    return (
+      entries.find((entry) => entry.model === selectedModel) ||
+      entries[0] ||
+      getFallbackClaudeRuntimeModelEntries()[0]!
+    );
+  };
+  const resolveCurrentCodexReasoningSelection = () =>
+    resolveCodexAppServerReasoningSelection({
+      mode: panelChoices.getCodexReasoningMode(),
+      choices: getCodexAppServerReasoningChoices({
+        models: codexModelCatalogModels,
+        selectedModel: panelChoices.getCodexRuntimeModel(),
+      }),
+      catalogReady: codexModelCatalogStatus === "ready",
+    });
+  const getCodexReasoningChoices = () =>
+    resolveCurrentCodexReasoningSelection().choices;
+  /** The speeds beyond standard the selected Codex model offers. */
+  const getCodexServiceTiers = () =>
+    getCodexServiceTierChoices({
+      models: codexModelCatalogModels,
+      selectedModel: panelChoices.getCodexRuntimeModel(),
+    });
+  /** The selected Claude model's catalog entry, once the catalog loaded. */
+  const getSelectedClaudeCatalogModel = () => {
+    const selected = panelChoices.getClaudeRuntimeModel();
+    return (
+      claudeModelCatalogModels.find((model) => model.value === selected) ||
+      claudeModelCatalogModels.find((model) => model.resolvedModel === selected)
+    );
+  };
+  /** Claude Code's fast mode, offered when the selected model supports it. */
+  const getClaudeFastModeTiers = () => {
+    if (getSelectedClaudeCatalogModel()?.supportsFastMode !== true) return [];
+    const unavailable = getClaudeFastModeUnavailableReason();
+    return [
+      {
+        id: CLAUDE_FAST_MODE_TIER.id,
+        name: t(CLAUDE_FAST_MODE_TIER.name),
+        description: t(CLAUDE_FAST_MODE_TIER.description),
+        ...(unavailable
+          ? { notice: `${t("Not used")}: ${t(unavailable)}` }
+          : {}),
+      },
+    ];
+  };
+  /**
+   * Why this chat's last fast-mode turn ran at standard speed, as Claude
+   * Code reported it; undefined when it ran fast or none has run yet.
+   */
+  const getClaudeFastModeUnavailableReason = () =>
+    item
+      ? describeClaudeFastModeUnavailable(
+          getClaudeFastModeReport(getConversationKey(item)),
+        )
+      : undefined;
+  /**
+   * The name of the faster speed the current runtime runs at, such as
+   * "Fast", or "" at standard speed.
+   */
+  const getActiveFastSpeedName = (): string => {
+    if (isClaudeConversationSystem()) {
+      // A Fast that Claude Code reported it could not serve shows no bolt;
+      // the menu's Speed row says why.
+      const [tier] = getClaudeFastModeTiers();
+      return tier && panelChoices.getClaudeFastMode() && !tier.notice
+        ? tier.name
+        : "";
+    }
+    if (isCodexConversationSystem()) {
+      const activeTier = getActiveCodexServiceTier();
+      return (
+        getCodexServiceTiers().find((tier) => tier.id === activeTier)?.name ||
+        ""
+      );
+    }
+    if (codexDirectController?.getSelectedEntry()) {
+      const activeTier = codexDirectController.getActiveServiceTier();
+      return (
+        codexDirectController
+          .getServiceTiers()
+          .find((tier) => tier.id === activeTier)?.name || ""
+      );
+    }
+    return "";
+  };
+  /** The tier the surface's speed choice runs at; "" for standard. */
+  const getActiveCodexServiceTier = () => {
+    const selectedModel = panelChoices
+      .getCodexRuntimeModel()
+      .trim()
+      .toLowerCase();
+    return resolveCodexServiceTier({
+      choice: panelChoices.getCodexServiceTier(),
+      model: codexModelCatalogModels.find(
+        (entry) => entry.model.toLowerCase() === selectedModel,
+      ),
+      configServiceTier: codexConfigServiceTier,
+    });
+  };
+  const reconcileSelectedCodexReasoningMode = () => {
+    const currentMode = panelChoices.getCodexReasoningMode();
+    const reconciledMode = resolveCurrentCodexReasoningSelection().mode;
+    if (codexModelCatalogStatus === "ready" && reconciledMode !== currentMode) {
+      panelChoices.setCodexReasoningMode(reconciledMode);
+    }
+    return reconciledMode;
+  };
+  const ensureCodexModelCatalogLoaded = (force = false): Promise<void> => {
+    if (!isCodexConversationSystem()) return Promise.resolve();
+    const codexPath = getConfiguredCodexAppServerBinaryPath();
+    const pathChanged = codexPath !== codexModelCatalogPath;
+    if (!force && codexModelCatalogStatus === "ready" && !pathChanged) {
+      return Promise.resolve();
+    }
+    if (codexModelCatalogInFlight && !pathChanged)
+      return codexModelCatalogInFlight;
+    if (pathChanged) {
+      codexModelCatalogModels = [];
+      codexConfigServiceTier = undefined;
+    }
+    const requestId = ++codexModelCatalogRequestId;
+    const isCurrentRequest = () =>
+      !setupHandlersCleaned &&
+      requestId === codexModelCatalogRequestId &&
+      codexPath === getConfiguredCodexAppServerBinaryPath();
+    codexModelCatalogStatus = "loading";
+    codexModelCatalogError = "";
+    codexModelCatalogPath = codexPath;
+    refreshOpenRuntimeModelMenus();
+    codexModelCatalogInFlight = loadCodexAppServerModelCatalog({ codexPath })
+      .then((catalog) => {
+        if (!isCurrentRequest()) return;
+        codexModelCatalogModels = catalog.models;
+        codexConfigServiceTier = catalog.configServiceTier;
+        codexModelCatalogStatus = "ready";
+        codexModelCatalogError = "";
+        reconcileSelectedCodexReasoningMode();
+      })
+      .catch((error: unknown) => {
+        if (!isCurrentRequest()) return;
+        codexModelCatalogStatus = "error";
+        codexModelCatalogError =
+          error instanceof Error ? error.message : String(error);
+        appLogger.warn("Codex app-server: failed to load model catalog", error);
+      })
+      .finally(() => {
+        if (requestId !== codexModelCatalogRequestId) return;
+        codexModelCatalogInFlight = null;
+        if (!setupHandlersCleaned) refreshOpenRuntimeModelMenus();
+      });
+    return codexModelCatalogInFlight;
+  };
+  const getCodexRuntimeModelEntries = (): RuntimeModelEntry[] => {
+    const model = panelChoices.getCodexRuntimeModel();
+    return buildCodexRuntimeModelEntries({
+      models: codexModelCatalogModels,
+      selectedModel: model,
+      codexPath: getConfiguredCodexAppServerBinaryPath(),
+    });
+  };
+  const getSelectedCodexRuntimeEntry = (): RuntimeModelEntry => {
+    const selectedModel = panelChoices.getCodexRuntimeModel().toLowerCase();
+    const entries = getCodexRuntimeModelEntries();
+    return (
+      entries.find((entry) => entry.model.toLowerCase() === selectedModel) ||
+      entries[0]!
+    );
+  };
+  /** The Default entry: agy's own model, stored as "". */
+  const ANTIGRAVITY_DEFAULT_ENTRY_ID = "antigravity_runtime::";
+  const createAntigravityRuntimeModelEntry = (params: {
+    entryId: string;
+    model: string;
+    displayModelLabel: string;
+    providerOrder: number;
+  }): RuntimeModelEntry => ({
+    entryId: params.entryId,
+    groupId: "antigravity_runtime",
+    model: params.model,
+    apiBase: "",
+    apiKey: "",
+    authMode: "api_key",
+    providerProtocol: "openai_chat_compat",
+    providerLabel: "Antigravity",
+    providerOrder: params.providerOrder,
+    displayModelLabel: params.displayModelLabel,
+    advanced: {
+      temperature: DEFAULT_TEMPERATURE,
+      outputTokenLimit: { mode: "auto" },
+    },
+  });
+  /**
+   * Default first, then the catalog's models. A saved model the catalog
+   * lacks (or a catalog not loaded yet) still shows, as Codex's does.
+   */
+  const getAntigravityRuntimeModelEntries = (): RuntimeModelEntry[] => {
+    const selectedModel = panelChoices.getAntigravityRuntimeModel();
+    const models = antigravityModelCatalog?.models || [];
+    const entries = [
+      createAntigravityRuntimeModelEntry({
+        entryId: ANTIGRAVITY_DEFAULT_ENTRY_ID,
+        model: antigravityModelCatalog?.defaultModel || "",
+        displayModelLabel: t("Default"),
+        providerOrder: -1,
+      }),
+    ];
+    if (selectedModel && !models.some((model) => model.id === selectedModel)) {
+      entries.push(
+        createAntigravityRuntimeModelEntry({
+          entryId: `antigravity_runtime::${selectedModel}`,
+          model: selectedModel,
+          displayModelLabel: selectedModel,
+          providerOrder: 0,
+        }),
+      );
+    }
+    for (const [index, model] of models.entries()) {
+      entries.push(
+        createAntigravityRuntimeModelEntry({
+          entryId: `antigravity_runtime::${model.id}`,
+          model: model.id,
+          displayModelLabel: model.name || model.id,
+          providerOrder: index + 1,
+        }),
+      );
+    }
+    return entries;
+  };
+  const getSelectedAntigravityRuntimeEntry = (): RuntimeModelEntry => {
+    const selectedModel = panelChoices.getAntigravityRuntimeModel();
+    const entries = getAntigravityRuntimeModelEntries();
+    return (
+      (selectedModel &&
+        entries.find(
+          (entry) => entry.entryId === `antigravity_runtime::${selectedModel}`,
+        )) ||
+      entries[0]!
+    );
+  };
+  /** Default, then the levels of the model agy will run. */
+  const getAntigravityThoughtLevelChoices = (): CodexReasoningChoice[] => {
+    const modelId =
+      panelChoices.getAntigravityRuntimeModel() ||
+      antigravityModelCatalog?.defaultModel ||
+      "";
+    const model = antigravityModelCatalog?.models.find(
+      (entry) => entry.id === modelId,
+    );
+    return [
+      { value: "", label: t("Default") },
+      ...(model?.thoughtLevels || []).map((level) => ({
+        value: level.value,
+        label: level.name,
+      })),
+    ];
+  };
+  /**
+   * Drops a stored level the selected model does not have. The last catalog
+   * still decides while a refresh is in flight.
+   */
+  const reconcileSelectedAntigravityThoughtLevel = () => {
+    const level = panelChoices.getAntigravityThoughtLevel();
+    if (!antigravityModelCatalog || !level) return level;
+    if (
+      getAntigravityThoughtLevelChoices().some(
+        (choice) => choice.value === level,
+      )
+    ) {
+      return level;
+    }
+    panelChoices.setAntigravityThoughtLevel("");
+    return "";
+  };
+  /**
+   * The catalog agy reported, read lazily. A load reads the catalog the
+   * runtime remembers from its turns, or starts agy once when it has none;
+   * a refresh (each menu open) re-reads it and never starts agy again.
+   */
+  const ensureAntigravityModelCatalogLoaded = (
+    refresh = false,
+  ): Promise<void> => {
+    if (!isAntigravityConversationSystem()) return Promise.resolve();
+    if (!refresh && antigravityModelCatalogStatus === "ready") {
+      return Promise.resolve();
+    }
+    if (antigravityModelCatalogInFlight) return antigravityModelCatalogInFlight;
+    const requestId = ++antigravityModelCatalogRequestId;
+    const isCurrentRequest = () =>
+      !setupHandlersCleaned && requestId === antigravityModelCatalogRequestId;
+    antigravityModelCatalogStatus = "loading";
+    antigravityModelCatalogError = "";
+    refreshOpenRuntimeModelMenus();
+    antigravityModelCatalogInFlight = loadAntigravityPickerModelCatalog()
+      .then((catalog) => {
+        if (!isCurrentRequest()) return;
+        antigravityModelCatalog = catalog;
+        antigravityModelCatalogStatus = "ready";
+        antigravityModelCatalogError = "";
+        reconcileSelectedAntigravityThoughtLevel();
+      })
+      .catch((error: unknown) => {
+        if (!isCurrentRequest()) return;
+        antigravityModelCatalogStatus = "error";
+        antigravityModelCatalogError =
+          error instanceof Error ? error.message : String(error);
+        appLogger.warn("Antigravity: failed to load model catalog", error);
+      })
+      .finally(() => {
+        if (requestId !== antigravityModelCatalogRequestId) return;
+        antigravityModelCatalogInFlight = null;
+        if (!setupHandlersCleaned) refreshOpenRuntimeModelMenus();
+      });
+    return antigravityModelCatalogInFlight;
   };
   const getCurrentLibraryID = (): number => {
     const fromItem =
@@ -427,41 +1557,499 @@ export function setupHandlers(
     if (fromItem > 0) return fromItem;
     return resolveActiveLibraryID() || 0;
   };
-  const resolveCurrentPaperBaseItem = (): Zotero.Item | null => {
-    if (basePaperItem?.isRegularItem?.()) return basePaperItem;
-    const resolvedFromItem = resolveConversationBaseItem(item);
-    if (resolvedFromItem?.isRegularItem?.()) {
-      basePaperItem = resolvedFromItem;
-      return resolvedFromItem;
+  const getCurrentRuntimeMode = (): ChatRuntimeMode => {
+    if (!item) return "chat";
+    return resolveRuntimeModeForConversation({
+      isRuntimeConversationSystem: isRuntimeConversationSystem(),
+      runtimeConversationSystem: getConversationSystem(),
+      isWebChat: isWebChatModeActive(),
+      agentModeEnabled: getAgentModeEnabled(),
+    });
+  };
+  let syncFooterPermissionControl = () => Promise.resolve();
+  let disposeFooterPermissionControl: (() => void) | null = null;
+  const updateRuntimeModeButton = () => {
+    updateRuntimeModeButtonState();
+    // Plain chat lists the scope only; Agent mode records reads.
+    syncTaskProgressPanel(body);
+  };
+  /** True while this panel switches runtime; the badge is disabled meanwhile. */
+  let runtimeSystemSwitchInFlight = false;
+  const closeRuntimeMenu = () => {
+    if (!runtimeMenu) return;
+    setFloatingMenuOpen(runtimeMenu, FOOTER_PERMISSION_MENU_OPEN_CLASS, false);
+    runtimeMenu.replaceChildren();
+    runtimeModeBtn?.setAttribute("aria-expanded", "false");
+  };
+  const getRuntimeBadgeState = () => {
+    let webChatActive = false;
+    try {
+      webChatActive = isWebChatModeActive();
+    } catch {
+      /* not ready */
     }
+    return resolveRuntimeBadgeState({
+      system: getConversationSystem(),
+      agentEnabled: getAgentModeEnabled(),
+      runtimeEnabled: mapRuntimeConversationSystems(isRuntimeModeAvailable),
+      isWebChat: webChatActive,
+      isSideChat: isSidePanel,
+      isTornWindow: isTornSurface(selectionSurface()),
+      allRuntimesAdded: RUNTIME_CONVERSATION_SYSTEMS.every((system) =>
+        isRuntimeListed(system),
+      ),
+    });
+  };
+  const updateRuntimeModeButtonState = () => {
+    void syncFooterPermissionControl();
+    if (!runtimeModeBtn) return;
+    const state = getRuntimeBadgeState();
+    const mode = getCurrentRuntimeMode();
+    panelRoot.dataset.runtimeMode = mode;
+    runtimeModeBtn.style.display = state.visible ? "" : "none";
+    if (!state.visible) {
+      closeRuntimeMenu();
+      return;
+    }
+    const label = runtimeModeBtn.querySelector(
+      ".llm-agent-toggle-label",
+    ) as HTMLSpanElement | null;
+    if (label) label.textContent = state.label;
+    const icon = runtimeModeBtn.querySelector(
+      ".llm-runtime-icon",
+    ) as HTMLSpanElement | null;
+    if (icon) icon.dataset.system = getConversationSystem();
+    runtimeModeBtn.dataset.mode = mode;
+    runtimeModeBtn.dataset.system = getConversationSystem();
+    // The runtimes the menu offers, and whether a switch is under way.
+    runtimeModeBtn.dataset.runtimeSystems = state.items
+      .map((entry) => entry.system)
+      .join(",");
+    runtimeModeBtn.dataset.switching = String(runtimeSystemSwitchInFlight);
+    runtimeModeBtn.classList.toggle(
+      "llm-runtime-mode-static",
+      !state.clickable,
+    );
+    runtimeModeBtn.disabled = !state.clickable || runtimeSystemSwitchInFlight;
+    if (state.clickable) {
+      runtimeModeBtn.removeAttribute("aria-disabled");
+      runtimeModeBtn.setAttribute("aria-haspopup", "menu");
+      if (!runtimeModeBtn.hasAttribute("aria-expanded")) {
+        runtimeModeBtn.setAttribute("aria-expanded", "false");
+      }
+      runtimeModeBtn.title = t("Switch runtime");
+      runtimeModeBtn.setAttribute(
+        "aria-label",
+        `${state.label}, ${t("Switch runtime")}`,
+      );
+    } else {
+      closeRuntimeMenu();
+      runtimeModeBtn.setAttribute("aria-disabled", "true");
+      runtimeModeBtn.removeAttribute("aria-haspopup");
+      runtimeModeBtn.removeAttribute("aria-expanded");
+      runtimeModeBtn.title = state.label;
+      runtimeModeBtn.setAttribute("aria-label", state.label);
+    }
+  };
+  const setCurrentRuntimeMode = (mode: ChatRuntimeMode) => {
+    if (!item || isRuntimeConversationSystem()) {
+      updateRuntimeModeButton();
+      return;
+    }
+    selectedRuntimeModeCache.set(getConversationKey(item), mode);
+    updateRuntimeModeButton();
+  };
+  const updateRuntimeSwitchControls = () => updateRuntimeModeButton();
+  let claudeWarmupInFlight: Promise<void> | null = null;
+  const warmClaudeModeCaches = () => {
+    if (!isRuntimeModeAvailable("claude_code")) return;
+    if (claudeWarmupInFlight) return;
+    claudeWarmupInFlight = initAgentSubsystem()
+      .then((coreRuntime) => {
+        const context = resolveClaudeModelCatalogContext();
+        // This panel's own system gates the lists, not the saved one.
+        const gate = { conversationSystem: getConversationSystem() };
+        return Promise.allSettled([
+          refreshClaudeSlashCommands(coreRuntime, false),
+          listClaudeEfforts(
+            coreRuntime,
+            getSelectedClaudeRuntimeEntry().model,
+            context,
+            gate,
+          ),
+          listClaudeModels(coreRuntime, false, context, gate),
+        ]);
+      })
+      .catch((err: unknown) => {
+        appLogger.warn("LLM: Failed to warm Claude mode caches", err);
+      })
+      .finally(() => {
+        claudeWarmupInFlight = null;
+      })
+      .then(() => undefined);
+  };
+  let resetComposePreviewUI = () => {};
+  let updateModelButton: (onlyIfChanged?: boolean) => void = () => {};
+  let getEffortControl: () => EffortControl | null = () => null;
+  let getSelectedModelInfo: () => {
+    selectedEntryId: string;
+    selectedEntry: RuntimeModelEntry | null;
+    choices: RuntimeModelEntry[];
+    groupedChoices: ReturnType<typeof groupModelChoices>;
+    currentModel: string;
+    currentModelDisplay: string;
+    currentModelHint: string;
+  } = () => ({
+    selectedEntryId: "",
+    selectedEntry: null,
+    choices: [],
+    groupedChoices: [],
+    currentModel: "",
+    currentModelDisplay: "",
+    currentModelHint: "",
+  });
+  let markNextWebChatSendAsNewChat = () => {};
+  let primeFreshWebChatPaperChipState = () => {};
+  let refreshGlobalHistoryHeader: () => Promise<void> = async () => {};
+  let switchGlobalConversation: (
+    nextConversationKey: number,
+    options?: { quietHistory?: boolean },
+  ) => Promise<boolean> = async () => false;
+  let switchPaperConversation: (
+    nextConversationKey?: number,
+    options?: {
+      paperItem?: Zotero.Item | null;
+      allowedCatalogPaperItemID?: number;
+      quietHistory?: boolean;
+    },
+  ) => Promise<boolean | void> = async () => {};
+  let createAndSwitchGlobalConversation: (
+    forceFresh?: boolean,
+  ) => Promise<boolean | void> = async () => {};
+  let createAndSwitchPaperConversation: (
+    forceFresh?: boolean,
+  ) => Promise<boolean | void> = async () => {};
+  let ensureWebChatSessionPaperConversation: () => Promise<
+    boolean | void
+  > = async () => {};
+  let queueTurnDeletion: (target: {
+    conversationKey: number;
+    userTimestamp: number;
+    assistantTimestamp: number;
+    userMessageID?: number;
+    assistantMessageID?: number;
+  }) => Promise<void> = async () => {};
+  let forkConversationFromTurn: (target: {
+    item: Zotero.Item;
+    conversationKey: number;
+    userTimestamp: number;
+    assistantTimestamp: number;
+  }) => Promise<void> = async () => {};
+  let closePaperPicker = () => {};
+  let clearForcedSkill = () => {};
+  let renderWebChatHistoryMenu: () => Promise<void> = async () => {};
+  let isWebChatMode = () => isWebChatModeActive();
+  /**
+   * Moves this panel to `nextSystem`. Without a target it opens that runtime's
+   * remembered conversation (or a fresh draft with `forceFresh`). With a
+   * `target` (a history row of that runtime) it opens the target directly and
+   * never loads the remembered conversation first. Resolves true when the
+   * panel ended on the requested runtime.
+   */
+  const switchConversationSystem = async (
+    nextSystem: ConversationSystem,
+    options?: { forceFresh?: boolean; target?: RuntimeHistoryTarget },
+  ): Promise<boolean> => {
+    if (
+      !item ||
+      !requireCurrentPanelOwnership(body, item, "switch-provider-system")
+    ) {
+      return false;
+    }
+    const ownershipLease = capturePanelOperationLease(body);
+    if (!ownershipLease) return false;
+    // WebChat is an upstream-only provider mode. Restore a non-webchat model
+    // entry before the runtime changes so a later return to upstream (or the
+    // next Zotero start) cannot silently re-enter webchat. The runtime switch
+    // below replaces the conversation, so no paper conversation restore here.
+    if (isWebChatModeActive()) {
+      await leaveWebChatMode({ restoreConversation: false });
+      if (!isPanelOperationLeaseCurrent(ownershipLease)) return false;
+    }
+    if (nextSystem === getConversationSystem()) return true;
+    const libraryID = getCurrentLibraryID();
+    if (!libraryID) return false;
+    const forceFresh = options?.forceFresh === true;
+    const previousSystem = getConversationSystem();
+    persistDraftInputForCurrentConversation();
+    panelChoices.setConversationSystem(nextSystem);
+    currentConversationSystem = nextSystem;
+    // The mounted DOM scope must keep describing the conversation the panel is
+    // actually on. `dataset.conversationSystem` is half of that scope, so
+    // writing the new system here — before the conversation key has moved —
+    // makes the panel's own ownership check disagree with its own item, and
+    // every later step of this switch is refused by that check. It is written
+    // by `syncConversationIdentity` instead, together with the new key, once
+    // the panel has committed the conversation of the system being entered.
+    syncQueuedFollowUpRegistration();
+    updateRuntimeSwitchControls();
+    if (nextSystem === "claude_code") {
+      warmClaudeModeCaches();
+    }
+    // The runtime is chosen above before its conversation opens below. A
+    // conversation that cannot open must not leave the badge naming a runtime
+    // the panel is not on: a message would then go to the runtime of the chat
+    // still mounted, with the other runtime's model.
+    const restorePreviousSystem = () => {
+      panelChoices.setConversationSystem(previousSystem);
+      currentConversationSystem = previousSystem;
+      syncQueuedFollowUpRegistration();
+      updateRuntimeSwitchControls();
+      updateRuntimeModeButton();
+    };
+    /** Puts the previous runtime and chat back after a refused open. */
+    const restorePreviousConversation = async (
+      previousItem: Zotero.Item | null,
+      previousBasePaperItem: Zotero.Item | null,
+    ): Promise<false> => {
+      if (!isPanelOperationLeaseCurrent(ownershipLease)) return false;
+      restorePreviousSystem();
+      if (item !== previousItem && previousItem) {
+        item = previousItem;
+        basePaperItem = previousBasePaperItem;
+        syncConversationIdentity();
+        await ensureConversationLoaded(item as Zotero.Item, { body });
+        if (!isPanelOperationLeaseCurrent(ownershipLease)) return false;
+      }
+      restoreDraftInputForCurrentConversation();
+      refreshChatPreservingScroll();
+      resetComposePreviewUI();
+      updateModelButton();
+      updateRuntimeSwitchControls();
+      void refreshGlobalHistoryHeader();
+      return false;
+    };
+    const previousItem = item;
+    const previousBasePaperItem = basePaperItem;
+    const target = options?.target;
+    if (target) {
+      if (target.kind === "global") {
+        const loaded = await switchGlobalConversation(target.conversationKey);
+        if (
+          !loaded &&
+          item &&
+          (resolveConversationSystemForItem(item) || "upstream") !== nextSystem
+        ) {
+          restorePreviousSystem();
+        }
+        return loaded;
+      }
+      // History saves the mounted draft before committing the destination.
+      // Binding the target here would save the old text under the new key.
+      const loaded = await switchPaperConversation(target.conversationKey, {
+        paperItem: target.paperItem,
+        allowedCatalogPaperItemID: target.allowedCatalogPaperItemID,
+      });
+      if (loaded) return true;
+      // The target could not open. Put the previous runtime and chat back; the
+      // caller restores the remembered keys, so they agree with the panel.
+      return restorePreviousConversation(previousItem, previousBasePaperItem);
+    }
+    if (forceFresh) {
+      const opened = isGlobalMode()
+        ? await createAndSwitchGlobalConversation(true)
+        : await createAndSwitchPaperConversation(true);
+      if (opened) return true;
+      return restorePreviousConversation(previousItem, previousBasePaperItem);
+    }
+    if (isGlobalMode()) {
+      const surface = selectionSurface();
+      const nextConversationKey = isRuntimeSystem(nextSystem)
+        ? recall({ system: nextSystem, libraryID, kind: "global", surface })
+        : (() => {
+            // The library lock is the sidebar's; the window has none.
+            const lockedKey =
+              surface !== "embedded"
+                ? null
+                : getLockedGlobalConversationKey(libraryID);
+            if (lockedKey !== null) return lockedKey;
+            // Upstream reads the active map only here, not the pref.
+            const activeKey = recallActive({
+              system: "upstream",
+              libraryID,
+              kind: "global",
+              surface,
+            });
+            if (!isUpstreamGlobalConversationKey(activeKey)) return 0;
+            return activeKey === GLOBAL_CONVERSATION_KEY_BASE
+              ? buildDefaultUpstreamGlobalConversationKey(libraryID)
+              : Math.floor(activeKey);
+          })();
+      const opened =
+        nextConversationKey > 0
+          ? await switchGlobalConversation(nextConversationKey)
+          : await createAndSwitchGlobalConversation();
+      if (opened) return true;
+      return restorePreviousConversation(previousItem, previousBasePaperItem);
+    }
+    const rawBaseItem = resolveCurrentPaperBaseItem();
+    if (!rawBaseItem) {
+      restorePreviousSystem();
+      return false;
+    }
+    const resolvedState = resolveInitialPanelItemState(rawBaseItem, {
+      conversationSystem: nextSystem,
+      surface: selectionSurface(),
+    });
+    const nextItem = resolvedState.item || item;
+    const nextBasePaperItem = resolvedState.basePaperItem || basePaperItem;
+    if (
+      !isPanelOperationLeaseCurrent(ownershipLease) ||
+      !canCommitPanelConversation(
+        body,
+        nextItem,
+        "switch-provider-system-commit",
+        ownershipLease,
+      ) ||
+      (nextBasePaperItem &&
+        !isPanelHostCompatibleWithPaper(body, nextBasePaperItem))
+    ) {
+      restorePreviousSystem();
+      return false;
+    }
+    item = nextItem;
+    basePaperItem = nextBasePaperItem;
+    syncConversationIdentity();
+    if (nextSystem === "claude_code") {
+      warmClaudeModeCaches();
+    }
+    await ensureConversationLoaded(item as Zotero.Item, { body });
+    if (!isPanelOperationLeaseCurrent(ownershipLease)) return false;
+    await renderShortcuts(
+      body,
+      item as Zotero.Item,
+      resolveShortcutMode(item as Zotero.Item),
+    );
+    restoreDraftInputForCurrentConversation();
+    refreshChatPreservingScroll();
+    resetComposePreviewUI();
+    updateModelButton();
+    updateRuntimeSwitchControls();
+    void refreshGlobalHistoryHeader();
+    return true;
+  };
+  const resolvePaperChatBaseItem = (
+    candidate: Zotero.Item | null | undefined,
+  ): Zotero.Item | null => {
+    return resolvePaperChatSourceItem(candidate);
+  };
+  const resolveActiveReaderPaperBaseItem = (): Zotero.Item | null => {
     const activeContext = getActiveContextAttachmentFromTabs();
     const resolvedFromContext =
       activeContext && activeContext.parentID
         ? Zotero.Items.get(activeContext.parentID) || null
-        : null;
-    if (resolvedFromContext?.isRegularItem?.()) {
-      basePaperItem = resolvedFromContext;
-      return resolvedFromContext;
-    }
-    return null;
+        : activeContext;
+    return resolvePaperChatSourceItem(resolvedFromContext);
+  };
+  const resolveCurrentPaperBaseItem = (): Zotero.Item | null => {
+    const resolvedBaseItem = chooseCurrentPaperBaseItemForMode({
+      isGlobalMode: isGlobalMode(),
+      liveRawBaseItem: resolvePaperChatBaseItem(resolveLiveRawPanelItem()),
+      activeReaderBaseItem: resolveActiveReaderPaperBaseItem(),
+      cachedBasePaperItem: resolvePaperChatBaseItem(basePaperItem),
+      currentItemBaseItem: resolvePaperChatBaseItem(item),
+    });
+    return resolvedBaseItem || null;
   };
 
   // Compute conversation key early so all closures can reference it.
   let conversationKey = item ? getConversationKey(item) : null;
+  const handleQuoteProvenanceRevalidationRequest = () => {
+    const activeConversationKey = item ? getConversationKey(item) : null;
+    if (activeConversationKey) {
+      scheduleConversationQuoteRevalidation(activeConversationKey);
+    }
+  };
+  body.addEventListener(
+    QUOTE_PROVENANCE_REVALIDATION_REQUEST_EVENT,
+    handleQuoteProvenanceRevalidationRequest,
+  );
   const getTextContextConversationKey = (): number | null =>
     item ? getConversationKey(item) : null;
+  // WebChat owns the paper slot's tooltip while it is active, and the Stacked
+  // chip shows its site there.
+  let webChatModeTabTitle = "";
+  let webChatModeChipLabel = "";
+  // One sync for both mode controls, the Independent tabs and the Stacked
+  // chip, so whichever the layout shows always matches the panel's mode.
+  const syncChatModeTabs = () => {
+    const state = resolveSidebarChatModeToggleState({
+      isGlobalMode: Boolean(item) && isGlobalMode(),
+      isWebChat: panelRoot.dataset.webchatMode === "true",
+    });
+    const paperLabel = t(state.paperTabLabel);
+    if (chatModeTabs && paperChatTabBtn && libraryChatTabBtn) {
+      chatModeTabs.dataset.mode = state.activeTab;
+      syncSegmentedChatModeTabs(
+        paperChatTabBtn,
+        libraryChatTabBtn,
+        state.activeTab === "paper",
+        state.showWebChatDot,
+      );
+      if (state.showWebChatDot && webChatModeTabTitle)
+        paperChatTabBtn.title = webChatModeTabTitle;
+      for (const tab of [paperChatTabBtn, libraryChatTabBtn]) {
+        tab.disabled = state.disabled;
+        if (state.disabled) tab.setAttribute("aria-disabled", "true");
+        else tab.removeAttribute("aria-disabled");
+      }
+    }
+    if (modeSwitch) {
+      const webChatSite = state.showWebChatDot ? webChatModeChipLabel : "";
+      syncSidebarModeSwitch(modeSwitch, {
+        activeTab: state.activeTab,
+        paperLabel: webChatSite || paperLabel,
+        libraryLabel: t(state.libraryTabLabel),
+        disabled: state.disabled,
+        paperTitle: webChatSite ? webChatModeTabTitle : "",
+      });
+    }
+    // The Task progress row follows the conversation and mode shown.
+    syncTaskProgressPanel(body);
+  };
   const syncConversationIdentity = () => {
+    if (
+      item &&
+      !canCommitPanelConversation(body, item, "sync-conversation-identity")
+    ) {
+      return;
+    }
+    const previousConversationKey = conversationKey;
     conversationKey = item ? getConversationKey(item) : null;
+    activeContextPanels.set(body, () => item);
+    void retainClaudeRuntimeForBody(body, item);
+    if ((body as HTMLElement).dataset?.standalone === "true") {
+      activeContextPanelRawItems.set(body, item || null);
+    }
     panelRoot.dataset.itemId =
       Number.isFinite(conversationKey) && (conversationKey as number) > 0
         ? `${conversationKey}`
         : "";
     const libraryID = getCurrentLibraryID();
     panelRoot.dataset.libraryId = libraryID > 0 ? `${libraryID}` : "";
-    panelRoot.dataset.conversationKind = item ? "paper" : "";
-    const currentBasePaperItemID = Number(
-      resolveCurrentPaperBaseItem()?.id || 0,
-    );
+    const mode: "global" | "paper" | null = item
+      ? resolveDisplayConversationKind(item)
+      : null;
+    panelRoot.dataset.conversationKind = mode || "";
+    currentConversationSystem = resolvePreferredConversationSystem({
+      item,
+      preferredSystem: currentConversationSystem,
+      surface: selectionSurface(),
+    });
+    panelRoot.dataset.conversationSystem = currentConversationSystem;
+    syncQueuedFollowUpRegistration();
+    const currentBasePaperItemID =
+      mode === "paper" ? Number(resolveCurrentPaperBaseItem()?.id || 0) : 0;
     panelRoot.dataset.basePaperItemId =
       Number.isFinite(currentBasePaperItemID) && currentBasePaperItemID > 0
         ? `${Math.floor(currentBasePaperItemID)}`
@@ -475,29 +2063,285 @@ export function setupHandlers(
     if (
       item &&
       libraryID > 0 &&
-      Number.isFinite(conversationKey) &&
-      (conversationKey as number) > 0 &&
-      Number.isFinite(currentBasePaperItemID) &&
-      currentBasePaperItemID > 0
+      mode &&
+      // A side chat's ephemeral conversation is never remembered.
+      !isEphemeralConversationKey(Number(conversationKey))
     ) {
-      const normalizedConversationKey = Math.floor(conversationKey as number);
-      const paperStateKey = buildPaperStateKey(
-        libraryID,
-        Math.floor(currentBasePaperItemID),
-      );
-      activePaperConversationByPaper.set(
-        paperStateKey,
-        normalizedConversationKey,
-      );
-      setLastUsedPaperConversationKey(
-        libraryID,
-        Math.floor(currentBasePaperItemID),
-        normalizedConversationKey,
-      );
+      // Each runtime writes a different set here: a runtime on the external
+      // turn host (Claude Code, Antigravity) only the mode; Codex and
+      // upstream also the library chat (map and pref) and the paper chat
+      // (map only). All of it goes to this panel's own surface: the
+      // standalone window's writes stay in its own slots.
+      const surface = selectionSurface();
+      const runtimeSystem = getRuntimeConversationSystem();
+      // A selection without a paper (a standalone note, a file the plugin
+      // cannot read, a sync item) opens Library chat by itself, not by the
+      // user's choice: the mode the next paper opens in stays as it was.
+      const modeIsChosen = !isPaperlessSelection(resolveLiveRawPanelItem());
+      const rememberChosenMode = (system: ConversationSystem) => {
+        if (modeIsChosen) rememberMode(system, libraryID, mode, { surface });
+      };
+      if (runtimeSystem && usesExternalTurnHost(runtimeSystem)) {
+        rememberChosenMode(runtimeSystem);
+      } else if (isCodexConversationSystem()) {
+        rememberChosenMode("codex");
+        if (mode === "global") {
+          remember(
+            { system: "codex", libraryID, kind: "global", surface },
+            item.id,
+          );
+        } else if (
+          Number.isFinite(conversationKey) &&
+          (conversationKey as number) > 0 &&
+          Number.isFinite(currentBasePaperItemID) &&
+          currentBasePaperItemID > 0
+        ) {
+          remember(
+            {
+              system: "codex",
+              libraryID,
+              kind: "paper",
+              paperItemID: Math.floor(currentBasePaperItemID),
+              surface,
+            },
+            Math.floor(conversationKey as number),
+            { persist: false },
+          );
+        }
+      } else {
+        rememberChosenMode("upstream");
+        if (mode === "global") {
+          remember(
+            { system: "upstream", libraryID, kind: "global", surface },
+            item.id,
+          );
+        } else if (
+          Number.isFinite(conversationKey) &&
+          (conversationKey as number) > 0 &&
+          Number.isFinite(currentBasePaperItemID) &&
+          currentBasePaperItemID > 0
+        ) {
+          // A sidebar panel back in Paper chat releases the sidebar's library
+          // lock. The window (and its side chat) has no lock and must not
+          // release the sidebar's.
+          if (surface === "embedded") {
+            const lockedGlobalKey = getLockedGlobalConversationKey(libraryID);
+            if (lockedGlobalKey !== null) {
+              setLockedGlobalConversationKey(libraryID, null);
+              removeAutoLockedGlobalConversationKey(lockedGlobalKey);
+            }
+          }
+          remember(
+            {
+              system: "upstream",
+              libraryID,
+              kind: "paper",
+              paperItemID: Math.floor(currentBasePaperItemID),
+              surface,
+            },
+            Math.floor(conversationKey as number),
+            { persist: false },
+          );
+        }
+      }
+    }
+    syncRequestUiForCurrentConversation();
+    if (historyModeIndicator) {
+      // Keep historyModeIndicator (which is the clock history button) accessible.
+      // Its label is static "Conversation history" — no text update needed.
+    }
+    syncChatModeTabs();
+    if (inputBox) {
+      inputBox.placeholder =
+        mode === "global"
+          ? t("Ask anything... Type / for actions, @ to add papers")
+          : t("Ask about this paper... Type / for actions, @ to add papers");
+    }
+    updateRuntimeModeButton();
+    updateRuntimeSwitchControls();
+    if (
+      item &&
+      previousConversationKey &&
+      conversationKey &&
+      conversationKey !== previousConversationKey &&
+      !isEphemeralConversationKey(Number(conversationKey))
+    ) {
+      try {
+        hooks?.onConversationIdentityChanged?.(item, conversationKey);
+      } catch (err) {
+        ztoolkit.log("LLM: conversation identity hook failed", err);
+      }
     }
   };
   syncConversationIdentity();
+  if (getConversationSystem() === "claude_code") {
+    warmClaudeModeCaches();
+  }
 
+  // Keep the agent mode toggle in sync when the preference is changed in the
+  // Preferences window (which runs in a separate window context).
+  let cleanupPrefObservers: (() => void) | null = null;
+  let cleanupMineruPaperSourceObservers: (() => void) | null = null;
+  let cleanupClaudeFastModeReports: (() => void) | null = null;
+  let cleanupModelCapabilitySubscription: (() => void) | null = null;
+  let cleanupModelProviderSync: (() => void) | null = null;
+  let codexDirectController: CodexDirectModelReasoningController | null = null;
+  {
+    const agentPrefKey = `${config.prefsPrefix}.enableAgentMode`;
+    const claudeModePrefKey = `${config.prefsPrefix}.enableClaudeCodeMode`;
+    const codexModePrefKey = `${config.prefsPrefix}.enableCodexAppServerMode`;
+    const permissionPrefObservers: Array<{
+      key: string;
+      system: ConversationSystem;
+    }> = [
+      {
+        key: `${config.prefsPrefix}.originalAgentPermissionMode`,
+        system: "upstream",
+      },
+      {
+        key: `${config.prefsPrefix}.claudeCodePermissionMode`,
+        system: "claude_code",
+      },
+      {
+        key: `${config.prefsPrefix}.agentBackendBridgeUrl`,
+        system: "claude_code",
+      },
+      {
+        key: `${config.prefsPrefix}.claudeCodeBridgeMode`,
+        system: "claude_code",
+      },
+      {
+        key: `${config.prefsPrefix}.agentClaudeConfigSource`,
+        system: "claude_code",
+      },
+      {
+        key: `${config.prefsPrefix}.codexAppServerPermissionState`,
+        system: "codex",
+      },
+      {
+        key: `${config.prefsPrefix}.codexAppServerPath`,
+        system: "codex",
+      },
+      {
+        key: `${config.prefsPrefix}.codexHome`,
+        system: "codex",
+      },
+    ];
+    let agentObserverId: symbol | undefined;
+    let claudeObserverId: symbol | undefined;
+    let codexObserverId: symbol | undefined;
+    const permissionObserverIds: symbol[] = [];
+    const unregister = (observerId: symbol | undefined) => {
+      if (observerId === undefined) return;
+      try {
+        (Zotero as any).Prefs.unregisterObserver(observerId);
+      } catch {
+        void 0;
+      }
+    };
+    cleanupPrefObservers = () => {
+      unregister(agentObserverId);
+      unregister(claudeObserverId);
+      unregister(codexObserverId);
+      for (const observerId of permissionObserverIds.splice(0)) {
+        unregister(observerId);
+      }
+      agentObserverId = undefined;
+      claudeObserverId = undefined;
+      codexObserverId = undefined;
+    };
+    const isPanelUnavailable = () =>
+      !(body as Element).isConnected ||
+      body.ownerDocument?.defaultView?.closed === true;
+    // A follower window's panel stays on its chat when that chat's runtime
+    // is turned off: the window closes (standaloneWindow.ts).
+    const leaveTurnedOffRuntime = () => {
+      if (isTornSurface(selectionSurface())) return;
+      void switchConversationSystem("upstream");
+    };
+    const onAgentPrefChange = () => {
+      if (isPanelUnavailable()) {
+        cleanupPrefObservers?.();
+        return;
+      }
+      updateRuntimeModeButton();
+    };
+    const onClaudeModePrefChange = () => {
+      if (isPanelUnavailable()) {
+        cleanupPrefObservers?.();
+        return;
+      }
+      if (!getClaudeCodeModeEnabled()) {
+        void releaseClaudeRuntimeForBody(body);
+        void initAgentSubsystem()
+          .then((coreRuntime) => invalidateAllClaudeHotRuntimes(coreRuntime))
+          .catch((err: unknown) => {
+            appLogger.warn(
+              "LLM: Failed to invalidate all Claude hot runtimes",
+              err,
+            );
+          });
+        demoteConversationSystemOnEverySurface("claude_code");
+        if (isClaudeConversationSystem()) {
+          leaveTurnedOffRuntime();
+          return;
+        }
+      }
+      updateRuntimeSwitchControls();
+    };
+    const onCodexModePrefChange = () => {
+      if (isPanelUnavailable()) {
+        cleanupPrefObservers?.();
+        return;
+      }
+      if (!isCodexAppServerModeEnabled()) {
+        demoteConversationSystemOnEverySurface("codex");
+        if (isCodexConversationSystem()) {
+          leaveTurnedOffRuntime();
+          return;
+        }
+      }
+      updateRuntimeSwitchControls();
+      updateRuntimeModeButton();
+    };
+    try {
+      agentObserverId = (Zotero as any).Prefs.registerObserver(
+        agentPrefKey,
+        onAgentPrefChange,
+        true,
+      );
+      claudeObserverId = (Zotero as any).Prefs.registerObserver(
+        claudeModePrefKey,
+        onClaudeModePrefChange,
+        true,
+      );
+      codexObserverId = (Zotero as any).Prefs.registerObserver(
+        codexModePrefKey,
+        onCodexModePrefChange,
+        true,
+      );
+      for (const observer of permissionPrefObservers) {
+        permissionObserverIds.push(
+          (Zotero as any).Prefs.registerObserver(
+            observer.key,
+            () => {
+              if (isPanelUnavailable()) {
+                cleanupPrefObservers?.();
+                return;
+              }
+              if (getConversationSystem() !== observer.system) return;
+              void syncFooterPermissionControl();
+            },
+            true,
+          ),
+        );
+      }
+    } catch {
+      // Zotero.Prefs.registerObserver not available – no live sync
+    }
+  }
+
+  let activeEditSession: EditLatestTurnMarker | null = null;
   let attachmentGcTimer: number | null = null;
   const scheduleAttachmentGc = (delayMs = 5_000) => {
     const win = body.ownerDocument?.defaultView;
@@ -515,7 +2359,7 @@ export function setupHandlers(
       attachmentGcTimer = null;
       void collectAndDeleteUnreferencedBlobs(ATTACHMENT_GC_MIN_AGE_MS).catch(
         (err) => {
-          ztoolkit.log("LLM: Attachment GC failed", err);
+          appLogger.warn("LLM: Attachment GC failed", err);
         },
       );
     };
@@ -533,109 +2377,66 @@ export function setupHandlers(
     persistChatScrollSnapshot(item, chatBox);
   };
 
-  const isChatViewportVisible = (box: HTMLDivElement): boolean => {
-    return box.clientHeight > 0 && box.getClientRects().length > 0;
-  };
+  const cleanupChatScroll = chatBox
+    ? bindChatScrollLifecycle(
+        chatBox,
+        () => (item ? getConversationKey(item) : null),
+        noteQuoteValidationUserActivity,
+      )
+    : () => {};
 
-  type ChatBoxViewportState = {
-    width: number;
-    height: number;
-    maxScrollTop: number;
-    scrollTop: number;
-    nearBottom: boolean;
-  };
-  const buildChatBoxViewportState = (): ChatBoxViewportState | null => {
-    if (!chatBox) return null;
-    if (!isChatViewportVisible(chatBox)) return null;
-    const width = Math.max(0, Math.round(chatBox.clientWidth));
-    const height = Math.max(0, Math.round(chatBox.clientHeight));
-    const maxScrollTop = Math.max(
-      0,
-      chatBox.scrollHeight - chatBox.clientHeight,
+  // A reader within one viewport of the top of a long conversation gets the
+  // window of messages before it. Messages still waiting to be drawn come
+  // first: the top of the box is not yet the top of the loaded list.
+  if (chatBox) {
+    const loadEarlierNearTop = () => {
+      if (!item || chatBox.scrollTop > chatBox.clientHeight) return;
+      if (getPendingChatRender(chatBox)) return;
+      void loadEarlierConversationMessages(body, item);
+    };
+    chatBox.addEventListener("scroll", loadEarlierNearTop, { passive: true });
+    panelLifecycle.add(() =>
+      chatBox.removeEventListener("scroll", loadEarlierNearTop),
     );
-    const scrollTop = Math.max(0, Math.min(maxScrollTop, chatBox.scrollTop));
-    const nearBottom = maxScrollTop - scrollTop <= AUTO_SCROLL_BOTTOM_THRESHOLD;
-    return {
-      width,
-      height,
-      maxScrollTop,
-      scrollTop,
-      nearBottom,
-    };
-  };
-  let chatBoxViewportState = buildChatBoxViewportState();
-  const captureChatBoxViewportState = () => {
-    chatBoxViewportState = buildChatBoxViewportState();
-  };
-  const bodyWithOlderChatBackfill = body as Element & {
-    __llmOlderChatBackfillPending?: boolean;
-  };
-  const scheduleOlderChatBackfill = () => {
-    if (!item || !chatBox) return;
-    if (bodyWithOlderChatBackfill.__llmOlderChatBackfillPending) return;
-    bodyWithOlderChatBackfill.__llmOlderChatBackfillPending = true;
-    const win = body.ownerDocument?.defaultView;
-    const run = () => {
-      bodyWithOlderChatBackfill.__llmOlderChatBackfillPending = false;
-      if (!chatBox.isConnected) return;
-      const currentItem = activeContextPanels.get(body)?.() ?? item;
-      if (!currentItem) return;
-      expandOlderChatHistory(body, currentItem);
-    };
-    if (win) {
-      win.setTimeout(run, 0);
-    } else {
-      setTimeout(run, 0);
-    }
-  };
+  }
 
-  if (item && chatBox) {
-    const persistScroll = () => {
-      if (!item) return;
-      if (!chatBox.childElementCount) return;
-      if (!isChatViewportVisible(chatBox)) return;
-      const currentWidth = Math.max(0, Math.round(chatBox.clientWidth));
-      const currentHeight = Math.max(0, Math.round(chatBox.clientHeight));
-      const previousViewport = chatBoxViewportState;
-      let viewportResized = false;
-      if (previousViewport) {
-        viewportResized =
-          currentWidth !== previousViewport.width ||
-          currentHeight !== previousViewport.height;
-      }
-      // Ignore resize-induced scroll events so the last pre-resize viewport
-      // state remains available for relative-position restoration.
-      if (viewportResized) return;
-      // Skip persistence when scroll was caused by our own programmatic
-      // scrollTop writes or by layout mutations (e.g. button relayout
-      // changing the flex-sized chat area).
-      if (isScrollUpdateSuspended()) {
-        captureChatBoxViewportState();
-        return;
-      }
-      const renderedStartIndex = Math.max(
-        0,
-        Number(chatBox.dataset.renderedStartIndex || 0) || 0,
-      );
-      if (
-        shouldBackfillOlderChatMessages({
-          renderedStartIndex,
-          scrollTop: chatBox.scrollTop,
-        })
-      ) {
-        captureChatBoxViewportState();
-        scheduleOlderChatBackfill();
-        return;
-      }
-      persistChatScrollSnapshot(item, chatBox);
-      captureChatBoxViewportState();
-    };
-    chatBox.addEventListener("scroll", persistScroll, { passive: true });
+  const latestButton =
+    body.querySelector<HTMLButtonElement>("#llm-chat-latest");
+  if (chatBox && latestButton) {
+    panelLifecycle.add(
+      bindChatLatestButton({
+        button: latestButton,
+        chatBox,
+        getConversationKey: () => (item ? getConversationKey(item) : null),
+        onJumpToLatest: () => {
+          if (item) requestChatScrollFollowBottom(body, item, chatBox);
+        },
+      }),
+    );
+  }
+
+  const floatingPanel = body.querySelector<HTMLElement>("#llm-main");
+  const floatingShortcuts = body.querySelector<HTMLElement>("#llm-shortcuts");
+  const floatingComposer = floatingPanel?.querySelector<HTMLElement>(
+    ":scope > .llm-input-section",
+  );
+  if (floatingPanel && floatingShortcuts && floatingComposer) {
+    panelLifecycle.add(
+      bindFloatingComposer({
+        panel: floatingPanel,
+        shortcuts: floatingShortcuts,
+        composer: floatingComposer,
+      }),
+    );
   }
 
   // Capture scroll before click/focus interactions that may trigger a panel
   // re-render, so restore uses the most recent user position.
   body.addEventListener("pointerdown", persistCurrentChatScrollSnapshot, true);
+  const handleQuoteValidationUserActivity = () => {
+    noteQuoteValidationUserActivity();
+  };
+  body.addEventListener("pointerdown", handleQuoteValidationUserActivity, true);
   // NOTE: We intentionally do NOT persist on "focusin" because focusin fires
   // AFTER focus() has already caused a potential scroll adjustment in Gecko.
   // Persisting at that point overwrites the correct pre-interaction snapshot
@@ -643,22 +2444,24 @@ export function setupHandlers(
   // handler on chatBox already keeps the snapshot up to date for programmatic
   // scroll changes.
 
+  const menus = createMenuRegistry();
   const closeResponseMenu = () => {
     if (responseMenu) responseMenu.style.display = "none";
-    setResponseMenuTarget(null);
+    setResponseMenuTarget(body, null);
   };
   const closePromptMenu = () => {
     if (promptMenu) promptMenu.style.display = "none";
-    setPromptMenuTarget(null);
+    setPromptMenuTarget(body, null);
   };
-  let historyRowMenuTarget: {
-    conversationKey: number;
-  } | null = null;
+  const closeExportMenu = () => {
+    if (exportMenu) exportMenu.style.display = "none";
+  };
+  let resetHistorySearchState = () => {};
   const closeHistoryRowMenu = () => {
     if (historyRowMenu) historyRowMenu.style.display = "none";
-    historyRowMenuTarget = null;
   };
   const closeHistoryNewMenu = () => {
+    if (historyNewMenu) historyNewMenu.style.display = "none";
     if (historyNewBtn) {
       historyNewBtn.setAttribute("aria-expanded", "false");
     }
@@ -669,445 +2472,172 @@ export function setupHandlers(
     if (historyToggleBtn) {
       historyToggleBtn.setAttribute("aria-expanded", "false");
     }
-    paperHistoryLoadSeq += 1;
-    latestPaperHistoryEntries = [];
-    historySearchLoadSeq += 1;
-    historySearchQuery = "";
-    historySearchExpanded = false;
-    historySearchDocumentCache.clear();
-    historySearchDocumentTasks.clear();
+    resetHistorySearchState();
     closeHistoryRowMenu();
   };
-  const closeAddMenu = () => {
-    addMenuActiveIndex = -1;
-    if (addMenu) {
-      Array.from(addMenu.querySelectorAll(".llm-action-picker-item")).forEach(
-        (el) => (el as HTMLButtonElement).removeAttribute("aria-selected"),
-      );
-    }
-    setFloatingMenuOpen(addMenu, ADD_MENU_OPEN_CLASS, false);
+  let closeSlashMenu = () => {
+    setFloatingMenuOpen(slashMenu, SLASH_MENU_OPEN_CLASS, false);
     if (uploadBtn) {
       uploadBtn.setAttribute("aria-expanded", "false");
     }
   };
+  let openModelMenu = () => {};
+  let closeModelMenu = () => {
+    setFloatingMenuOpen(modelMenu, MODEL_MENU_OPEN_CLASS, false);
+  };
+  {
+    const controller = attachFooterPermissionControl({
+      body,
+      control: permissionControl,
+      button: permissionButton,
+      menu: permissionMenu,
+      getConversationSystem,
+      getRuntimeMode: getCurrentRuntimeMode,
+      onWarning: (message) => {
+        if (status) setStatus(status, message, "warning");
+      },
+    });
+    syncFooterPermissionControl = controller.sync;
+    disposeFooterPermissionControl = controller.dispose;
+    void syncFooterPermissionControl();
+  }
   const isHistoryMenuOpen = () =>
     Boolean(historyMenu && historyMenu.style.display !== "none");
+  const isHistoryNewMenuOpen = () =>
+    Boolean(historyNewMenu && historyNewMenu.style.display !== "none");
   const closeRetryModelMenu = () => {
     setFloatingMenuOpen(retryModelMenu, RETRY_MODEL_MENU_OPEN_CLASS, false);
   };
+  menus.register("response", closeResponseMenu);
+  menus.register("prompt", closePromptMenu);
+  menus.register("export", closeExportMenu);
+  menus.register("historyRow", closeHistoryRowMenu);
+  menus.register("historyNew", closeHistoryNewMenu, isHistoryNewMenuOpen);
+  menus.register("history", closeHistoryMenu, isHistoryMenuOpen);
+  menus.register("slash", closeSlashMenu);
+  menus.register("model", closeModelMenu);
+  menus.register("retryModel", closeRetryModelMenu);
 
-  // Show floating "Quote" action when selecting assistant response text.
-  // Keep one quote instance per panel and proactively clean stale DOM buttons.
-  const popupHost = panelRoot as HTMLDivElement & {
-    __llmSelectionPopupCleanup?: () => void;
-  };
-  panelRoot
-    .querySelectorAll(".llm-assistant-selection-action")
-    .forEach((node: Element) => node.remove());
-  if (popupHost.__llmSelectionPopupCleanup) {
-    popupHost.__llmSelectionPopupCleanup();
-    delete popupHost.__llmSelectionPopupCleanup;
-  }
-  const selectionPopup = createElement(
-    panelDoc,
-    "button",
-    "llm-shortcut-btn llm-assistant-selection-action",
-    {
-      type: "button",
-      textContent: "❞ Quote",
-      title: "Quote selected text",
+  // The Stacked header's More menu; its items click the Task progress, Open
+  // in window, Settings, Export and Delete buttons, so their handlers stay
+  // the only ones.
+  const headerMoreMenuController = attachHeaderMoreMenuController({
+    body,
+    panelDoc: body.ownerDocument,
+    moreBtn: headerMoreBtn,
+    menu: headerMoreMenu,
+    taskProgressBtn: taskProgressToggleBtn,
+    popoutBtn,
+    settingsBtn,
+    exportBtn,
+    clearBtn,
+    closeOtherMenus: () => {
+      menus.closeMany([
+        "slash",
+        "retryModel",
+        "model",
+        "response",
+        "prompt",
+        "export",
+        "historyNew",
+        "history",
+      ]);
     },
-  ) as HTMLButtonElement;
-  panelRoot.appendChild(selectionPopup);
-  let selectionPopupText = "";
-  let selectionDragStartBubble: HTMLElement | null = null;
-
-  const showSelectionPopup = () => {
-    if (!selectionPopup.classList.contains("is-visible")) {
-      selectionPopup.classList.add("is-visible");
-    }
-  };
-  const hideSelectionPopup = () => {
-    selectionPopup.classList.remove("is-visible");
-    selectionPopupText = "";
-  };
-
-  const findAssistantBubbleFromSelection = (): HTMLElement | null => {
-    if (!chatBox || !panelWin) return null;
-    const selection = panelWin.getSelection?.();
-    if (!selection || selection.isCollapsed || selection.rangeCount === 0) {
-      return null;
-    }
-    const anchorEl = isElementNode(selection.anchorNode)
-      ? selection.anchorNode
-      : selection.anchorNode?.parentElement || null;
-    const focusEl = isElementNode(selection.focusNode)
-      ? selection.focusNode
-      : selection.focusNode?.parentElement || null;
-    if (!anchorEl || !focusEl) return null;
-    const bubbleA = anchorEl.closest(".llm-bubble.assistant");
-    const bubbleB = focusEl.closest(".llm-bubble.assistant");
-    if (!bubbleA || !bubbleB || bubbleA !== bubbleB) return null;
-    if (!chatBox.contains(bubbleA)) return null;
-    return bubbleA as HTMLElement;
-  };
-
-  const updateSelectionPopup = (bubble?: HTMLElement | null) => {
-    if (
-      !panelWin ||
-      !chatBox ||
-      !panelRoot.isConnected ||
-      panelRoot.getClientRects().length === 0
-    ) {
-      hideSelectionPopup();
-      return;
-    }
-    const targetBubble = bubble || findAssistantBubbleFromSelection();
-    if (!targetBubble) {
-      hideSelectionPopup();
-      return;
-    }
-    const selected = sanitizeText(
-      getSelectedTextWithinBubble(panelDoc, targetBubble),
-    ).trim();
-    if (!selected) {
-      hideSelectionPopup();
-      return;
-    }
-    selectionPopupText = selected;
-    const selection = panelWin.getSelection?.();
-    if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
-      hideSelectionPopup();
-      return;
-    }
-    const range = selection.getRangeAt(0);
-    let rect = range.getBoundingClientRect();
-    const rects = range.getClientRects();
-    const anchorRect =
-      rects && rects.length > 0
-        ? rects[rects.length - 1] || rects[0] || rect
-        : rect;
-    // Prefer the selection focus endpoint (where mouse-up happened),
-    // so the popup appears near the "last selected" text.
-    let focusRect: DOMRect | null = null;
-    try {
-      const focusNode = selection.focusNode;
-      if (focusNode) {
-        const focusRange = panelDoc.createRange();
-        focusRange.setStart(focusNode, selection.focusOffset);
-        focusRange.setEnd(focusNode, selection.focusOffset);
-        let fr = focusRange.getBoundingClientRect();
-        const frs = focusRange.getClientRects();
-        if ((!fr.width || !fr.height) && frs && frs.length > 0) {
-          const first = frs[0];
-          if (first) fr = first;
-        }
-        if (fr.width || fr.height) {
-          focusRect = fr;
-        }
-      }
-    } catch (_err) {
-      void _err;
-    }
-    const positionRect = focusRect || anchorRect || rect;
-    if ((!rect.width || !rect.height) && anchorRect) {
-      rect = anchorRect;
-    }
-    if (!rect.width && !rect.height) {
-      hideSelectionPopup();
-      return;
-    }
-    const panelRect = panelRoot.getBoundingClientRect();
-    const chatRect = chatBox.getBoundingClientRect();
-    const popupRect = selectionPopup.getBoundingClientRect();
-    const margin = 8;
-    const hostLeft = chatRect.left - panelRect.left;
-    const hostTop = chatRect.top - panelRect.top;
-    const hostRight = hostLeft + chatRect.width;
-    const hostBottom = hostTop + chatRect.height;
-    // Anchor to focus endpoint (last selected text) for natural placement.
-    const focusX = positionRect.right - panelRect.left;
-    const focusTop = positionRect.top - panelRect.top;
-    const focusBottom = positionRect.bottom - panelRect.top;
-    let left = focusX + 8;
-    let top = focusTop - popupRect.height - 10;
-    if (top < hostTop + margin) top = rect.bottom - panelRect.top + 10;
-    if (top < hostTop + margin) top = focusBottom + 10;
-    if (left > hostRight - popupRect.width - margin) {
-      left = focusX - popupRect.width - 8;
-    }
-    left = clampNumber(
-      left,
-      hostLeft + margin,
-      hostRight - popupRect.width - margin,
-    );
-    top = clampNumber(
-      top,
-      hostTop + margin,
-      hostBottom - popupRect.height - margin,
-    );
-    selectionPopup.style.left = `${Math.round(left)}px`;
-    selectionPopup.style.top = `${Math.round(top)}px`;
-    showSelectionPopup();
-  };
-
-  const quoteSelectedAssistantText = () => {
-    if (!item) {
-      hideSelectionPopup();
-      return;
-    }
-    let selected = sanitizeText(selectionPopupText).trim();
-    if (!selected) {
-      const targetBubble = findAssistantBubbleFromSelection();
-      if (targetBubble) {
-        selected = sanitizeText(
-          getSelectedTextWithinBubble(panelDoc, targetBubble),
-        ).trim();
-      }
-    }
-    if (!selected) {
-      hideSelectionPopup();
-      if (status) setStatus(status, t("No assistant text selected"), "error");
-      return;
-    }
-    let added = false;
-    const activeItemId = getTextContextConversationKey();
-    if (!activeItemId) {
-      hideSelectionPopup();
-      return;
-    }
-    runWithChatScrollGuard(() => {
-      added = addSelectedTextContext(body, activeItemId, selected, {
-        successStatusText: "Selected response text included",
-        focusInput: false,
-        source: "model",
-      });
-    });
-    if (added) {
-      updateSelectedTextPreviewPreservingScroll();
-    }
-    hideSelectionPopup();
-    if (added) {
-      inputBox.focus({ preventScroll: true });
-    }
-  };
-
-  const onPanelMouseUp = (e: Event) => {
-    if (!panelWin) return;
-    if (!panelRoot.isConnected) {
-      disposeSelectionPopup();
-      return;
-    }
-    const me = e as MouseEvent;
-    if (typeof me.button === "number" && me.button !== 0) {
-      selectionDragStartBubble = null;
-      hideSelectionPopup();
-      return;
-    }
-    const target = e.target as Element | null;
-    const targetInsidePanel = Boolean(target && panelRoot.contains(target));
-    if (!targetInsidePanel && !selectionDragStartBubble) {
-      hideSelectionPopup();
-      return;
-    }
-    const bubble = target?.closest(
-      ".llm-bubble.assistant",
-    ) as HTMLElement | null;
-    const fallbackBubble = bubble || selectionDragStartBubble;
-    selectionDragStartBubble = null;
-    panelWin.setTimeout(() => updateSelectionPopup(fallbackBubble), 0);
-  };
-  const onDocKeyUp = () => {
-    if (!panelRoot.isConnected) {
-      disposeSelectionPopup();
-      return;
-    }
-    panelWin?.setTimeout(() => updateSelectionPopup(), 0);
-  };
-  const onPanelPointerDown = (e: Event) => {
-    const target = e.target as Node | null;
-    if (target && selectionPopup.contains(target)) return;
-    const targetEl = target as Element | null;
-    selectionDragStartBubble =
-      (targetEl?.closest(".llm-bubble.assistant") as HTMLElement | null) ||
-      null;
-    hideSelectionPopup();
-  };
-  const onChatScrollHide = () => hideSelectionPopup();
-  const onChatContextMenu = () => hideSelectionPopup();
-
-  let selectionPopupHandled = false;
-  const triggerSelectionPopupAction = (e: Event) => {
-    if (selectionPopupHandled) return;
-    selectionPopupHandled = true;
-    e.preventDefault();
-    e.stopPropagation();
-    quoteSelectedAssistantText();
-    panelWin?.setTimeout(() => {
-      selectionPopupHandled = false;
-    }, 0);
-  };
-  const isPrimarySelectionPopupEvent = (e: Event): boolean => {
-    const maybeMouse = e as MouseEvent;
-    return typeof maybeMouse.button !== "number" || maybeMouse.button === 0;
-  };
-  selectionPopup.addEventListener("pointerdown", (e: Event) => {
-    if (!isPrimarySelectionPopupEvent(e)) return;
-    triggerSelectionPopupAction(e);
   });
-  selectionPopup.addEventListener("mousedown", (e: Event) => {
-    if (!isPrimarySelectionPopupEvent(e)) return;
-    triggerSelectionPopupAction(e);
-  });
-  selectionPopup.addEventListener("click", triggerSelectionPopupAction);
-  selectionPopup.addEventListener("command", triggerSelectionPopupAction);
-  selectionPopup.addEventListener("contextmenu", (e: Event) => {
-    e.preventDefault();
-    e.stopPropagation();
-    hideSelectionPopup();
+  panelLifecycle.add(headerMoreMenuController.dispose);
+
+  const handlerContext: SetupHandlersContext = {
+    body,
+    refs: panelRefs,
+    getItem: () => item,
+    getConversationKey,
+    setStatusMessage: (message, level) => {
+      if (status) setStatus(status, message, level);
+    },
+    refreshChatPreservingScroll: () => refreshChatPreservingScroll(),
+    refreshGlobalHistoryHeader: () => refreshGlobalHistoryHeader(),
+    logError: (message, ...args) => {
+      appLogger.debug(message, ...args);
+    },
+  };
+
+  attachAssistantSelectionPopup({
+    body: handlerContext.body,
+    panelRoot,
+    panelDoc,
+    panelWin,
+    chatBox,
+    inputBox,
+    status,
+    getItem: handlerContext.getItem,
+    getTextContextConversationKey,
+    runWithChatScrollGuard: (fn) => runWithChatScrollGuard(fn),
+    updateSelectedTextPreviewPreservingScroll: () =>
+      updateSelectedTextPreviewPreservingScroll(),
+    isElementNode,
   });
 
-  panelDoc.addEventListener("mouseup", onPanelMouseUp, true);
-  panelDoc.addEventListener("keyup", onDocKeyUp, true);
-  panelRoot.addEventListener("pointerdown", onPanelPointerDown, true);
-  chatBox?.addEventListener("scroll", onChatScrollHide, { passive: true });
-  chatBox?.addEventListener("contextmenu", onChatContextMenu, true);
-  panelWin?.addEventListener("resize", onChatScrollHide, { passive: true });
-
-  const disposeSelectionPopup = () => {
-    panelDoc.removeEventListener("mouseup", onPanelMouseUp, true);
-    panelDoc.removeEventListener("keyup", onDocKeyUp, true);
-    panelRoot.removeEventListener("pointerdown", onPanelPointerDown, true);
-    chatBox?.removeEventListener("scroll", onChatScrollHide);
-    chatBox?.removeEventListener("contextmenu", onChatContextMenu, true);
-    panelWin?.removeEventListener("resize", onChatScrollHide);
-    selectionPopup.remove();
-    if (popupHost.__llmSelectionPopupCleanup === disposeSelectionPopup) {
-      delete popupHost.__llmSelectionPopupCleanup;
-    }
-  };
-  popupHost.__llmSelectionPopupCleanup = disposeSelectionPopup;
-
-  if (responseMenu && responseMenuCopyBtn) {
-    if (!responseMenu.dataset.listenerAttached) {
-      responseMenu.dataset.listenerAttached = "true";
-      // Stop propagation for both pointer and mouse events so that the
-      // document-level dismiss handler cannot race with button clicks.
-      responseMenu.addEventListener("pointerdown", (e: Event) => {
-        e.stopPropagation();
-      });
-      responseMenu.addEventListener("mousedown", (e: Event) => {
-        e.stopPropagation();
-      });
-      responseMenu.addEventListener("contextmenu", (e: Event) => {
-        e.preventDefault();
-        e.stopPropagation();
-      });
-      responseMenuCopyBtn.addEventListener("click", async (e: Event) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const target = responseMenuTarget;
-        closeResponseMenu();
-        if (!target) return;
-        // Copy both rendered HTML and plain markdown. Uses the selection if
-        // present, otherwise the full response.
-        await copyRenderedMarkdownToClipboard(body, target.contentText);
-        if (status) setStatus(status, t("Copied response"), "ready");
-      });
-      if (responseMenuDeleteBtn) {
-        responseMenuDeleteBtn.addEventListener("click", async (e: Event) => {
-          e.preventDefault();
-          e.stopPropagation();
-          const target = responseMenuTarget;
-          closeResponseMenu();
-          if (!target || !item) return;
-          const conversationKey = Number(target.conversationKey || 0);
-          const userTimestamp = Number(target.userTimestamp || 0);
-          const assistantTimestamp = Number(target.assistantTimestamp || 0);
-          if (
-            !Number.isFinite(conversationKey) ||
-            conversationKey <= 0 ||
-            !Number.isFinite(userTimestamp) ||
-            userTimestamp <= 0 ||
-            !Number.isFinite(assistantTimestamp) ||
-            assistantTimestamp <= 0
-          ) {
-            if (status)
-              setStatus(status, t("No deletable turn found"), "error");
-            return;
-          }
-          await queueTurnDeletion({
-            conversationKey: Math.floor(conversationKey),
-            userTimestamp: Math.floor(userTimestamp),
-            assistantTimestamp: Math.floor(assistantTimestamp),
-          });
-        });
+  attachMenuActionController({
+    body,
+    status,
+    responseMenu,
+    responseMenuCopyBtn,
+    responseMenuNoteBtn,
+    responseMenuForkBtn,
+    responseMenuDeleteBtn,
+    promptMenu,
+    promptMenuForkBtn,
+    promptMenuDeleteBtn,
+    exportMenu,
+    exportMenuCopyBtn,
+    exportMenuNoteBtn,
+    exportBtn,
+    popoutBtn,
+    settingsBtn,
+    preferencesPaneId: PREFERENCES_PANE_ID,
+    getItem: () => item,
+    getResponseMenuTarget: () => getResponseMenuTarget(body),
+    getPromptMenuTarget: () => getPromptMenuTarget(body),
+    getCurrentLibraryID,
+    getConversationSystem,
+    getCurrentRuntimeModeForItem: (targetItem) =>
+      selectedRuntimeModeCache.get(getConversationKey(targetItem)) || null,
+    isGlobalMode,
+    ensureConversationLoaded: (targetItem) =>
+      ensureConversationLoaded(targetItem, { body }),
+    getConversationKey,
+    getHistory: (conversationKey) => chatHistory.get(conversationKey) || [],
+    getWholeHistory: (conversationKey) =>
+      loadWholeConversationHistory(conversationKey, getConversationSystem()),
+    captureOwnership: (operation, targetConversationKey) => {
+      const ownedItem = item;
+      if (
+        !ownedItem ||
+        !requireCurrentPanelOwnership(body, ownedItem, operation) ||
+        (targetConversationKey &&
+          getConversationKey(ownedItem) !== targetConversationKey)
+      ) {
+        return null;
       }
-    }
-  }
-
-  if (promptMenu) {
-    if (!promptMenu.dataset.listenerAttached) {
-      promptMenu.dataset.listenerAttached = "true";
-      promptMenu.addEventListener("pointerdown", (e: Event) => {
-        e.stopPropagation();
-      });
-      promptMenu.addEventListener("mousedown", (e: Event) => {
-        e.stopPropagation();
-      });
-      promptMenu.addEventListener("contextmenu", (e: Event) => {
-        e.preventDefault();
-        e.stopPropagation();
-      });
-      if (promptMenuDeleteBtn) {
-        promptMenuDeleteBtn.addEventListener("click", async (e: Event) => {
-          e.preventDefault();
-          e.stopPropagation();
-          const target = promptMenuTarget;
-          closePromptMenu();
-          if (!target || !item) return;
-          if (
-            !Number.isFinite(target.userTimestamp) ||
-            target.userTimestamp <= 0 ||
-            !Number.isFinite(target.assistantTimestamp) ||
-            target.assistantTimestamp <= 0
-          ) {
-            if (status)
-              setStatus(status, t("No deletable turn found"), "error");
-            return;
-          }
-          await queueTurnDeletion({
-            conversationKey: Math.floor(target.conversationKey),
-            userTimestamp: Math.floor(target.userTimestamp),
-            assistantTimestamp: Math.floor(target.assistantTimestamp),
-          });
-        });
-      }
-    }
-  }
-
-  if (settingsBtn) {
-    settingsBtn.addEventListener("click", (e: Event) => {
-      e.preventDefault();
-      e.stopPropagation();
-      try {
-        closeRetryModelMenu();
-        closeAddMenu();
-        closeResponseMenu();
-        closePromptMenu();
-        closeHistoryNewMenu();
-        closeHistoryMenu();
-        const paneId =
-          settingsBtn.dataset.preferencesPaneId || PREFERENCES_PANE_ID;
-        Zotero.Utilities.Internal.openPreferences(paneId);
-      } catch (error) {
-        ztoolkit.log("LLM: Failed to open plugin preferences", error);
-        if (status) {
-          setStatus(status, t("Could not open plugin settings"), "error");
-        }
-      }
-    });
-  }
+      const lease = capturePanelOperationLease(body);
+      if (!lease) return null;
+      return () =>
+        isPanelOperationLeaseCurrent(lease) &&
+        requireCurrentPanelOwnership(body, ownedItem, `${operation}-commit`);
+    },
+    closeResponseMenu,
+    closePromptMenu,
+    closeExportMenu,
+    closeRetryModelMenu,
+    closeSlashMenu,
+    closeHistoryNewMenu,
+    closeHistoryMenu,
+    queueTurnDeletion: (target) => queueTurnDeletion(target),
+    forkConversationFromTurn: (target) => forkConversationFromTurn(target),
+    logError: (message, error) => {
+      appLogger.debug(message, error);
+    },
+  });
 
   // Clicking non-interactive panel area gives keyboard focus to the panel.
   panelRoot.addEventListener("mousedown", (e: Event) => {
@@ -1124,6 +2654,74 @@ export function setupHandlers(
       panelRoot.focus({ preventScroll: true });
     }
   });
+
+  const { applyResponsiveActionButtonsLayout } = createActionLayoutController({
+    body,
+    panelRoot,
+    actionsRow,
+    actionsLeft,
+    modelBtn,
+    modelSlot,
+    uploadBtn,
+    selectTextBtn,
+    screenshotBtn,
+    sendBtn,
+    cancelBtn,
+    textSizeBtn,
+  });
+  let lastUserContextAlignmentPanelWidth = -1;
+  const getRoundedPanelWidth = () =>
+    Math.ceil(
+      panelRoot.getBoundingClientRect?.().width || panelRoot.clientWidth || 0,
+    );
+  const responsiveLayoutScheduler = createCoalescedFrameScheduler({
+    getWindow: () => body.ownerDocument?.defaultView || null,
+    run: () => {
+      if (!panelRoot.isConnected) return;
+      const panelWidth = getRoundedPanelWidth();
+      if (panelWidth <= 0) return;
+      withScrollGuard(chatBox, conversationKey, () => {
+        applyResponsiveActionButtonsLayout();
+        if (isFloatingMenuOpen(modelMenu) && modelBtn && modelMenu) {
+          if (panelWidth !== lastUserContextAlignmentPanelWidth)
+            refreshOpenModelMenu();
+          else positionModelPicker(modelMenu, modelBtn, { panel: body });
+        }
+        // The runtime systems share the actions row (row 2) with the panel
+        // actions. Independent compresses their gap; Stacked picks a fit
+        // stage for the whole row, from arithmetic and not from a re-layout.
+        const headerRow =
+          headerTop?.querySelector<HTMLElement>(".llm-header-nav-row") ||
+          headerTop;
+        // The button goes with the room that showed it (or with the layout
+        // that showed it): its menu goes too.
+        if (
+          headerMoreMenuController.isOpen() &&
+          !headerMoreBtn?.getBoundingClientRect().width
+        ) {
+          headerMoreMenuController.close();
+        }
+        if (
+          body.ownerDocument?.documentElement?.getAttribute(
+            "data-llm-sidebar-layout",
+          ) === "stacked"
+        ) {
+          updateHeaderFit(headerRow);
+        }
+        if (panelWidth !== lastUserContextAlignmentPanelWidth) {
+          syncUserContextAlignmentWidths(body);
+          lastUserContextAlignmentPanelWidth = panelWidth;
+        }
+      });
+    },
+  });
+  panelLifecycle.add(responsiveLayoutScheduler.dispose);
+  const scheduleResponsiveLayoutSync = () => {
+    responsiveLayoutScheduler.schedule();
+  };
+  const flushResponsiveLayoutSyncNow = () => {
+    responsiveLayoutScheduler.flush();
+  };
 
   const clearSelectedImageState = (itemId: number) =>
     clearSelectedImageState_(pinnedImageKeys, itemId);
@@ -1181,56 +2779,109 @@ export function setupHandlers(
     itemId: number,
     paperContext: PaperContextRef,
   ): PaperContentSourceMode => {
-    // [webchat] Always use PDF content source — webchat sends raw PDF via drag-and-drop
-    if (isWebChatMode()) return "pdf";
     const explicit = getPaperContentSourceOverride(itemId, paperContext);
-    return explicit || (isPaperContextMineru(paperContext) ? "mineru" : "text");
+    // WebChat uploads only genuine PDF attachments. Retained Markdown, HTML,
+    // DOCX, and other text-like contexts must not be coerced into this lane.
+    if (isWebChatMode()) {
+      const attachment = Zotero.Items.get(paperContext.contextItemId);
+      if (isZoteroPdfAttachmentCandidate(attachment)) return "pdf";
+      return (
+        (explicit === "pdf" ? undefined : explicit) ||
+        (paperContext.contentSourceMode === "pdf"
+          ? undefined
+          : paperContext.contentSourceMode) ||
+        (isPaperContextMineru(paperContext) ? "mineru" : "text")
+      );
+    }
+    return (
+      explicit ||
+      paperContext.contentSourceMode ||
+      (isPaperContextMineru(paperContext) ? "mineru" : "text")
+    );
   };
 
-  // getNextContentSourceMode → imported from ./contexts/paperContextState
+  const withResolvedPaperContentSourceMode = (
+    itemId: number,
+    paperContext: PaperContextRef,
+  ): PaperContextRef => ({
+    ...paperContext,
+    contentSourceMode: resolvePaperContentSourceMode(itemId, paperContext),
+  });
 
   // Lightweight sync cache: once checkAndApplyMineruChipStyle confirms MinerU
   // exists on disk, the contextItemId is added here so isPaperContextMineru
   // returns true immediately without waiting for pdfTextCache to be populated.
   const mineruAvailableIds = new Set<number>();
+  const pendingMineruAvailabilityChecks = new Map<number, Promise<void>>();
+  let mineruChipStyleDepsPromise: Promise<{
+    getMineruAvailabilityForAttachmentId: typeof import("../../services/mineru/sync").getMineruAvailabilityForAttachmentId;
+  }> | null = null;
+  const loadMineruChipStyleDeps = () => {
+    if (!mineruChipStyleDepsPromise) {
+      mineruChipStyleDepsPromise = import("../../services/mineru/sync").then(
+        (mineruSync) => ({
+          getMineruAvailabilityForAttachmentId:
+            mineruSync.getMineruAvailabilityForAttachmentId,
+        }),
+      );
+    }
+    return mineruChipStyleDepsPromise;
+  };
 
   const isPaperContextMineru = (paperContext: PaperContextRef): boolean => {
     if (mineruAvailableIds.has(paperContext.contextItemId)) return true;
-    // Check in-memory pdfTextCache (populated after ensurePDFTextCached)
-    const cached = pdfTextCache.get(paperContext.contextItemId);
+    // Check the in-memory paper text (populated after ensurePDFTextCached)
+    const cached = paperTextStore.peek(paperContext.contextItemId);
     if (cached?.sourceType === "mineru") {
       mineruAvailableIds.add(paperContext.contextItemId);
       return true;
     }
     // Cache may not be populated yet — trigger async check and update chip later
-    if (!cached) {
-      void checkAndApplyMineruChipStyle(paperContext.contextItemId);
-    }
+    void checkAndApplyMineruChipStyle(paperContext.contextItemId);
     return false;
   };
 
   const checkAndApplyMineruChipStyle = async (
     contextItemId: number,
   ): Promise<void> => {
-    try {
-      if (mineruAvailableIds.has(contextItemId)) return; // already detected
-      const { hasCachedMineruMd } = await import("./mineruCache");
-      const { isMineruEnabled } = await import("../../utils/mineruConfig");
-      if (!isMineruEnabled()) return;
-      const hasCache = await hasCachedMineruMd(contextItemId);
-      if (!hasCache) return;
-      mineruAvailableIds.add(contextItemId);
-      // MinerU is now available — re-render chips so the default mode flips to "mineru"
-      updatePaperPreviewPreservingScroll();
-    } catch {
-      /* ignore */
-    }
+    if (mineruAvailableIds.has(contextItemId)) return;
+    return getOrCreateKeyedInFlightTask(
+      pendingMineruAvailabilityChecks,
+      contextItemId,
+      async () => {
+        try {
+          if (mineruAvailableIds.has(contextItemId)) return;
+          const { getMineruAvailabilityForAttachmentId } =
+            await loadMineruChipStyleDeps();
+          const availability = await getMineruAvailabilityForAttachmentId(
+            contextItemId,
+            {
+              validateSyncedPackage: false,
+            },
+          );
+          await getMineruStatus(contextItemId);
+          if (availability.status === "missing") return;
+          mineruAvailableIds.add(contextItemId);
+          upgradePaperContextsToMineruForAttachment(contextItemId);
+          // MinerU is now available; re-render chips so the default mode flips.
+          schedulePanelStateRefresh();
+          refreshOpenPaperChipMenu();
+        } catch {
+          /* ignore */
+        }
+      },
+    );
   };
 
   const resolvePaperContextNextSendMode = (
     itemId: number,
     paperContext: PaperContextRef,
   ): PaperContextSendMode => {
+    const forcedMode = resolvePaperContextForcedSendMode(
+      resolvePaperContentSourceMode(itemId, paperContext),
+      isWebChatMode(),
+    );
+    if (forcedMode) return forcedMode;
     const explicitMode = getPaperModeOverride(itemId, paperContext);
     if (explicitMode) return explicitMode;
     const autoLoadedPaperContext =
@@ -1245,20 +2896,49 @@ export function setupHandlers(
     return "retrieval";
   };
 
+  const getManualPaperContextsForItem = (
+    itemId: number,
+    autoLoadedPaperContext: PaperContextRef | null,
+    selectedPaperContexts?: PaperContextRef[],
+  ): PaperContextRef[] => {
+    const fromCache = selectedPaperContexts === undefined;
+    const normalized = normalizePaperContextEntries(
+      fromCache
+        ? selectedPaperContextCache.get(itemId) || []
+        : selectedPaperContexts,
+    );
+    const filtered = filterManualPaperContextsAgainstAutoLoaded(
+      normalized,
+      autoLoadedPaperContext,
+    );
+    if (fromCache && filtered.length !== normalized.length) {
+      if (filtered.length) {
+        selectedPaperContextCache.set(itemId, filtered);
+      } else {
+        selectedPaperContextCache.delete(itemId);
+      }
+    }
+    return filtered;
+  };
+
   const getAllEffectivePaperContexts = (
     currentItem: Zotero.Item,
     selectedPaperContexts?: PaperContextRef[],
   ): PaperContextRef[] => {
-    const selectedPapers =
-      selectedPaperContexts ||
-      normalizePaperContextEntries(
-        selectedPaperContextCache.get(currentItem.id) || [],
-      );
-    const autoLoadedPaperContext = resolveAutoLoadedPaperContext();
+    const autoLoadedPaperContext = isGlobalPortalItem(currentItem)
+      ? null
+      : resolveAutoLoadedPaperContext();
+    const selectedPapers = getManualPaperContextsForItem(
+      currentItem.id,
+      autoLoadedPaperContext,
+      selectedPaperContexts,
+    );
     return normalizePaperContextEntries([
       ...(autoLoadedPaperContext ? [autoLoadedPaperContext] : []),
       ...selectedPapers,
-    ]);
+    ]).map((paperContext) =>
+      withResolvedPaperContentSourceMode(currentItem.id, paperContext),
+    );
   };
 
   const getEffectiveFullTextPaperContexts = (
@@ -1290,20 +2970,31 @@ export function setupHandlers(
     );
   };
 
-  /** [webchat] Check if any paper has PDF content source AND full-text send mode (purple chip). */
-  const hasActivePdfFullTextPapers = (
+  /** [webchat] Resolve PDF chips that are active for the next upload. */
+  const getActiveWebChatPdfPaperContexts = (
     currentItem: Zotero.Item,
     selectedPaperContexts?: PaperContextRef[],
-  ): boolean => {
+  ): PaperContextRef[] => {
     return getAllEffectivePaperContexts(
       currentItem,
       selectedPaperContexts,
-    ).some(
+    ).filter(
       (paperContext) =>
         resolvePaperContentSourceMode(currentItem.id, paperContext) === "pdf" &&
         isPaperContextFullTextMode(
           resolvePaperContextNextSendMode(currentItem.id, paperContext),
         ),
+    );
+  };
+
+  /** [webchat] Check if any paper has PDF content source AND full-text send mode (purple chip). */
+  const hasActivePdfFullTextPapers = (
+    currentItem: Zotero.Item,
+    selectedPaperContexts?: PaperContextRef[],
+  ): boolean => {
+    return (
+      getActiveWebChatPdfPaperContexts(currentItem, selectedPaperContexts)
+        .length > 0
     );
   };
 
@@ -1318,36 +3009,54 @@ export function setupHandlers(
   ) => {
     if (!Number.isFinite(conversationKey) || conversationKey <= 0) return;
     const normalizedKey = Math.floor(conversationKey);
+    const cache = isWebChatModeActive()
+      ? webChatDraftInputCache
+      : draftInputCache;
     if (value) {
-      draftInputCache.set(normalizedKey, value);
+      cache.set(normalizedKey, value);
     } else {
-      draftInputCache.delete(normalizedKey);
+      cache.delete(normalizedKey);
     }
   };
-  const persistDraftInputForCurrentConversation = () => {
-    // Don't persist the edit-mode text as a draft; the real draft was saved in
-    // inlineEditSavedDraft when edit mode was entered.
-    if (!item || !inputBox || inlineEditTarget) return;
+  const persistDraftInputForCurrentConversation = (options?: {
+    resize?: boolean;
+  }) => {
+    // Most programmatic composer updates already persist immediately. Keeping
+    // sizing here makes those paths share the same behavior as typed input.
+    // A conversation switch skips it: the next draft is restored and sized
+    // right after, and measuring here forces an extra layout of the window.
+    if (options?.resize !== false) resizeTextareaToContent(inputBox);
+    // Don't persist the edit-mode text as a draft; the real draft was saved
+    // with this panel's edit when edit mode was entered.
+    if (!item || !inputBox || getInlineEditTarget(body)) return;
     setDraftInputForConversation(getConversationKey(item), inputBox.value);
   };
   const restoreDraftInputForCurrentConversation = () => {
     if (!item || !inputBox) return;
     // Don't overwrite the user's in-progress edit text; the real draft was saved
-    // in inlineEditSavedDraft when edit mode was entered and will be restored by
-    // inlineEditCleanup when the edit session ends.
-    if (inlineEditTarget) return;
-    inputBox.value = draftInputCache.get(getConversationKey(item)) || "";
+    // with this panel's edit when edit mode was entered and is restored when
+    // the edit ends.
+    if (getInlineEditTarget(body)) return;
+    const cache = isWebChatModeActive()
+      ? webChatDraftInputCache
+      : draftInputCache;
+    inputBox.value = cache.get(getConversationKey(item)) || "";
+    resizeTextareaToContent(inputBox);
   };
   const clearDraftInputState = (itemId: number) => {
     draftInputCache.delete(itemId);
+    webChatDraftInputCache.delete(itemId);
   };
   const retainPinnedImageState = (itemId: number) =>
     retainPinnedImageState_(pinnedImageKeys, itemId);
   const retainPinnedFileState = (itemId: number) =>
     retainPinnedFileState_(pinnedFileKeys, itemId);
   const retainPaperState = (itemId: number) => {
-    const retained = normalizePaperContextEntries(
-      selectedPaperContextCache.get(itemId) || [],
+    const autoLoadedPaperContext =
+      item && item.id === itemId ? resolveAutoLoadedPaperContext() : null;
+    const retained = getManualPaperContextsForItem(
+      itemId,
+      autoLoadedPaperContext,
     );
     if (retained.length) {
       selectedPaperContextCache.set(itemId, retained);
@@ -1356,8 +3065,6 @@ export function setupHandlers(
     }
     // Retain other ref contexts across sends (they persist like paper contexts).
     // Prune orphaned mode overrides for papers that are no longer selected.
-    const autoLoadedPaperContext =
-      item && item.id === itemId ? resolveAutoLoadedPaperContext() : null;
     const validPaperKeys = new Set(
       retained.map((paperContext) => buildPaperKey(paperContext)),
     );
@@ -1383,6 +3090,7 @@ export function setupHandlers(
   const retainPinnedTextState = (itemId: number) =>
     retainPinnedTextState_(pinnedSelectedTextKeys, itemId);
   const clearTransientComposeStateForItem = (itemId: number) => {
+    initializedConversationComposeContextKeys.delete(itemId);
     clearDraftInputState(itemId);
     clearSelectedImageState(itemId);
     clearAllRefContextState(itemId);
@@ -1393,30 +3101,405 @@ export function setupHandlers(
   const runWithChatScrollGuard = (fn: () => void) => {
     withScrollGuard(chatBox, conversationKey, fn);
   };
+  const EDIT_STALE_STATUS_TEXT = t(
+    "Edit target changed. Please edit latest prompt again.",
+  );
+  const getLatestEditablePair = async () => {
+    if (!item) return null;
+    await ensureConversationLoaded(item as Zotero.Item, { body });
+    const key = getConversationKey(item);
+    const history = chatHistory.get(key) || [];
+    const pair = findLatestRetryPair(history);
+    if (!pair) return null;
+    return { conversationKey: key, pair };
+  };
+
+  let autoLoadedContextSourceSnapshot: ResolvedContextSource | null | undefined;
+  let autoLoadedPaperContextOwnerItemId: number | null = null;
+  let autoLoadedPaperContextItemId: number | null = null;
+  let autoLoadedPaperContextContentSourceMode: string | null = null;
+  let autoLoadedContextPanelItemKey: string | null = null;
+  let autoLoadedContextSourceSnapshotIsExplicit = false;
+  let autoLoadedPaperContextGeneration = 0;
+  let autoLoadedContextSourcePromise: Promise<ResolvedContextSource | null> | null =
+    null;
+  let requestAutoLoadedPaperContextRefresh: (() => void) | null = null;
+
+  const writeAutoLoadedContextItemId = (
+    contextSource: ResolvedContextSource | null,
+  ) => {
+    const sourceItem = contextSource?.contextItem || null;
+    const paperContext = contextSource?.paperContext || null;
+    const contextItemId = Math.floor(
+      Number(paperContext?.contextItemId || sourceItem?.id || 0),
+    );
+    panelRoot.dataset.contextItemId =
+      Number.isFinite(contextItemId) && contextItemId > 0
+        ? `${contextItemId}`
+        : "";
+  };
+
+  const setAutoLoadedContextSnapshot = (
+    contextSource: ResolvedContextSource | null,
+    contextPanelItem?: Zotero.Item | null,
+    options?: { explicitSourceSelection?: boolean },
+  ) => {
+    if (isGlobalMode()) {
+      panelRoot.dataset.contextItemId = "";
+      return;
+    }
+    const sourceItem = contextSource?.contextItem || null;
+    const paperContext = contextSource?.paperContext || null;
+    const ownerItemId = Math.floor(
+      Number(paperContext?.itemId || resolveCurrentPaperBaseItem()?.id || 0),
+    );
+    autoLoadedPaperContextOwnerItemId =
+      Number.isFinite(ownerItemId) && ownerItemId > 0 ? ownerItemId : null;
+    const contextItemId = Math.floor(
+      Number(paperContext?.contextItemId || sourceItem?.id || 0),
+    );
+    autoLoadedPaperContextItemId =
+      Number.isFinite(contextItemId) && contextItemId > 0
+        ? contextItemId
+        : null;
+    autoLoadedPaperContextContentSourceMode =
+      paperContext?.contentSourceMode || null;
+    const contextPanelItemId = Math.floor(
+      Number(contextPanelItem?.id || sourceItem?.id || 0),
+    );
+    autoLoadedContextPanelItemKey =
+      Number.isFinite(contextPanelItemId) && contextPanelItemId > 0
+        ? `${contextPanelItemId}`
+        : null;
+    autoLoadedContextSourceSnapshot = contextSource;
+    autoLoadedContextSourceSnapshotIsExplicit =
+      options?.explicitSourceSelection === true;
+    writeAutoLoadedContextItemId(contextSource);
+    requestAutoLoadedPaperContextRefresh?.();
+  };
+
+  const clearAutoLoadedContextSnapshot = () => {
+    autoLoadedPaperContextGeneration += 1;
+    autoLoadedContextSourceSnapshot = undefined;
+    autoLoadedPaperContextOwnerItemId = null;
+    autoLoadedPaperContextItemId = null;
+    autoLoadedPaperContextContentSourceMode = null;
+    autoLoadedContextPanelItemKey = null;
+    autoLoadedContextSourceSnapshotIsExplicit = false;
+    autoLoadedContextSourcePromise = null;
+    panelRoot.dataset.contextItemId = "";
+  };
+
+  const getCurrentAutoLoadedPaperOwnerItemId = (): number | null => {
+    if (!item || isGlobalMode()) return null;
+    const ownerItemId = Math.floor(
+      Number(resolveCurrentPaperBaseItem()?.id || 0),
+    );
+    return Number.isFinite(ownerItemId) && ownerItemId > 0 ? ownerItemId : null;
+  };
+
+  const isAutoLoadedContextSnapshotCurrent = (): boolean => {
+    const currentPanelItem = resolveAutoLoadedContextPanelItem();
+    const currentPanelItemId = Math.floor(Number(currentPanelItem?.id || 0));
+    const currentPanelItemKey =
+      Number.isFinite(currentPanelItemId) && currentPanelItemId > 0
+        ? `${currentPanelItemId}`
+        : null;
+    if (
+      autoLoadedContextPanelItemKey &&
+      currentPanelItemKey &&
+      autoLoadedContextPanelItemKey !== currentPanelItemKey
+    ) {
+      return false;
+    }
+    const currentContextSource =
+      resolveAutoLoadedContextSourceSync(currentPanelItem);
+    const currentContextSourceItem = currentContextSource?.contextItem || null;
+    const currentPaperContext = currentContextSource?.paperContext || null;
+    return isAutoLoadedSnapshotForCurrentPaper({
+      currentOwnerItemId: getCurrentAutoLoadedPaperOwnerItemId(),
+      snapshotOwnerItemId: autoLoadedPaperContextOwnerItemId,
+      currentContextItemId:
+        currentPaperContext?.contextItemId ||
+        (currentContextSourceItem
+          ? Math.floor(Number(currentContextSourceItem.id || 0))
+          : null),
+      snapshotContextItemId: autoLoadedPaperContextItemId,
+      currentContentSourceMode: currentPaperContext?.contentSourceMode || null,
+      snapshotContentSourceMode: autoLoadedPaperContextContentSourceMode,
+      allowExplicitContextOverride: autoLoadedContextSourceSnapshotIsExplicit,
+    });
+  };
+
+  const resolveAutoLoadedContextPanelItem = (): Zotero.Item | null => {
+    const liveRawPanelItem = resolveLiveRawPanelItem();
+    return chooseAutoLoadedContextPanelItem({
+      isGlobalMode: isGlobalMode(),
+      currentItem: item,
+      currentPaperBaseItem: resolveCurrentPaperBaseItem(),
+      liveRawPanelItem,
+      liveRawPanelItemIsSupportedAttachment:
+        isSupportedContextAttachment(liveRawPanelItem),
+    });
+  };
+
+  const resolveAutoLoadedContextSourceSync = (
+    panelItemOverride?: Zotero.Item | null,
+  ): ResolvedContextSource | null => {
+    if (!item) return null;
+    if (isGlobalMode()) return null;
+    const sourceItem =
+      panelItemOverride === undefined
+        ? resolveAutoLoadedContextPanelItem()
+        : panelItemOverride;
+    if (
+      sourceItem?.isAttachment?.() &&
+      resolvePaperContextRefFromAttachment(sourceItem)
+    ) {
+      return resolveContextSourceItem(sourceItem);
+    }
+    const activeReaderAttachment = getActiveContextAttachmentFromTabs();
+    if (activeReaderAttachment) {
+      const ownerPaperId = sourceItem?.isAttachment?.()
+        ? sourceItem.parentID
+        : sourceItem?.id;
+      if (
+        sourceItem &&
+        ownerPaperId &&
+        activeReaderAttachment.id !== sourceItem.id &&
+        activeReaderAttachment.parentID !== ownerPaperId
+      ) {
+        // The reader shows another paper; resolve the panel's own paper.
+        return resolveContextSourceItem(sourceItem);
+      }
+      return resolveContextSourceItem(activeReaderAttachment);
+    }
+    return null;
+  };
+
+  /** The user removed the paper chip beside an open child note. */
+  const isAutoLoadedPaperRemoved = () =>
+    isOpenNotePaperRemoved(Number(conversationKey || 0));
 
   const resolveAutoLoadedPaperContext = (): PaperContextRef | null => {
-    if (!item) return null;
-    const contextSource = resolveContextSourceItem(item);
-    return (
-      resolvePaperContextRefFromAttachment(contextSource.contextItem) ||
-      resolvePaperContextRefFromItem(resolveCurrentPaperBaseItem())
-    );
+    if (isGlobalMode() || isAutoLoadedPaperRemoved()) {
+      panelRoot.dataset.contextItemId = "";
+      return null;
+    }
+    if (autoLoadedContextSourceSnapshot !== undefined) {
+      if (isAutoLoadedContextSnapshotCurrent()) {
+        writeAutoLoadedContextItemId(autoLoadedContextSourceSnapshot);
+        return autoLoadedContextSourceSnapshot?.paperContext || null;
+      }
+      clearAutoLoadedContextSnapshot();
+    }
+    return resolveAutoLoadedContextSourceSync()?.paperContext || null;
+  };
+
+  // Resolves to this call's own resolution. The shared snapshot can be
+  // cleared or replaced while it awaits (the panel moving to another paper),
+  // so a send must not read the snapshot back after the await.
+  const resolveAutoLoadedContextSourceAsync =
+    async (): Promise<ResolvedContextSource | null> => {
+      if (!item) return null;
+      if (isGlobalMode() || isAutoLoadedPaperRemoved()) {
+        panelRoot.dataset.contextItemId = "";
+        return null;
+      }
+      if (autoLoadedContextSourceSnapshot !== undefined) {
+        if (isAutoLoadedContextSnapshotCurrent()) {
+          writeAutoLoadedContextItemId(autoLoadedContextSourceSnapshot);
+          return autoLoadedContextSourceSnapshot;
+        }
+        clearAutoLoadedContextSnapshot();
+      }
+      if (autoLoadedContextSourcePromise) return autoLoadedContextSourcePromise;
+      const requestGeneration = autoLoadedPaperContextGeneration;
+      const pending = (async () => {
+        const panelItem = resolveAutoLoadedContextPanelItem();
+        if (!panelItem) return null;
+        const contextSource = await resolveContextSourceItemAsync(panelItem);
+        if (
+          panelRoot.dataset.handlersAttached === thisGen &&
+          requestGeneration === autoLoadedPaperContextGeneration
+        ) {
+          setAutoLoadedContextSnapshot(contextSource, panelItem);
+        }
+        return contextSource;
+      })();
+      autoLoadedContextSourcePromise = pending;
+      try {
+        return await pending;
+      } finally {
+        // A newer resolution may own the slot by now; leave it in place.
+        if (autoLoadedContextSourcePromise === pending) {
+          autoLoadedContextSourcePromise = null;
+        }
+      }
+    };
+
+  const resolveAutoLoadedPaperContextAsync =
+    async (): Promise<PaperContextRef | null> =>
+      (await resolveAutoLoadedContextSourceAsync())?.paperContext || null;
+
+  const refreshAutoLoadedPaperContextForCurrentItem = () => {
+    clearAutoLoadedContextSnapshot();
+    if (!item || isGlobalMode()) return;
+    const panelItem = resolveAutoLoadedContextPanelItem();
+    const contextSource = resolveAutoLoadedContextSourceSync(panelItem);
+    const paperContext = contextSource?.paperContext || null;
+    if (paperContext) {
+      setAutoLoadedContextSnapshot(contextSource, panelItem);
+      return;
+    }
+    void resolveAutoLoadedPaperContextAsync();
+  };
+
+  let paperChipMenu: HTMLDivElement | null = null;
+  let paperChipMineruCacheMenu: HTMLDivElement | null = null;
+  let paperChipMineruCacheMenuTarget: { contextItemId: number } | null = null;
+  let paperChipMenuAnchor: HTMLDivElement | null = null;
+  let paperChipMenuSticky = false;
+  let paperChipMenuTarget: PaperContextRef | null = null;
+  let paperChipMenuHideTimer: number | null = null;
+  let refreshOpenPaperChipMenu = () => {};
+  const clearPaperChipMenuHideTimer = () => {
+    if (paperChipMenuHideTimer === null) return;
+    const win = body.ownerDocument?.defaultView;
+    if (win) {
+      win.clearTimeout(paperChipMenuHideTimer);
+    } else {
+      clearTimeout(
+        paperChipMenuHideTimer as unknown as ReturnType<typeof setTimeout>,
+      );
+    }
+    paperChipMenuHideTimer = null;
+  };
+  const closePaperChipMineruCacheMenu = () => {
+    if (paperChipMineruCacheMenu) {
+      paperChipMineruCacheMenu.style.display = "none";
+    }
+    paperChipMineruCacheMenuTarget = null;
+  };
+  const closePaperChipMenu = () => {
+    closePaperChipMineruCacheMenu();
+    clearPaperChipMenuHideTimer();
+    if (paperChipMenu) {
+      paperChipMenu.style.display = "none";
+    }
+    paperChipMenuAnchor?.classList.remove("llm-paper-context-chip-menu-open");
+    paperChipMenuAnchor = null;
+    paperChipMenuTarget = null;
+    paperChipMenuSticky = false;
+  };
+  const buildPaperMetaText = (paper: {
+    firstCreator?: string;
+    year?: string;
+  }): string => {
+    const parts = [paper.firstCreator || "", paper.year || ""].filter(Boolean);
+    return parts.join(" · ");
+  };
+
+  const resolveCurrentPdfSupport = () => {
+    const selectedProfile = getSelectedProfile();
+    const modelName = (
+      selectedProfile?.model ||
+      getSelectedModelInfo().currentModel ||
+      ""
+    ).trim();
+    const inputMode = getAdvancedModelParamsForEntry(
+      selectedProfile?.entryId,
+    )?.inputMode;
+    return resolvePaperPdfSupportForConversation({
+      basePdfSupport: getModelPdfSupport(
+        modelName,
+        selectedProfile?.providerProtocol,
+        selectedProfile?.authMode,
+        selectedProfile?.apiBase,
+        inputMode,
+      ),
+      runtimeSystem: getRuntimeConversationSystem(),
+    });
+  };
+
+  const getMineruDisabledParsingMessage = (): string =>
+    t("⚠️ enable MinerU to start PDF parsing");
+
+  const buildPaperSourceOptions = (
+    paperContext: PaperContextRef,
+  ): PaperSourceOption[] => {
+    return buildPaperSourceOptionsController({
+      paperContext,
+      getItemById: (itemId) => Zotero.Items.get(itemId) || null,
+      webChatMode: isWebChatMode(),
+      pdfSupport: resolveCurrentPdfSupport(),
+      isMineruEnabled: isMineruEnabled(),
+      getItemStatus,
+      isPaperContextMineru,
+      mineruAvailableIds,
+      fullPdfUnsupportedMessage: FULL_PDF_UNSUPPORTED_MESSAGE,
+      mineruDisabledParsingMessage: getMineruDisabledParsingMessage(),
+      translate: t,
+    });
   };
 
   const buildPaperChipMenuCard = (
     ownerDoc: Document,
     paperContext: PaperContextRef,
-    options?: { contentSourceMode?: PaperContentSourceMode },
+    options?: {
+      contentSourceMode?: PaperContentSourceMode;
+      badge?: string;
+      title?: string;
+      description?: string;
+      disabledReason?: string;
+      selected?: boolean;
+      sourceOption?: boolean;
+      mineruState?: MineruSourceUiState;
+      mineruAction?: MineruSourceAction;
+      mineruActionTitle?: string;
+      mineruCacheReveal?: boolean;
+    },
   ): HTMLButtonElement => {
     const card = createElement(
       ownerDoc,
       "button",
-      "llm-paper-picker-item llm-paper-picker-group-row llm-paper-chip-menu-row",
+      `llm-paper-picker-item llm-paper-picker-group-row llm-paper-chip-menu-row ${getContextSourceModeCssClassName(options?.contentSourceMode)}`,
       {
         type: "button",
+        title: options?.sourceOption
+          ? options.description || options.title || paperContext.title
+          : `Jump to ${paperContext.title}`,
       },
     ) as HTMLButtonElement;
-    card.setAttribute("aria-label", `Jump to ${paperContext.title}`);
+    if (options?.sourceOption) {
+      card.dataset.sourceMode = options.contentSourceMode || "";
+      card.dataset.contextItemId = `${paperContext.contextItemId}`;
+      card.dataset.paperItemId = `${paperContext.itemId}`;
+    }
+    if (options?.mineruState) {
+      card.dataset.mineruState = options.mineruState;
+      card.classList.add(
+        `llm-paper-chip-menu-row-mineru-${options.mineruState}`,
+      );
+      if (options.mineruAction && options.mineruAction !== "select") {
+        card.dataset.mineruAction = options.mineruAction;
+      }
+      if (options.mineruActionTitle) {
+        card.title = options.mineruActionTitle;
+      }
+    }
+    if (options?.mineruCacheReveal) {
+      card.dataset.mineruCacheReveal = "true";
+    }
+    if (options?.disabledReason) {
+      card.disabled = true;
+      card.setAttribute("aria-disabled", "true");
+      card.classList.add("llm-paper-chip-menu-row-disabled");
+      card.title = options.disabledReason;
+    }
+    if (options?.selected) {
+      card.setAttribute("aria-selected", "true");
+    }
     const rowMain = createElement(
       ownerDoc,
       "div",
@@ -1428,48 +3511,617 @@ export function setupHandlers(
       "llm-paper-picker-group-title-line",
     );
     const title = createElement(ownerDoc, "span", "llm-paper-picker-title", {
-      textContent: paperContext.title,
+      textContent: options?.title || paperContext.title,
+      title: options?.title || paperContext.title,
     });
     titleLine.appendChild(title);
     const mode = options?.contentSourceMode;
     const badgeText =
-      mode === "mineru"
+      options?.badge ||
+      (mode === "mineru" || mode === "markdown"
         ? "MD"
         : mode === "pdf"
           ? "PDF"
           : mode === "text"
             ? "Text"
-            : null;
+            : mode === "html"
+              ? "HTML"
+              : mode === "txt"
+                ? "TXT"
+                : mode === "docx"
+                  ? "DOCX"
+                  : null);
     if (badgeText) {
-      titleLine.appendChild(
-        createElement(ownerDoc, "span", "llm-paper-picker-badge", {
-          textContent: badgeText,
-        }),
-      );
+      const badge = createElement(ownerDoc, "span", "llm-paper-picker-badge", {
+        textContent: badgeText,
+        title: options?.mineruActionTitle,
+      });
+      titleLine.appendChild(badge);
     }
     rowMain.appendChild(titleLine);
-    const metaText = buildPaperMetaText(paperContext);
+    const metaText = isTextLikeAttachmentSourceMode(mode)
+      ? ""
+      : buildPaperMetaText(paperContext);
     if (metaText) {
       rowMain.appendChild(
         createElement(ownerDoc, "span", "llm-paper-picker-meta", {
           textContent: metaText,
+          title: metaText,
         }),
       );
     }
-    if (mode === "mineru") {
+    const displayAttachmentText =
+      options?.description ||
+      formatPaperContextCardAttachmentLine(paperContext, mode);
+    const disabledReasonAlreadyShown =
+      !!options?.disabledReason &&
+      (displayAttachmentText === options.disabledReason ||
+        displayAttachmentText.endsWith(`· ${options.disabledReason}`));
+    if (displayAttachmentText) {
       rowMain.appendChild(
         createElement(
           ownerDoc,
           "span",
           "llm-paper-picker-meta llm-paper-context-card-attachment",
           {
-            textContent: "full.md",
+            textContent: displayAttachmentText,
+            title: displayAttachmentText,
+          },
+        ),
+      );
+    }
+    if (options?.disabledReason && !disabledReasonAlreadyShown) {
+      rowMain.appendChild(
+        createElement(
+          ownerDoc,
+          "span",
+          "llm-paper-picker-meta llm-paper-chip-disabled-reason",
+          {
+            textContent: options.disabledReason,
+            title: options.disabledReason,
           },
         ),
       );
     }
     card.appendChild(rowMain);
     return card;
+  };
+
+  const upgradePaperContextsToMineruForAttachment = (
+    contextItemId: number,
+  ): boolean => {
+    if (!item || !Number.isFinite(contextItemId) || contextItemId <= 0) {
+      return false;
+    }
+    const currentItem = item;
+    let didUpgrade = false;
+    const autoLoadedPaperContext = resolveAutoLoadedPaperContext();
+
+    if (autoLoadedPaperContext?.contextItemId === contextItemId) {
+      const currentMode = resolvePaperContentSourceMode(
+        currentItem.id,
+        autoLoadedPaperContext,
+      );
+      if (currentMode !== "pdf" && currentMode !== "mineru") {
+        setPaperContentSourceOverride(
+          currentItem.id,
+          autoLoadedPaperContext,
+          "mineru",
+        );
+        didUpgrade = true;
+      }
+    }
+
+    const selectedPapers = getManualPaperContextsForItem(
+      currentItem.id,
+      autoLoadedPaperContext,
+    );
+    if (!selectedPapers.length) return didUpgrade;
+
+    const nextPapers = selectedPapers.map((paperContext) => {
+      if (paperContext.contextItemId !== contextItemId) return paperContext;
+      const currentMode = resolvePaperContentSourceMode(
+        currentItem.id,
+        paperContext,
+      );
+      if (currentMode === "pdf" || currentMode === "mineru") {
+        return paperContext;
+      }
+      didUpgrade = true;
+      const nextContext: PaperContextRef = {
+        ...paperContext,
+        contentSourceMode: "mineru",
+      };
+      setPaperContentSourceOverride(currentItem.id, nextContext, "mineru");
+      return nextContext;
+    });
+
+    if (didUpgrade) {
+      selectedPaperContextCache.set(currentItem.id, nextPapers);
+    }
+    return didUpgrade;
+  };
+
+  const syncMineruPaperSourceState = (): void => {
+    if (!item) return;
+    const autoLoadedPaperContext = resolveAutoLoadedPaperContext();
+    const selectedPapers = getManualPaperContextsForItem(
+      item.id,
+      autoLoadedPaperContext,
+    );
+    const paperContexts = [
+      ...(autoLoadedPaperContext ? [autoLoadedPaperContext] : []),
+      ...selectedPapers,
+    ];
+    let didRefresh = false;
+    for (const paperContext of paperContexts) {
+      const status = getItemStatus(paperContext.contextItemId);
+      if (status?.status !== "cached") continue;
+      mineruAvailableIds.add(paperContext.contextItemId);
+      if (
+        upgradePaperContextsToMineruForAttachment(paperContext.contextItemId)
+      ) {
+        didRefresh = true;
+      }
+    }
+    if (didRefresh) {
+      updatePaperPreviewPreservingScroll();
+    }
+  };
+
+  const handleMineruSourceAction = async (
+    sourceOption: PaperSourceOption,
+  ): Promise<void> => {
+    const action = sourceOption.mineruAction;
+    if (!action || action === "select") return;
+    const attachmentId = sourceOption.paperContext.contextItemId;
+
+    if (action === "pause") {
+      const batchState = getMineruBatchState();
+      if (batchState.running && !batchState.paused) {
+        pauseBatchProcessing();
+      } else {
+        const autoWatchStatus = getAutoWatchStatus();
+        if (autoWatchStatus.isProcessing && !autoWatchStatus.isPaused) {
+          pauseAutoWatch();
+        }
+      }
+      if (status) setStatus(status, t("Click to do MinerU parsing"), "ready");
+      return;
+    }
+
+    if (!isMineruEnabled()) {
+      if (status) {
+        setStatus(status, getMineruDisabledParsingMessage(), "warning");
+      }
+      return;
+    }
+
+    const batchState = getMineruBatchState();
+    if (batchState.running) {
+      if (status) setStatus(status, t("MinerU parsing…"), "warning");
+      return;
+    }
+
+    if (status) setStatus(status, t("MinerU parsing…"), "ready");
+    await processSelectedItems([attachmentId], { overrideEligibility: true });
+    refreshOpenPaperChipMenu();
+  };
+
+  const resolvePaperChipMenuSourceOptionFromCard = (
+    card: HTMLButtonElement,
+  ): PaperSourceOption | null => {
+    if (!paperChipMenuTarget) return null;
+    const mode = card.dataset.sourceMode as PaperContentSourceMode | "";
+    const contextItemId = Number.parseInt(card.dataset.contextItemId || "", 10);
+    const paperItemId = Number.parseInt(card.dataset.paperItemId || "", 10);
+    if (!mode || !Number.isFinite(contextItemId) || contextItemId <= 0) {
+      return null;
+    }
+    return (
+      buildPaperSourceOptions(paperChipMenuTarget).find(
+        (candidate) =>
+          candidate.mode === mode &&
+          candidate.paperContext.contextItemId === contextItemId &&
+          candidate.paperContext.itemId === paperItemId,
+      ) || null
+    );
+  };
+
+  const handleShowMineruCacheInFileSystem = async (): Promise<void> => {
+    const target = paperChipMineruCacheMenuTarget;
+    closePaperChipMineruCacheMenu();
+    if (!target) return;
+
+    const attachment = Zotero.Items.get(target.contextItemId) || null;
+    if (!attachment) {
+      if (status) {
+        setStatus(status, t("Could not find this paper attachment."), "error");
+      }
+      return;
+    }
+
+    try {
+      const { ensureMineruCacheDirForAttachment } =
+        await import("../../services/mineru/sync");
+      const cacheDir = await ensureMineruCacheDirForAttachment(attachment);
+      if (!cacheDir) {
+        if (status) {
+          setStatus(
+            status,
+            t("MinerU cache is not available in the file system."),
+            "error",
+          );
+        }
+        return;
+      }
+      if (!revealLocalPath(cacheDir)) {
+        if (status) {
+          setStatus(
+            status,
+            t("Could not show MinerU cache in file system."),
+            "error",
+          );
+        }
+        return;
+      }
+      if (status) {
+        setStatus(status, t("Showing MinerU cache in file system."), "ready");
+      }
+    } catch (error) {
+      appLogger.warn("LLM: Failed to show MinerU cache folder", error);
+      if (status) {
+        setStatus(
+          status,
+          t("Could not show MinerU cache in file system."),
+          "error",
+        );
+      }
+    }
+  };
+
+  const ensurePaperChipMineruCacheMenu = (): HTMLDivElement | null => {
+    if (paperChipMineruCacheMenu?.isConnected) {
+      return paperChipMineruCacheMenu;
+    }
+    const ownerDoc = body.ownerDocument;
+    if (!ownerDoc) return null;
+    const menu = createElement(
+      ownerDoc,
+      "div",
+      "llm-model-menu llm-paper-chip-cache-menu",
+    );
+    menu.style.display = "none";
+    menu.addEventListener("pointerdown", (event: Event) => {
+      event.stopPropagation();
+    });
+    menu.addEventListener("mousedown", (event: Event) => {
+      event.stopPropagation();
+    });
+    menu.addEventListener("contextmenu", (event: Event) => {
+      event.preventDefault();
+      event.stopPropagation();
+    });
+
+    const showCacheButton = createElement(
+      ownerDoc,
+      "button",
+      "llm-paper-chip-cache-menu-item",
+      {
+        type: "button",
+        textContent: t("Show MinerU cache in file system"),
+      },
+    ) as HTMLButtonElement;
+    showCacheButton.addEventListener("click", (event: Event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      void handleShowMineruCacheInFileSystem();
+    });
+    menu.appendChild(showCacheButton);
+
+    ownerDoc.addEventListener(
+      "keydown",
+      (event: Event) => {
+        const keyboardEvent = event as KeyboardEvent;
+        if (
+          keyboardEvent.key !== "Escape" ||
+          !paperChipMineruCacheMenu ||
+          paperChipMineruCacheMenu.style.display === "none"
+        ) {
+          return;
+        }
+        closePaperChipMineruCacheMenu();
+        event.preventDefault();
+        event.stopPropagation();
+      },
+      true,
+    );
+
+    body.appendChild(menu);
+    paperChipMineruCacheMenu = menu;
+    return menu;
+  };
+
+  const openPaperChipMineruCacheMenu = (
+    contextItemId: number,
+    clientX: number,
+    clientY: number,
+  ): void => {
+    const menu = ensurePaperChipMineruCacheMenu();
+    if (!menu) return;
+    paperChipMineruCacheMenuTarget = { contextItemId };
+    positionMenuAtPointer(body, menu, clientX, clientY);
+    menu.style.display = "grid";
+  };
+
+  const ensurePaperChipMenu = (): HTMLDivElement | null => {
+    if (paperChipMenu?.isConnected) return paperChipMenu;
+    const ownerDoc = body.ownerDocument;
+    if (!ownerDoc) return null;
+    const menu = createElement(
+      ownerDoc,
+      "div",
+      "llm-model-menu llm-paper-chip-menu",
+    );
+    menu.style.display = "none";
+    menu.addEventListener("mouseenter", () => {
+      clearPaperChipMenuHideTimer();
+    });
+    menu.addEventListener("mouseleave", () => {
+      if (!paperChipMenuSticky) {
+        const win = body.ownerDocument?.defaultView;
+        if (!win) {
+          closePaperChipMenu();
+          return;
+        }
+        clearPaperChipMenuHideTimer();
+        paperChipMenuHideTimer = win.setTimeout(() => {
+          closePaperChipMenu();
+        }, 100);
+      }
+    });
+    menu.addEventListener("click", (e: Event) => {
+      const target = e.target as Element | null;
+      if (!target) return;
+      const card = target.closest(
+        ".llm-paper-chip-menu-row",
+      ) as HTMLButtonElement | null;
+      if (!card || !paperChipMenuTarget) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (card.disabled || card.getAttribute("aria-disabled") === "true") {
+        if (status && card.title) setStatus(status, card.title, "error");
+        return;
+      }
+      const option = resolvePaperChipMenuSourceOptionFromCard(card);
+      if (!option || option.disabledReason) {
+        if (status && option?.disabledReason) {
+          setStatus(status, option.disabledReason, "error");
+        }
+        return;
+      }
+      if (option.mineruAction && option.mineruAction !== "select") {
+        void handleMineruSourceAction(option);
+        return;
+      }
+      const currentItem = item;
+      if (!currentItem) return;
+      const mode = option.mode;
+      const selectedContext = option.paperContext;
+      if (paperChipMenuAnchor?.dataset.autoLoaded === "true") {
+        const contextItem =
+          Zotero.Items.get(selectedContext.contextItemId) || null;
+        const contextSource = contextItem
+          ? {
+              ...resolveContextSourceItem(contextItem),
+              paperContext: selectedContext,
+              contentSourceMode: selectedContext.contentSourceMode,
+            }
+          : {
+              contextItem: null,
+              paperContext: selectedContext,
+              statusText: selectedContext.attachmentTitle
+                ? `using the selected ${selectedContext.attachmentTitle} as context`
+                : "using the selected attachment as context",
+              contentSourceMode: selectedContext.contentSourceMode,
+            };
+        setAutoLoadedContextSnapshot(
+          contextSource,
+          resolveAutoLoadedContextPanelItem(),
+          { explicitSourceSelection: true },
+        );
+      } else {
+        const selectedPapers = getManualPaperContextsForItem(
+          currentItem.id,
+          resolveAutoLoadedPaperContext(),
+        );
+        const currentIndex = selectedPapers.findIndex(
+          (paper) =>
+            paper.itemId === paperChipMenuTarget?.itemId &&
+            paper.contextItemId === paperChipMenuTarget?.contextItemId,
+        );
+        const nextPapers =
+          currentIndex >= 0
+            ? selectedPapers.map((paper, index) =>
+                index === currentIndex ? selectedContext : paper,
+              )
+            : [...selectedPapers, selectedContext];
+        selectedPaperContextCache.set(currentItem.id, nextPapers);
+      }
+      setPaperContentSourceOverride(currentItem.id, selectedContext, mode);
+      closePaperChipMenu();
+      updatePaperPreviewPreservingScroll();
+      if (status) {
+        setStatus(status, `${t("Content source:")} ${option.badge}`, "ready");
+      }
+    });
+    menu.addEventListener("contextmenu", (e: Event) => {
+      const target = e.target as Element | null;
+      if (!target) return;
+      const card = target.closest(
+        ".llm-paper-chip-menu-row",
+      ) as HTMLButtonElement | null;
+      if (!card || !paperChipMenuTarget) return;
+      const option = resolvePaperChipMenuSourceOptionFromCard(card);
+      if (
+        card.dataset.mineruCacheReveal !== "true" ||
+        !option ||
+        !canRevealMineruCacheForSourceOption(option)
+      ) {
+        closePaperChipMineruCacheMenu();
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      const mouseEvent = e as MouseEvent;
+      openPaperChipMineruCacheMenu(
+        option.paperContext.contextItemId,
+        mouseEvent.clientX,
+        mouseEvent.clientY,
+      );
+    });
+    body.appendChild(menu);
+    paperChipMenu = menu;
+    return menu;
+  };
+  const positionPaperChipMenuAboveAnchor = (
+    menu: HTMLDivElement,
+    anchor: HTMLElement,
+  ) => {
+    const win = body.ownerDocument?.defaultView;
+    if (!win) return;
+
+    const viewportMargin = 8;
+    const gap = 6;
+    const panelRect = body.getBoundingClientRect();
+    const minLeftBound = Math.max(
+      viewportMargin,
+      Math.round(panelRect.left) + 2,
+    );
+    const minTopBound = Math.max(viewportMargin, Math.round(panelRect.top) + 2);
+    const maxRightBound = Math.round(panelRect.right) - 2;
+    const maxBottomBound = Math.round(panelRect.bottom) - 2;
+    const anchorRect = anchor.getBoundingClientRect();
+    const availableWidth = Math.max(
+      160,
+      Math.floor(panelRect.width) - viewportMargin * 2 - 4,
+    );
+
+    menu.style.position = "fixed";
+    menu.style.display = "grid";
+    menu.style.visibility = "hidden";
+    menu.style.boxSizing = "border-box";
+    menu.style.maxWidth = `${availableWidth}px`;
+    menu.style.maxHeight = `${Math.max(120, Math.floor(panelRect.height) - viewportMargin * 2)}px`;
+    menu.style.overflowY = "auto";
+    menu.style.overflowX = "hidden";
+
+    const menuRect = menu.getBoundingClientRect();
+    const maxLeft = Math.max(
+      minLeftBound,
+      Math.min(
+        win.innerWidth - menuRect.width - viewportMargin,
+        maxRightBound - menuRect.width,
+      ),
+    );
+    const maxTop = Math.max(
+      minTopBound,
+      Math.min(
+        win.innerHeight - menuRect.height - viewportMargin,
+        maxBottomBound - menuRect.height,
+      ),
+    );
+    const preferredLeft =
+      anchorRect.left + menuRect.width <= maxRightBound
+        ? anchorRect.left
+        : anchorRect.right - menuRect.width;
+    const spaceAbove = anchorRect.top - minTopBound;
+    const spaceBelow = maxBottomBound - anchorRect.bottom;
+    const preferredTop =
+      spaceAbove >= menuRect.height || spaceAbove >= spaceBelow
+        ? anchorRect.top - menuRect.height - gap
+        : anchorRect.bottom + gap;
+    const left = Math.min(Math.max(minLeftBound, preferredLeft), maxLeft);
+    const top = Math.min(Math.max(minTopBound, preferredTop), maxTop);
+    menu.style.left = `${Math.round(left)}px`;
+    menu.style.top = `${Math.round(top)}px`;
+    menu.style.visibility = "visible";
+  };
+  const openPaperChipMenu = (
+    chip: HTMLDivElement,
+    paperContext: PaperContextRef,
+    options?: { sticky?: boolean },
+  ) => {
+    const ownerDoc = body.ownerDocument;
+    if (!ownerDoc) return;
+    const currentMode =
+      (chip.dataset.contentSource as PaperContentSourceMode) ||
+      paperContext.contentSourceMode ||
+      "text";
+    const sourceOptions = buildPaperSourceOptions(paperContext);
+    if (!hasPaperChipSourceMenuOption(sourceOptions)) {
+      closePaperChipMenu();
+      return;
+    }
+    const menu = ensurePaperChipMenu();
+    if (!menu) return;
+    clearPaperChipMenuHideTimer();
+    if (paperChipMenuAnchor && paperChipMenuAnchor !== chip) {
+      paperChipMenuAnchor.classList.remove("llm-paper-context-chip-menu-open");
+    }
+    paperChipMenuAnchor = chip;
+    chip.classList.add("llm-paper-context-chip-menu-open");
+    chip.classList.remove("expanded");
+    chip.classList.add("collapsed");
+    if (item) {
+      selectedPaperPreviewExpandedCache.delete(item.id);
+    }
+    paperChipMenuSticky = options?.sticky === true;
+    paperChipMenuTarget = paperContext;
+    closePaperChipMineruCacheMenu();
+    menu.innerHTML = "";
+    for (const sourceOption of sourceOptions) {
+      menu.appendChild(
+        buildPaperChipMenuCard(ownerDoc, sourceOption.paperContext, {
+          contentSourceMode: sourceOption.mode,
+          badge: sourceOption.badge,
+          title: sourceOption.title,
+          description: sourceOption.description,
+          disabledReason: sourceOption.disabledReason,
+          mineruState: sourceOption.mineruState,
+          mineruAction: sourceOption.mineruAction,
+          mineruActionTitle: sourceOption.mineruActionTitle,
+          mineruCacheReveal: canRevealMineruCacheForSourceOption(sourceOption),
+          selected:
+            sourceOption.mode === currentMode &&
+            sourceOption.paperContext.contextItemId ===
+              paperContext.contextItemId,
+          sourceOption: true,
+        }),
+      );
+    }
+    if (!menu.childElementCount) {
+      menu.appendChild(
+        buildPaperChipMenuCard(ownerDoc, paperContext, {
+          contentSourceMode: currentMode,
+        }),
+      );
+    }
+    positionPaperChipMenuAboveAnchor(menu, chip);
+    menu.style.display = "grid";
+  };
+  refreshOpenPaperChipMenu = () => {
+    if (
+      !paperChipMenu ||
+      !paperChipMenuAnchor ||
+      !paperChipMenuTarget ||
+      paperChipMenu.style.display === "none"
+    ) {
+      return;
+    }
+    openPaperChipMenu(paperChipMenuAnchor, paperChipMenuTarget, {
+      sticky: paperChipMenuSticky,
+    });
   };
   const resolvePaperContextFromChipElement = (
     chip: HTMLElement,
@@ -1491,8 +4143,9 @@ export function setupHandlers(
       return null;
     }
     if (item) {
-      const selectedPapers = normalizePaperContextEntries(
-        selectedPaperContextCache.get(item.id) || [],
+      const selectedPapers = getManualPaperContextsForItem(
+        item.id,
+        resolveAutoLoadedPaperContext(),
       );
       const matchedPaper = selectedPapers.find(
         (paperContext) =>
@@ -1545,7 +4198,13 @@ export function setupHandlers(
       | undefined;
     if (pane) {
       if (typeof pane.selectItems === "function") {
-        const selected = await pane.selectItems([paperContext.itemId], true);
+        const selectItems = pane.selectItems as (
+          itemIDs: number[],
+          options?: { selectInLibrary?: boolean },
+        ) => unknown;
+        const selected = await selectItems([paperContext.itemId], {
+          selectInLibrary: true,
+        });
         if (selected !== false) return true;
       }
       if (typeof pane.selectItem === "function") {
@@ -1554,10 +4213,13 @@ export function setupHandlers(
       }
       if (paperContext.contextItemId !== paperContext.itemId) {
         if (typeof pane.selectItems === "function") {
-          const selected = await pane.selectItems(
-            [paperContext.contextItemId],
-            true,
-          );
+          const selectItems = pane.selectItems as (
+            itemIDs: number[],
+            options?: { selectInLibrary?: boolean },
+          ) => unknown;
+          const selected = await selectItems([paperContext.contextItemId], {
+            selectInLibrary: true,
+          });
           if (selected !== false) return true;
         }
         if (typeof pane.selectItem === "function") {
@@ -1584,11 +4246,18 @@ export function setupHandlers(
     const removable = options?.removable === true;
     const fullText = options?.fullText === true;
     const contentSourceMode = options?.contentSourceMode || "text";
+    const sourceOptions = buildPaperSourceOptions(paperContext);
+    const hasSourceMenu = hasPaperChipSourceMenuOption(sourceOptions);
+    const hasReaderFocus =
+      isPaperContextReaderFocusableSourceMode(contentSourceMode);
+    const isStaticChip = !hasSourceMenu && !hasReaderFocus;
     const chip = createElement(
       ownerDoc,
       "div",
       "llm-selected-context llm-paper-context-chip",
     );
+    chip.dataset.paperContextMenu = hasSourceMenu ? "true" : "false";
+    chip.classList.toggle("llm-paper-context-chip-static", isStaticChip);
     if (options?.autoLoaded) {
       chip.classList.add("llm-paper-context-chip-autoloaded");
       chip.dataset.autoLoaded = "true";
@@ -1601,17 +4270,11 @@ export function setupHandlers(
     chip.dataset.fullText = fullText ? "true" : "false";
     chip.classList.toggle("llm-paper-context-chip-full", fullText);
     chip.dataset.contentSource = contentSourceMode;
-    const showPdfChipStyle =
-      contentSourceMode === "pdf" && (!isWebChatMode() || fullText);
-    const showTextChipStyle =
-      contentSourceMode === "text" ||
-      (isWebChatMode() && contentSourceMode === "pdf" && !fullText);
+    chip.classList.add(getContextSourceModeCssClassName(contentSourceMode));
     chip.classList.toggle(
-      "llm-paper-context-chip-mineru",
-      contentSourceMode === "mineru",
+      "llm-paper-context-chip-webchat-inactive",
+      isWebChatMode() && contentSourceMode === "pdf" && !fullText,
     );
-    chip.classList.toggle("llm-paper-context-chip-pdf", showPdfChipStyle);
-    chip.classList.toggle("llm-paper-context-chip-text", showTextChipStyle);
     chip.classList.add("collapsed");
 
     const chipHeader = createElement(
@@ -1624,12 +4287,26 @@ export function setupHandlers(
       "span",
       "llm-paper-context-chip-label",
       {
+        title: formatPaperContextChipTitle(paperContext, contentSourceMode),
+      },
+    );
+    const chipIcon = createContextIcon(
+      ownerDoc,
+      "paper",
+      "llm-paper-context-chip-icon",
+    );
+    const chipText = createElement(
+      ownerDoc,
+      "span",
+      "llm-paper-context-chip-text",
+      {
         textContent: formatPaperContextChipLabel(
           paperContext,
           contentSourceMode,
         ),
       },
     );
+    chipLabel.append(chipIcon, chipText);
     chipHeader.append(chipLabel);
 
     if (removable) {
@@ -1657,7 +4334,8 @@ export function setupHandlers(
     chipExpanded.appendChild(
       buildPaperChipMenuCard(ownerDoc, paperContext, { contentSourceMode }),
     );
-    chip.append(chipExpanded, chipHeader);
+    chip.append(chipExpanded);
+    chip.append(chipHeader);
 
     // Restore expanded (sticky) state after re-render
     const currentExpandedId = item
@@ -1671,6 +4349,72 @@ export function setupHandlers(
       chip.classList.remove("collapsed");
     }
     list.appendChild(chip);
+  };
+
+  const appendPaperSummaryChip = (
+    ownerDoc: Document,
+    list: HTMLDivElement,
+    params: {
+      paperCount: number;
+      expanded: boolean;
+      label: string;
+    },
+  ) => {
+    const summaryChip = createElement(
+      ownerDoc,
+      "div",
+      "llm-selected-context llm-paper-context-summary-chip",
+    ) as HTMLDivElement;
+    summaryChip.dataset.paperContextSummary = "true";
+    summaryChip.dataset.paperContextCount = `${params.paperCount}`;
+
+    const summaryToggle = createElement(
+      ownerDoc,
+      "button",
+      "llm-paper-context-summary-toggle",
+      {
+        type: "button",
+        title: params.expanded
+          ? t("Collapse paper contexts")
+          : t("Expand paper contexts"),
+      },
+    ) as HTMLButtonElement;
+    summaryToggle.setAttribute(
+      "aria-expanded",
+      params.expanded ? "true" : "false",
+    );
+    summaryToggle.setAttribute(
+      "aria-label",
+      params.expanded
+        ? t("Collapse paper contexts")
+        : t("Expand paper contexts"),
+    );
+
+    const summaryIcon = createContextIcon(
+      ownerDoc,
+      "papers",
+      "llm-paper-context-summary-icon",
+    );
+    const summaryText = createElement(
+      ownerDoc,
+      "span",
+      "llm-paper-context-summary-text",
+      { textContent: params.label },
+    );
+    summaryToggle.append(summaryIcon, summaryText);
+    const clearButton = createElement(
+      ownerDoc,
+      "button",
+      "llm-remove-img-btn llm-paper-context-summary-clear",
+      {
+        type: "button",
+        textContent: "×",
+        title: t("Clear all context"),
+      },
+    ) as HTMLButtonElement;
+    clearButton.setAttribute("aria-label", t("Clear all context"));
+    summaryChip.append(summaryToggle, clearButton);
+    list.appendChild(summaryChip);
   };
 
   const appendOtherRefChip = (
@@ -1688,7 +4432,6 @@ export function setupHandlers(
     chip.dataset.otherRefIndex = `${removableIndex}`;
     chip.classList.add("collapsed");
 
-    const icon = ref.refKind === "figure" ? "🖼" : "📎";
     const chipHeader = createElement(
       ownerDoc,
       "div",
@@ -1699,10 +4442,21 @@ export function setupHandlers(
       "span",
       "llm-other-ref-chip-label",
       {
-        textContent: `${icon} ${ref.title}`,
         title: `${ref.refKind === "figure" ? "Figure" : "File"}: ${ref.title}`,
       },
     );
+    const chipIcon = createContextIcon(
+      ownerDoc,
+      ref.refKind === "figure" ? "image" : "file",
+      "llm-other-ref-chip-icon",
+    );
+    const chipTitle = createElement(
+      ownerDoc,
+      "span",
+      "llm-other-ref-chip-title",
+      { textContent: ref.title },
+    );
+    chipLabel.append(chipIcon, chipTitle);
     const removeBtn = createElement(
       ownerDoc,
       "button",
@@ -1720,23 +4474,207 @@ export function setupHandlers(
     list.appendChild(chip);
   };
 
+  /** A folder or tag chip's name, with the papers removed in Task progress. */
+  const withExcludedCount = (name: string, excluded?: number[]) =>
+    excluded?.length
+      ? `${name} · ${
+          excluded.length === 1
+            ? t("1 excluded")
+            : t("{count} excluded").replace("{count}", `${excluded.length}`)
+        }`
+      : name;
+
+  const appendCollectionChip = (
+    ownerDoc: Document,
+    list: HTMLDivElement,
+    ref: CollectionContextRef,
+    removableIndex: number,
+  ) => {
+    const chip = createElement(
+      ownerDoc,
+      "div",
+      "llm-selected-context llm-collection-context-chip",
+    );
+    chip.dataset.collectionId = `${ref.collectionId}`;
+    chip.dataset.collectionIndex = `${removableIndex}`;
+    chip.classList.add("collapsed");
+
+    const chipHeader = createElement(
+      ownerDoc,
+      "div",
+      "llm-image-preview-header llm-selected-context-header llm-collection-chip-header",
+    );
+    const chipLabel = createElement(
+      ownerDoc,
+      "span",
+      "llm-collection-chip-label",
+      {
+        title: `Collection: ${ref.name}`,
+      },
+    );
+    const chipIcon = createContextIcon(
+      ownerDoc,
+      "collection",
+      "llm-collection-chip-icon",
+    );
+    const chipTitle = createElement(
+      ownerDoc,
+      "span",
+      "llm-collection-chip-title",
+      { textContent: withExcludedCount(ref.name, ref.excludedItemIds) },
+    );
+    chipLabel.append(chipIcon, chipTitle);
+    const removeBtn = createElement(
+      ownerDoc,
+      "button",
+      "llm-remove-img-btn llm-collection-clear",
+      {
+        type: "button",
+        textContent: "\u00D7",
+        title: `Remove ${ref.name}`,
+      },
+    ) as HTMLButtonElement;
+    removeBtn.dataset.collectionIndex = `${removableIndex}`;
+    removeBtn.setAttribute("aria-label", `Remove ${ref.name}`);
+    chipHeader.append(chipLabel, removeBtn);
+    chip.appendChild(chipHeader);
+    list.appendChild(chip);
+  };
+
+  const appendTagChip = (
+    ownerDoc: Document,
+    list: HTMLDivElement,
+    ref: TagContextRef,
+    removableIndex: number,
+  ) => {
+    const chip = createElement(
+      ownerDoc,
+      "div",
+      "llm-selected-context llm-tag-context-chip",
+    );
+    chip.dataset.tagIndex = `${removableIndex}`;
+    chip.classList.add("collapsed");
+
+    const chipHeader = createElement(
+      ownerDoc,
+      "div",
+      "llm-image-preview-header llm-selected-context-header llm-tag-chip-header",
+    );
+    const chipLabel = createElement(ownerDoc, "span", "llm-tag-chip-label", {
+      title: `Tag: ${ref.name}`,
+    });
+    const chipIcon = createContextIcon(ownerDoc, "tag", "llm-tag-chip-icon");
+    const chipTitle = createElement(ownerDoc, "span", "llm-tag-chip-title", {
+      textContent: withExcludedCount(ref.name, ref.excludedItemIds),
+    });
+    chipLabel.append(chipIcon, chipTitle);
+    const removeBtn = createElement(
+      ownerDoc,
+      "button",
+      "llm-remove-img-btn llm-tag-clear",
+      {
+        type: "button",
+        textContent: "\u00D7",
+        title: `Remove ${ref.name}`,
+      },
+    ) as HTMLButtonElement;
+    removeBtn.dataset.tagIndex = `${removableIndex}`;
+    removeBtn.setAttribute("aria-label", `Remove ${ref.name}`);
+    chipHeader.append(chipLabel, removeBtn);
+    chip.appendChild(chipHeader);
+    list.appendChild(chip);
+  };
+
+  const appendConversationChip = (
+    ownerDoc: Document,
+    list: HTMLDivElement,
+    ref: AttachedConversationRef,
+    removableIndex: number,
+  ) => {
+    const chip = createElement(
+      ownerDoc,
+      "div",
+      "llm-selected-context llm-conversation-context-chip",
+    );
+    chip.dataset.conversationIndex = `${removableIndex}`;
+    chip.classList.add("collapsed");
+
+    const chipHeader = createElement(
+      ownerDoc,
+      "div",
+      "llm-image-preview-header llm-selected-context-header llm-conversation-chip-header",
+    );
+    const labelText = formatAttachedConversationLabel(ref);
+    const chipLabel = createElement(
+      ownerDoc,
+      "span",
+      "llm-conversation-chip-label",
+      { title: labelText },
+    );
+    const chipIcon = createContextIcon(
+      ownerDoc,
+      "model",
+      "llm-conversation-chip-icon",
+    );
+    const chipTitle = createElement(
+      ownerDoc,
+      "span",
+      "llm-conversation-chip-title",
+      { textContent: labelText },
+    );
+    chipLabel.append(chipIcon, chipTitle);
+    const removeBtn = createElement(
+      ownerDoc,
+      "button",
+      "llm-remove-img-btn llm-conversation-clear",
+      {
+        type: "button",
+        textContent: "\u00D7",
+        title: `Remove ${ref.title}`,
+      },
+    ) as HTMLButtonElement;
+    removeBtn.dataset.conversationIndex = `${removableIndex}`;
+    removeBtn.setAttribute("aria-label", `Remove ${ref.title}`);
+    chipHeader.append(chipLabel, removeBtn);
+    chip.appendChild(chipHeader);
+    list.appendChild(chip);
+  };
+
   const updatePaperPreview = () => {
+    renderPaperPreview();
+    // Task progress lists what the context bar holds: follow every change.
+    syncTaskProgressPanel(body);
+  };
+
+  const renderPaperPreview = () => {
     if (!item || !paperPreview || !paperPreviewList) return;
+    closePaperChipMenu();
     const itemId = item.id;
-    const selectedPapers = normalizePaperContextEntries(
-      selectedPaperContextCache.get(itemId) || [],
+    const autoLoadedPaperContext = resolveAutoLoadedPaperContext();
+    const selectedPapers = getManualPaperContextsForItem(
+      itemId,
+      autoLoadedPaperContext,
     );
     const selectedOtherRefs = selectedOtherRefContextCache.get(itemId) || [];
-    const autoLoadedPaperContext = resolveAutoLoadedPaperContext();
+    const selectedCollections =
+      selectedCollectionContextCache.get(itemId) || [];
+    const selectedTags = selectedTagContextCache.get(itemId) || [];
+    const selectedConversations =
+      composeContextStore.attachedConversations.list(itemId);
     const hasAnyContext =
       selectedPapers.length > 0 ||
       selectedOtherRefs.length > 0 ||
+      selectedCollections.length > 0 ||
+      selectedTags.length > 0 ||
+      selectedConversations.length > 0 ||
       !!autoLoadedPaperContext;
     if (!hasAnyContext) {
       paperPreview.style.display = "none";
       paperPreviewList.innerHTML = "";
-      clearSelectedPaperState(itemId);
-      clearPaperContentSourceOverrides(itemId);
+      // Rendering an empty preview must not clear item-scoped compose state.
+      // Another mounted panel can share this conversation while resolving a
+      // different local context source; explicit remove/reset actions own the
+      // corresponding state mutation.
       return;
     }
     if (selectedPapers.length) {
@@ -1756,30 +4694,60 @@ export function setupHandlers(
     paperPreviewList.innerHTML = "";
     const ownerDoc = body.ownerDocument;
     if (!ownerDoc) return;
-    if (autoLoadedPaperContext) {
-      appendPaperChip(ownerDoc, paperPreviewList, autoLoadedPaperContext, {
-        autoLoaded: true,
-        fullText: isPaperContextFullTextMode(
-          resolvePaperContextNextSendMode(itemId, autoLoadedPaperContext),
-        ),
-        contentSourceMode: resolvePaperContentSourceMode(
-          itemId,
-          autoLoadedPaperContext,
-        ),
+    const effectivePaperCount =
+      selectedPapers.length + (autoLoadedPaperContext ? 1 : 0);
+    const paperCollapseState = getPaperContextCollapseState({
+      itemId,
+      paperCount: effectivePaperCount,
+      expandedByItem: selectedPaperContextListExpandedCache,
+    });
+    if (paperCollapseState.showSummaryChip) {
+      appendPaperSummaryChip(ownerDoc, paperPreviewList, {
+        paperCount: effectivePaperCount,
+        expanded: paperCollapseState.expanded,
+        label: paperCollapseState.summaryLabel,
       });
     }
-    selectedPapers.forEach((paperContext, index) => {
-      appendPaperChip(ownerDoc, paperPreviewList, paperContext, {
-        removable: true,
-        removableIndex: index,
-        fullText: isPaperContextFullTextMode(
-          resolvePaperContextNextSendMode(itemId, paperContext),
-        ),
-        contentSourceMode: resolvePaperContentSourceMode(itemId, paperContext),
+    if (paperCollapseState.showPaperChips) {
+      if (autoLoadedPaperContext) {
+        appendPaperChip(ownerDoc, paperPreviewList, autoLoadedPaperContext, {
+          autoLoaded: true,
+          // Beside an open child note, the paper can be taken out of the chat.
+          removable: canRemoveOpenNotePaper(Number(conversationKey || 0)),
+          fullText: isPaperContextFullTextMode(
+            resolvePaperContextNextSendMode(itemId, autoLoadedPaperContext),
+          ),
+          contentSourceMode: resolvePaperContentSourceMode(
+            itemId,
+            autoLoadedPaperContext,
+          ),
+        });
+      }
+      selectedPapers.forEach((paperContext, index) => {
+        appendPaperChip(ownerDoc, paperPreviewList, paperContext, {
+          removable: true,
+          removableIndex: index,
+          fullText: isPaperContextFullTextMode(
+            resolvePaperContextNextSendMode(itemId, paperContext),
+          ),
+          contentSourceMode: resolvePaperContentSourceMode(
+            itemId,
+            paperContext,
+          ),
+        });
       });
-    });
+    }
     selectedOtherRefs.forEach((ref, index) => {
       appendOtherRefChip(ownerDoc, paperPreviewList, ref, index);
+    });
+    selectedCollections.forEach((ref, index) => {
+      appendCollectionChip(ownerDoc, paperPreviewList, ref, index);
+    });
+    selectedTags.forEach((ref, index) => {
+      appendTagChip(ownerDoc, paperPreviewList, ref, index);
+    });
+    selectedConversations.forEach((ref, index) => {
+      appendConversationChip(ownerDoc, paperPreviewList, ref, index);
     });
   };
 
@@ -1885,7 +4853,7 @@ export function setupHandlers(
           !isManagedBlobPath(removedEntry.storedPath)
         ) {
           void removeAttachmentFile(removedEntry.storedPath).catch((err) => {
-            ztoolkit.log(
+            appLogger.warn(
               "LLM: Failed to remove discarded attachment file",
               err,
             );
@@ -1908,6 +4876,26 @@ export function setupHandlers(
     });
   };
 
+  const getSelectedScreenshotSupport = () => {
+    const selectedProfile = getSelectedProfile();
+    const currentModel = (
+      selectedProfile?.model ||
+      getSelectedModelInfo().currentModel ||
+      ""
+    ).trim();
+    const inputMode = getAdvancedModelParamsForEntry(
+      selectedProfile?.entryId,
+    )?.inputMode;
+    const screenshotUnsupported = isScreenshotUnsupportedModel(
+      currentModel,
+      selectedProfile?.providerProtocol,
+      selectedProfile?.authMode,
+      selectedProfile?.apiBase,
+      inputMode,
+    );
+    return { currentModel, screenshotUnsupported };
+  };
+
   // Helper to update image preview UI
   const updateImagePreview = () => {
     if (
@@ -1917,16 +4905,17 @@ export function setupHandlers(
       !previewExpanded ||
       !previewSelected ||
       !previewSelectedImg ||
-      !previewMeta
+      !previewMeta ||
+      !screenshotBtn
     )
       return;
     const ownerDoc = body.ownerDocument;
     if (!ownerDoc) return;
-    const { currentModel } = getSelectedModelInfo();
-    const imageContextUnsupported =
-      isImageContextUnsupportedModel(currentModel);
+    const { currentModel, screenshotUnsupported } =
+      getSelectedScreenshotSupport();
+    const screenshotDisabledHint = getScreenshotDisabledHint(currentModel);
     let selectedImages = selectedImageCache.get(item.id) || [];
-    if (imageContextUnsupported && selectedImages.length) {
+    if (screenshotUnsupported && selectedImages.length) {
       clearSelectedImageState(item.id);
       selectedImages = [];
     }
@@ -1976,12 +4965,12 @@ export function setupHandlers(
           "llm-preview-thumb",
           {
             type: "button",
-            title: `Image ${index + 1}`,
+            title: `Screenshot ${index + 1}`,
           },
         ) as HTMLButtonElement;
         thumbBtn.classList.toggle("active", index === activeIndex);
         const thumb = createElement(ownerDoc, "img", "llm-preview-img", {
-          alt: "Selected image",
+          alt: "Selected screenshot",
         }) as HTMLImageElement;
         thumb.src = imageUrl;
         thumbBtn.appendChild(thumb);
@@ -2003,7 +4992,7 @@ export function setupHandlers(
           {
             type: "button",
             textContent: "×",
-            title: `Remove image ${index + 1}`,
+            title: `Remove screenshot ${index + 1}`,
           },
         );
         removeOneBtn.addEventListener("click", (e: Event) => {
@@ -2033,14 +5022,25 @@ export function setupHandlers(
           }
           updateImagePreviewPreservingScroll();
           if (status) {
-            setStatus(status, `Image removed (${nextImages.length})`, "ready");
+            setStatus(
+              status,
+              `Screenshot removed (${nextImages.length})`,
+              "ready",
+            );
           }
         });
         thumbItem.append(thumbBtn, removeOneBtn);
         previewStrip.appendChild(thumbItem);
       }
       previewSelectedImg.src = selectedImages[activeIndex];
-      previewSelectedImg.alt = `Selected image ${activeIndex + 1}`;
+      previewSelectedImg.alt = `Selected screenshot ${activeIndex + 1}`;
+      screenshotBtn.disabled =
+        screenshotUnsupported || imageCount >= MAX_SELECTED_IMAGES;
+      screenshotBtn.title = screenshotUnsupported
+        ? screenshotDisabledHint
+        : imageCount >= MAX_SELECTED_IMAGES
+          ? `Max ${MAX_SELECTED_IMAGES} screenshots`
+          : `Add screenshot (${imageCount})`;
     } else {
       imagePreview.style.display = "none";
       imagePreview.classList.remove("expanded", "collapsed");
@@ -2049,12 +5049,16 @@ export function setupHandlers(
       previewStrip.innerHTML = "";
       previewSelected.style.display = "none";
       previewSelectedImg.removeAttribute("src");
-      previewSelectedImg.alt = "Selected image preview";
+      previewSelectedImg.alt = "Selected screenshot preview";
       previewMeta.textContent = formatFigureCountLabel(0);
       previewMeta.classList.remove("expanded");
       previewMeta.setAttribute("aria-expanded", "false");
       previewMeta.title = t("Expand figures panel");
       clearSelectedImageState(item.id);
+      screenshotBtn.disabled = screenshotUnsupported;
+      screenshotBtn.title = screenshotUnsupported
+        ? screenshotDisabledHint
+        : "Select figure screenshot";
     }
     applyResponsiveActionButtonsLayout();
   };
@@ -2065,7 +5069,23 @@ export function setupHandlers(
     if (!textContextKey) return;
     applySelectedTextPreview(body, textContextKey);
   };
+  const measureContextPreviewHeight = (): number => {
+    if (!contextPreviews) return 0;
+    const rect = contextPreviews.getBoundingClientRect?.();
+    const rectHeight = Number(rect?.height);
+    if (Number.isFinite(rectHeight) && rectHeight >= 0) return rectHeight;
+    const scrollHeight = Number(contextPreviews.scrollHeight);
+    if (Number.isFinite(scrollHeight) && scrollHeight >= 0) {
+      return scrollHeight;
+    }
+    const offsetHeight = Number(contextPreviews.offsetHeight);
+    return Number.isFinite(offsetHeight) && offsetHeight >= 0
+      ? offsetHeight
+      : 0;
+  };
   const syncConversationPanelState = () => {
+    syncQueuedFollowUpRegistration();
+    syncRequestUiForCurrentConversation();
     restoreDraftInputForCurrentConversation();
     updatePaperPreview();
     updateFilePreview();
@@ -2073,47 +5093,397 @@ export function setupHandlers(
     updateSelectedTextPreview();
   };
   activeContextPanelStateSync.set(body, syncConversationPanelState);
-  const updatePaperPreviewPreservingScroll = () => {
+  const disposeHistoryActivity = historyMenu
+    ? observeHistoryActivity(historyMenu)
+    : null;
+  // The menu is emptied on every redraw; the card lives in the panel root.
+  const disposeHistoryOriginCard = historyMenu
+    ? bindHistoryOriginCard(
+        body.ownerDocument as Document,
+        historyMenu,
+        panelRoot,
+      )
+    : null;
+  const runPanelStateRefreshNow = () => {
+    if (!panelRoot.isConnected) return;
+    const previousHeight = measureContextPreviewHeight();
     if (!item) {
       runWithChatScrollGuard(syncConversationPanelState);
-      return;
+    } else {
+      refreshConversationPanels(body, item, {
+        includeChat: false,
+        includePanelState: true,
+      });
     }
-    refreshConversationPanels(body, item, {
-      includeChat: false,
-      includePanelState: true,
+    const nextHeight = measureContextPreviewHeight();
+    hooks?.onContextPreviewRendered?.({
+      previousHeight,
+      nextHeight,
     });
+  };
+  const panelStateRefreshScheduler = createCoalescedFrameScheduler({
+    getWindow: () => body.ownerDocument?.defaultView || null,
+    run: runPanelStateRefreshNow,
+  });
+  panelLifecycle.add(panelStateRefreshScheduler.dispose);
+  const schedulePanelStateRefresh = () => {
+    panelStateRefreshScheduler.schedule();
+  };
+  const flushPanelStateRefreshNow = () => {
+    panelStateRefreshScheduler.flush();
+  };
+  const updatePaperPreviewPreservingScroll = () => {
+    schedulePanelStateRefresh();
+  };
+  requestAutoLoadedPaperContextRefresh = updatePaperPreviewPreservingScroll;
+
+  // Task progress lists the context bar's papers and can remove one. A paper
+  // added on its own loses its chip; a paper that came with a folder or a tag
+  // is excluded from that folder or tag (the chip stays and counts it), so
+  // retrieval and the next question leave it out.
+  body.addEventListener(TASK_PROGRESS_REMOVE_PAPER_EVENT, (event: Event) => {
+    void removeTaskProgressPaper(event);
+  });
+  // "Source" on a passage the card lists, or a citation under its paper:
+  // open the paper at the passage.
+  body.addEventListener(TASK_PROGRESS_OPEN_PASSAGE_EVENT, (event: Event) => {
+    const target = (event as CustomEvent<TaskPaperPassageTarget>).detail;
+    if (!target || !(Number(target.itemId) > 0)) return;
+    const button =
+      (event.target as Element | null)?.closest?.<HTMLButtonElement>(
+        "button.llm-task-paper-open, button.llm-task-paper-citation",
+      ) || null;
+    void navigateToTaskPaperPassage({ body, target, button }).catch(
+      (error: unknown) => {
+        appLogger.warn("LLM task progress passage open failed", error);
+      },
+    );
+  });
+  // "Open page" on a scholarly paper or web page: the side panel's page view
+  // when the window has one, otherwise the default browser.
+  body.addEventListener(TASK_PROGRESS_OPEN_SOURCE_EVENT, (event: Event) => {
+    const source = (event as CustomEvent<TaskProgressOpenSourceDetail>).detail
+      ?.source;
+    if (!source?.url) return;
+    openWebSourceLink(body.ownerDocument, {
+      url: source.url,
+      title: source.title,
+      organization: source.organization,
+      hostname: source.hostname,
+      faviconUrl: source.faviconUrl,
+      ...(source.kind === "paper" ? { kind: "paper" as const } : {}),
+      runId: (event as CustomEvent<TaskProgressOpenSourceDetail>).detail.runId,
+    });
+  });
+  let clearAnswerLight: ((event: Event) => void) | null = null;
+  /**
+   * Scroll the chat to `target`, pulse what was lit (and flash `mark`), and
+   * keep the light until the next click in the chat.
+   */
+  const showLitAnswer = (
+    chatBox: HTMLDivElement | null,
+    target: HTMLElement,
+    lit: HTMLElement[],
+    mark: HTMLElement | null,
+  ) => {
+    const win = body.ownerDocument?.defaultView;
+    // Its start at the top of what shows of the chat: a long sentence reads
+    // down from there, above the chips and composer. As a navigation, so a
+    // chat that was following its last answer stops pulling back down.
+    const navigated =
+      chatBox &&
+      navigateChatToMessage({
+        conversationKey: Number(panelRoot.dataset.itemId),
+        chatBox,
+        targetElement: target,
+        behavior: win?.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches
+          ? "auto"
+          : "smooth",
+        // Its first line below what covers the chat's top (the standalone
+        // window's title row runs over it), with the chat's own gap.
+        viewportOffsetTop:
+          (Number.parseFloat(
+            win?.getComputedStyle(chatBox)?.scrollPaddingTop || "0",
+          ) || 0) + getChatCoveredTop(chatBox),
+      });
+    if (!navigated) {
+      try {
+        target.scrollIntoView({ block: "start", behavior: "smooth" });
+      } catch {
+        target.scrollIntoView();
+      }
+    }
+    pulseAnswerQuote(lit);
+    if (mark) {
+      mark.classList.remove("llm-web-source-flash");
+      void mark.getBoundingClientRect();
+      mark.classList.add("llm-web-source-flash");
+      win?.setTimeout(
+        () => mark.classList.remove("llm-web-source-flash"),
+        1600,
+      );
+    }
+    if (lit.length) {
+      // The light stays until the next click in the chat, not on the
+      // scrollbar or the lit words (to select and copy them).
+      const chat = body.querySelector("#llm-chat-box") || body;
+      if (clearAnswerLight)
+        chat.removeEventListener("mousedown", clearAnswerLight);
+      const clear = (event: Event) => {
+        const hit = event.target as Element | null;
+        if (hit === chat || lit.some((node) => hit && node.contains(hit)))
+          return;
+        chat.removeEventListener("mousedown", clear);
+        clearAnswerLight = null;
+        clearAnswerQuoteHighlights(body);
+      };
+      clearAnswerLight = clear;
+      win?.setTimeout(() => {
+        if (clearAnswerLight === clear)
+          chat.addEventListener("mousedown", clear);
+      }, 0);
+    }
+  };
+  // "Show in answer": scroll the chat to the sentence that uses the source,
+  // light it, and flash its marker (or a library paper's quote chip).
+  body.addEventListener(TASK_PROGRESS_SHOW_IN_ANSWER_EVENT, (event: Event) => {
+    const detail = (event as CustomEvent<TaskProgressShowInAnswerDetail>)
+      .detail;
+    if (!detail?.key) return;
+    const chatBox = body.querySelector(
+      "#llm-chat-box",
+    ) as HTMLDivElement | null;
+    // Older turns of a long conversation may still be waiting to be drawn.
+    flushPendingChatRender(chatBox);
+    clearAnswerQuoteHighlights(body);
+    const roots = findAnswerRoots(body, detail.runId);
+    // A cited passage: every sentence that cites it, by its marks.
+    const passage = detail.citationId
+      ? lightCitedPassage(roots, detail.citationId, detail.texts || [])
+      : null;
+    const mark = passage ? passage.mark : findAnswerSourceMark(detail);
+    const lit = passage
+      ? passage.lit
+      : detail.text
+        ? highlightAnswerQuote(roots, detail.text, mark)
+        : [];
+    // Never a click that does nothing: without the sentence or its marker,
+    // the run's answer itself, and a line that says so.
+    const own = detail.runId ? roots[0] : undefined;
+    const target = lit[0] || mark || own;
+    if (!lit.length && !mark && status && (detail.text || detail.citationId))
+      setStatus(
+        status,
+        target
+          ? t("Couldn't find that sentence in the answer; showing the answer")
+          : t("Couldn't find that sentence in the chat"),
+        "warning",
+      );
+    if (!target) return;
+    showLitAnswer(chatBox, target, lit, mark);
+  });
+  // A chip quoting a model response: show the quoted words in the answer.
+  body.addEventListener(SHOW_QUOTED_ANSWER_TEXT_EVENT, (event: Event) => {
+    const detail = (event as CustomEvent<ShowQuotedAnswerTextDetail>).detail;
+    if (!detail?.text) return;
+    const chatBox = body.querySelector(
+      "#llm-chat-box",
+    ) as HTMLDivElement | null;
+    // Older turns of a long conversation may still be waiting to be drawn.
+    flushPendingChatRender(chatBox);
+    clearAnswerQuoteHighlights(body);
+    const lit = highlightQuotedAnswerText(
+      body,
+      detail.text,
+      detail.answerWords,
+    );
+    if (!lit[0]) return;
+    showLitAnswer(chatBox, lit[0], lit, null);
+  });
+  /**
+   * Light each sentence that cites a passage near the answer's marks that
+   * hold its id (the nth sentence by the mark that closes it); a sentence
+   * whose words are not found lights as its mark's own sentence. A passage the answer
+   * only quotes lights its card. In reading order, with its first mark.
+   */
+  const lightCitedPassage = (
+    roots: readonly HTMLElement[],
+    citationId: string,
+    texts: readonly string[],
+  ): { mark: HTMLElement | null; lit: HTMLElement[] } => {
+    const marks = roots.flatMap(
+      (root) =>
+        Array.from(
+          root.querySelectorAll(".llm-paper-cite-mark[data-citation-ids]"),
+        ) as HTMLElement[],
+    );
+    const own = marks.filter((node) =>
+      (node.dataset.citationIds || "").split(" ").includes(citationId),
+    );
+    const lit: HTMLElement[] = [];
+    const add = (nodes: readonly HTMLElement[]) => {
+      for (const node of nodes) if (!lit.includes(node)) lit.push(node);
+    };
+    // One mark per sentence, as `texts` has one entry per sentence.
+    const closing = sentenceClosingMarks(own);
+    texts.forEach((text, index) => {
+      const near = closing[index] || own[0] || null;
+      const found = text ? highlightAnswerQuote(roots, text, near) : [];
+      if (found.length) add(found);
+      else if (closing[index]) add(highlightSentenceBeforeMark(closing[index]));
+    });
+    if (!lit.length)
+      for (const node of own) add(highlightSentenceBeforeMark(node));
+    if (!lit.length) add(highlightAnswerQuoteCard(roots, citationId));
+    lit.sort((left, right) =>
+      left.compareDocumentPosition(right) & 4 ? -1 : 1,
+    );
+    return { mark: own[0] || null, lit };
+  };
+  const findAnswerSourceMark = (
+    detail: TaskProgressShowInAnswerDetail,
+  ): HTMLElement | null => {
+    const indicators = Array.from(
+      body.querySelectorAll(".llm-web-source-indicator"),
+    ) as HTMLElement[];
+    const ofRun = (node: HTMLElement, runId?: string) =>
+      !runId || node.dataset.runId === runId;
+    // The quote's own marker first.
+    if (detail.anchor !== undefined) {
+      const own =
+        indicators.find(
+          (node) =>
+            ofRun(node, detail.runId) &&
+            node.dataset.anchorIndex === String(detail.anchor),
+        ) || null;
+      if (own) return own;
+    }
+    const marks = (runId?: string) =>
+      indicators.find(
+        (node) =>
+          ofRun(node, runId) &&
+          node.dataset.placement !== "end" &&
+          (node.dataset.sourceKeys || "").split(" ").includes(detail.key),
+      ) || null;
+    const itemId = Number(detail.itemId);
+    const chip = (runId?: string) =>
+      itemId > 0 ? findCitationChipForItem(body, itemId, runId) : null;
+    // Only the run's own: another answer's chip would lead to that answer.
+    return marks(detail.runId) || chip(detail.runId);
+  };
+  // "Search scholarly sources too" / "Search the web too": ask it as a
+  // follow-up.
+  body.addEventListener(TASK_PROGRESS_OFFER_EVENT, (event: Event) => {
+    const what = (event as CustomEvent<TaskProgressOfferDetail>).detail?.what;
+    if (what !== "scholarly" && what !== "web") return;
+    if (!item || isRequestPending(getConversationKey(item))) return;
+    void doSend({
+      overrideText:
+        what === "web"
+          ? t("Yes, search the web too.")
+          : t("Yes, search scholarly sources too."),
+      // The composer's own draft stays; nothing to put back if it fails.
+      preserveInputDraft: true,
+      restoreQueuedInput: () => undefined,
+    });
+  });
+  const removeTaskProgressPaper = async (event: Event) => {
+    if (!item) return;
+    const owner = item;
+    const itemId = Math.floor(
+      Number((event as CustomEvent<{ itemId?: number }>).detail?.itemId || 0),
+    );
+    if (!(itemId > 0)) return;
+    const autoLoaded = resolveAutoLoadedPaperContext();
+    if (autoLoaded?.itemId === itemId) return;
+    const papers = getManualPaperContextsForItem(item.id, autoLoaded);
+    const removed = papers.filter((paper) => paper.itemId === itemId);
+    let changed = false;
+    if (removed.length) {
+      for (const paper of removed) {
+        paperContextModeOverrides.delete(ownerScopedPaperKey(item.id, paper));
+      }
+      const next = papers.filter((paper) => paper.itemId !== itemId);
+      if (next.length) selectedPaperContextCache.set(item.id, next);
+      else clearSelectedPaperState(item.id);
+      changed = true;
+    }
+    // A folder or tag that also brings the paper keeps it out from now on.
+    const collections = selectedCollectionContextCache.get(item.id) || [];
+    const tags = selectedTagContextCache.get(item.id) || [];
+    const libraryID =
+      collections[0]?.libraryID || tags[0]?.libraryID || item.libraryID;
+    const snapshot =
+      collections.length || tags.length
+        ? await libraryIndexService.getSnapshot(libraryID).catch(() => null)
+        : null;
+    // The panel moved on to another conversation while the index loaded.
+    if (item !== owner) return;
+    if (snapshot) {
+      const holds = (
+        contexts: Parameters<typeof resolveTaskPaperScopeItemIds>[1],
+      ) => resolveTaskPaperScopeItemIds(snapshot, contexts).includes(itemId);
+      const exclude = <T extends { excludedItemIds?: number[] }>(ref: T): T =>
+        ({
+          ...ref,
+          excludedItemIds: [...(ref.excludedItemIds || []), itemId],
+        }) as T;
+      let excluded = false;
+      const nextCollections = collections.map((ref) => {
+        if (!holds({ collections: [ref] })) return ref;
+        excluded = true;
+        return exclude(ref);
+      });
+      const nextTags = tags.map((ref) => {
+        if (!holds({ tags: [ref] })) return ref;
+        excluded = true;
+        return exclude(ref);
+      });
+      if (excluded) {
+        if (collections.length)
+          selectedCollectionContextCache.set(item.id, nextCollections);
+        if (tags.length) selectedTagContextCache.set(item.id, nextTags);
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    initializedConversationComposeContextKeys.add(item.id);
+    updatePaperPreviewPreservingScroll();
   };
   const updateFilePreviewPreservingScroll = () => {
-    if (!item) {
-      runWithChatScrollGuard(syncConversationPanelState);
-      return;
-    }
-    refreshConversationPanels(body, item, {
-      includeChat: false,
-      includePanelState: true,
-    });
+    schedulePanelStateRefresh();
   };
   const updateImagePreviewPreservingScroll = () => {
-    if (!item) {
-      runWithChatScrollGuard(syncConversationPanelState);
-      return;
-    }
-    refreshConversationPanels(body, item, {
-      includeChat: false,
-      includePanelState: true,
-    });
+    schedulePanelStateRefresh();
   };
   const updateSelectedTextPreviewPreservingScroll = () => {
-    if (!item) {
-      runWithChatScrollGuard(syncConversationPanelState);
-      return;
-    }
-    refreshConversationPanels(body, item, {
-      includeChat: false,
-      includePanelState: true,
-    });
+    schedulePanelStateRefresh();
   };
+  // A Claude Code turn reported whether it really ran in fast mode.
+  cleanupClaudeFastModeReports = onClaudeFastModeReport(() => {
+    if (setupHandlersCleaned) return;
+    updateModelButton();
+    if (isFloatingMenuOpen(modelMenu)) refreshOpenModelMenu();
+  });
+  cleanupMineruPaperSourceObservers = (() => {
+    const unsubscribeProcessing = onProcessingStatusChange(() => {
+      syncMineruPaperSourceState();
+      updatePaperPreviewPreservingScroll();
+      refreshOpenPaperChipMenu();
+    });
+    const unsubscribeBatch = onBatchStateChange(() => {
+      refreshOpenPaperChipMenu();
+    });
+    return () => {
+      unsubscribeProcessing();
+      unsubscribeBatch();
+    };
+  })();
+  // Counts chat draws, so an in-place paper switch can tell that another
+  // conversation was drawn while it was loading.
+  let chatDrawCount = 0;
   const refreshChatPreservingScroll = () => {
+    chatDrawCount += 1;
     if (!item) {
       runWithChatScrollGuard(() => {
         refreshChat(body, item);
@@ -2122,1883 +5492,279 @@ export function setupHandlers(
     }
     refreshConversationPanels(body, item);
   };
-
-  type HistorySearchTextCandidate = {
-    kind: "title" | "message";
-    text: string;
-    normalizedText: string;
-  };
-  type HistorySearchDocument = {
-    conversationKey: number;
-    candidates: HistorySearchTextCandidate[];
-  };
-  type HistorySearchRange = {
-    start: number;
-    end: number;
-  };
-  type HistorySearchResult = {
-    entry: ConversationHistoryEntry;
-    matchCount: number;
-    titleRanges: HistorySearchRange[];
-    previewText: string;
-    previewRanges: HistorySearchRange[];
-  };
-
-  let latestPaperHistoryEntries: ConversationHistoryEntry[] = [];
-
-  // Day-group helpers for history menu
-  const getDayGroupLabel = (ts: number): string => {
-    const now = new Date();
-    const todayStart = new Date(
-      now.getFullYear(),
-      now.getMonth(),
-      now.getDate(),
-    ).getTime();
-    const yesterdayStart = todayStart - 86_400_000;
-    const weekStart = todayStart - 6 * 86_400_000;
-    const monthStart = todayStart - 29 * 86_400_000;
-    if (ts >= todayStart) return t("Today");
-    if (ts >= yesterdayStart) return t("Yesterday");
-    if (ts >= weekStart) return t("Last 7 days");
-    if (ts >= monthStart) return t("Last 30 days");
-    return t("Older");
-  };
-
-  const groupEntriesByDay = (
-    entries: ConversationHistoryEntry[],
-  ): Array<{ label: string; items: ConversationHistoryEntry[] }> => {
-    const groups: Array<{ label: string; items: ConversationHistoryEntry[] }> =
-      [];
-    let currentLabel = "";
-    for (const entry of entries) {
-      const label = getDayGroupLabel(entry.lastActivityAt);
-      if (label !== currentLabel) {
-        currentLabel = label;
-        groups.push({ label, items: [] });
-      }
-      groups[groups.length - 1].items.push(entry);
-    }
-    return groups;
-  };
-  let historySearchQuery = "";
-  let historySearchExpanded = false;
-  let historySearchLoadSeq = 0;
-  const historySearchDocumentCache = new Map<number, HistorySearchDocument>();
-  const historySearchDocumentTasks = new Map<
-    number,
-    Promise<HistorySearchDocument>
-  >();
-  let paperHistoryLoadSeq = 0;
-  let pendingHistoryDeletion: PendingHistoryDeletion | null = null;
-  const pendingHistoryDeletionKeys = new Set<number>();
-  const MESSAGE_TURN_UNDO_WINDOW_MS = 8000;
-  type PendingTurnDeletion = {
-    conversationKey: number;
-    userTimestamp: number;
-    assistantTimestamp: number;
-    userIndex: number;
-    userMessage: Message;
-    assistantMessage: Message;
-    timeoutId: number | null;
-    expiresAt: number;
-  };
-  let pendingTurnDeletion: PendingTurnDeletion | null = null;
-
-  const getWindowTimeout = (fn: () => void, delayMs: number): number => {
-    const win = body.ownerDocument?.defaultView;
-    if (win) return win.setTimeout(fn, delayMs);
-    return (setTimeout(fn, delayMs) as unknown as number) || 0;
-  };
-
-  const clearWindowTimeout = (timeoutId: number | null) => {
-    if (!Number.isFinite(timeoutId)) return;
-    const win = body.ownerDocument?.defaultView;
-    if (win) {
-      win.clearTimeout(timeoutId as number);
+  const refreshOwnChatPreservingScroll = () => {
+    if (!item) {
+      refreshChatPreservingScroll();
       return;
     }
-    clearTimeout(timeoutId as unknown as ReturnType<typeof setTimeout>);
+    chatDrawCount += 1;
+    refreshChat(body, item);
   };
 
-  const hideHistoryUndoToast = () => {
-    if (historyUndo) historyUndo.style.display = "none";
-    if (historyUndoText) historyUndoText.textContent = "";
-  };
-
-  const showHistoryUndoToast = (title: string) => {
-    if (!historyUndo || !historyUndoText) return;
-    const displayTitle =
-      normalizeHistoryTitle(title) || normalizeHistoryTitle("Untitled chat");
-    historyUndoText.textContent = `Deleted "${displayTitle}"`;
-    historyUndo.style.display = "flex";
-  };
-
-  const showTurnUndoToast = () => {
-    if (!historyUndo || !historyUndoText) return;
-    historyUndoText.textContent = t("Deleted one turn");
-    historyUndo.style.display = "flex";
-  };
-
-  const cloneTurnMessageForUndo = (message: Message): Message => ({
-    ...message,
-    selectedTexts: Array.isArray(message.selectedTexts)
-      ? [...message.selectedTexts]
-      : undefined,
-    selectedTextSources: Array.isArray(message.selectedTextSources)
-      ? [...message.selectedTextSources]
-      : undefined,
-    selectedTextPaperContexts: Array.isArray(message.selectedTextPaperContexts)
-      ? [...message.selectedTextPaperContexts]
-      : undefined,
-    screenshotImages: Array.isArray(message.screenshotImages)
-      ? [...message.screenshotImages]
-      : undefined,
-    paperContexts: Array.isArray(message.paperContexts)
-      ? [...message.paperContexts]
-      : undefined,
-    fullTextPaperContexts: Array.isArray(message.fullTextPaperContexts)
-      ? [...message.fullTextPaperContexts]
-      : undefined,
-    attachments: Array.isArray(message.attachments)
-      ? message.attachments.map((attachment) => ({ ...attachment }))
-      : undefined,
-  });
-
-  const findTurnPairByTimestamps = (
-    history: Message[],
-    userTimestamp: number,
-    assistantTimestamp: number,
-  ): {
-    userIndex: number;
-    userMessage: Message;
-    assistantMessage: Message;
-  } | null => {
-    const normalizedUserTimestamp = Number.isFinite(userTimestamp)
-      ? Math.floor(userTimestamp)
-      : 0;
-    const normalizedAssistantTimestamp = Number.isFinite(assistantTimestamp)
-      ? Math.floor(assistantTimestamp)
-      : 0;
-    if (normalizedUserTimestamp <= 0 || normalizedAssistantTimestamp <= 0) {
-      return null;
-    }
-    for (let index = 0; index < history.length - 1; index++) {
-      const userMessage = history[index];
-      const assistantMessage = history[index + 1];
-      if (!userMessage || !assistantMessage) continue;
-      if (
-        userMessage.role !== "user" ||
-        assistantMessage.role !== "assistant"
-      ) {
-        continue;
-      }
-      if (
-        Math.floor(userMessage.timestamp) === normalizedUserTimestamp &&
-        Math.floor(assistantMessage.timestamp) === normalizedAssistantTimestamp
-      ) {
-        return { userIndex: index, userMessage, assistantMessage };
-      }
-    }
-    return null;
-  };
-
-  const collectAttachmentHashesFromMessages = (
-    messages: Message[],
-  ): string[] => {
-    const hashes = new Set<string>();
-    for (const message of messages) {
-      const attachments = Array.isArray(message.attachments)
-        ? message.attachments
-        : [];
-      for (const attachment of attachments) {
-        if (!attachment || attachment.category === "image") continue;
-        const contentHash =
-          normalizeAttachmentContentHash(attachment.contentHash) ||
-          extractManagedBlobHash(attachment.storedPath);
-        if (!contentHash) continue;
-        hashes.add(contentHash);
-      }
-    }
-    return Array.from(hashes);
-  };
-
-  const isHistoryEntryActive = (entry: ConversationHistoryEntry): boolean => {
-    if (!item) return false;
-    return getConversationKey(item) === entry.conversationKey;
-  };
-
-  const normalizeHistorySearchQuery = (value: string): string =>
-    sanitizeText(value || "")
-      .trim()
-      .toLocaleLowerCase();
-
-  const normalizeHistorySearchText = (value: unknown): string =>
-    sanitizeText(typeof value === "string" ? value : String(value || ""))
-      .replace(/\s+/g, " ")
-      .trim();
-
-  const tokenizeHistorySearchQuery = (normalizedQuery: string): string[] =>
-    Array.from(
-      new Set(
-        normalizedQuery
-          .split(/\s+/)
-          .map((token) => token.trim())
-          .filter(Boolean),
-      ),
-    );
-
-  const countHistorySearchTokenOccurrences = (
-    normalizedText: string,
-    token: string,
-  ): { count: number; firstIndex: number } => {
-    if (!normalizedText || !token) {
-      return { count: 0, firstIndex: -1 };
-    }
-    let count = 0;
-    let firstIndex = -1;
-    let cursor = 0;
-    while (cursor < normalizedText.length) {
-      const index = normalizedText.indexOf(token, cursor);
-      if (index < 0) break;
-      count += 1;
-      if (firstIndex < 0) {
-        firstIndex = index;
-      }
-      cursor = index + token.length;
-    }
-    return { count, firstIndex };
-  };
-
-  const collectHistorySearchRanges = (
-    text: string,
-    searchTokens: string[],
-  ): HistorySearchRange[] => {
-    if (!text || !searchTokens.length) return [];
-    const normalizedText = text.toLocaleLowerCase();
-    const ranges: HistorySearchRange[] = [];
-    for (const token of searchTokens) {
-      let cursor = 0;
-      while (cursor < normalizedText.length) {
-        const index = normalizedText.indexOf(token, cursor);
-        if (index < 0) break;
-        ranges.push({
-          start: index,
-          end: index + token.length,
-        });
-        cursor = index + token.length;
-      }
-    }
-    if (!ranges.length) return [];
-    ranges.sort((a, b) => {
-      if (a.start !== b.start) return a.start - b.start;
-      return a.end - b.end;
-    });
-    const merged: HistorySearchRange[] = [ranges[0]];
-    for (const range of ranges.slice(1)) {
-      const previous = merged[merged.length - 1];
-      if (range.start <= previous.end) {
-        previous.end = Math.max(previous.end, range.end);
-        continue;
-      }
-      merged.push({ ...range });
-    }
-    return merged;
-  };
-
-  const appendHistorySearchHighlightedText = (
-    container: HTMLElement,
-    text: string,
-    ranges: HistorySearchRange[],
-  ) => {
-    container.textContent = "";
-    if (!ranges.length) {
-      container.textContent = text;
-      return;
-    }
-    const ownerDoc = container.ownerDocument;
-    if (!ownerDoc) {
-      container.textContent = text;
-      return;
-    }
-    let cursor = 0;
-    for (const range of ranges) {
-      const start = Math.max(0, Math.min(text.length, range.start));
-      const end = Math.max(start, Math.min(text.length, range.end));
-      if (start > cursor) {
-        container.appendChild(
-          ownerDoc.createTextNode(text.slice(cursor, start)),
-        );
-      }
-      const mark = createElement(
-        ownerDoc,
-        "mark",
-        "llm-history-search-highlight",
-        {
-          textContent: text.slice(start, end),
-        },
-      );
-      container.appendChild(mark);
-      cursor = end;
-    }
-    if (cursor < text.length) {
-      container.appendChild(ownerDoc.createTextNode(text.slice(cursor)));
-    }
-  };
-
-  const scoreHistorySearchCandidate = (
-    candidate: HistorySearchTextCandidate,
-    searchTokens: string[],
-  ): { matchCount: number; firstIndex: number } => {
-    let matchCount = 0;
-    let firstIndex = -1;
-    for (const token of searchTokens) {
-      const occurrence = countHistorySearchTokenOccurrences(
-        candidate.normalizedText,
-        token,
-      );
-      matchCount += occurrence.count;
-      if (
-        occurrence.firstIndex >= 0 &&
-        (firstIndex < 0 || occurrence.firstIndex < firstIndex)
-      ) {
-        firstIndex = occurrence.firstIndex;
-      }
-    }
-    return { matchCount, firstIndex };
-  };
-
-  const buildHistorySearchPreview = (
-    text: string,
-    searchTokens: string[],
-  ): { previewText: string; previewRanges: HistorySearchRange[] } => {
-    const normalizedText = normalizeHistorySearchText(text);
-    if (!normalizedText) {
-      return { previewText: "", previewRanges: [] };
-    }
-    const ranges = collectHistorySearchRanges(normalizedText, searchTokens);
-    if (!ranges.length) {
-      return { previewText: "", previewRanges: [] };
-    }
-    const firstRange = ranges[0];
-    const beforeContext = 14;
-    const afterContext = 52;
-    const minimumSnippetLength = 72;
-    let start = Math.max(0, firstRange.start - beforeContext);
-    let end = Math.min(normalizedText.length, firstRange.end + afterContext);
-    if (end - start < minimumSnippetLength) {
-      const deficit = minimumSnippetLength - (end - start);
-      const shiftLeft = Math.min(start, Math.ceil(deficit / 2));
-      start -= shiftLeft;
-      end = Math.min(normalizedText.length, end + (deficit - shiftLeft));
-    }
-    const prefix = start > 0 ? "... " : "";
-    const suffix = end < normalizedText.length ? " ..." : "";
-    const snippet = normalizedText.slice(start, end);
-    const snippetRanges = ranges
-      .filter((range) => range.end > start && range.start < end)
-      .map((range) => ({
-        start: prefix.length + Math.max(0, range.start - start),
-        end: prefix.length + Math.min(end, range.end) - start,
-      }));
-    return {
-      previewText: `${prefix}${snippet}${suffix}`,
-      previewRanges: snippetRanges,
-    };
-  };
-
-  const buildHistorySearchDocument = async (
-    entry: ConversationHistoryEntry,
-  ): Promise<HistorySearchDocument> => {
-    const titleText = normalizeHistorySearchText(entry.title);
-    const messages = await loadConversation(
-      entry.conversationKey,
-      PERSISTED_HISTORY_LIMIT,
-    );
-    const candidates: HistorySearchTextCandidate[] = [];
-    if (titleText) {
-      candidates.push({
-        kind: "title",
-        text: titleText,
-        normalizedText: titleText.toLocaleLowerCase(),
-      });
-    }
-    for (const message of messages) {
-      const text = normalizeHistorySearchText(message.text);
-      if (!text) continue;
-      candidates.push({
-        kind: "message",
-        text,
-        normalizedText: text.toLocaleLowerCase(),
-      });
-    }
-    return {
-      conversationKey: entry.conversationKey,
-      candidates,
-    };
-  };
-
-  const ensureHistorySearchDocument = async (
-    entry: ConversationHistoryEntry,
-  ): Promise<HistorySearchDocument> => {
-    const cached = historySearchDocumentCache.get(entry.conversationKey);
-    if (cached) return cached;
-    const pending = historySearchDocumentTasks.get(entry.conversationKey);
-    if (pending) return pending;
-    const task = buildHistorySearchDocument(entry)
-      .then((document) => {
-        historySearchDocumentCache.set(entry.conversationKey, document);
-        historySearchDocumentTasks.delete(entry.conversationKey);
-        return document;
-      })
-      .catch((error) => {
-        historySearchDocumentTasks.delete(entry.conversationKey);
-        ztoolkit.log("LLM: Failed to index conversation history for search", {
-          conversationKey: entry.conversationKey,
-          error,
-        });
-        const fallback: HistorySearchDocument = {
-          conversationKey: entry.conversationKey,
-          candidates: [],
-        };
-        historySearchDocumentCache.set(entry.conversationKey, fallback);
-        return fallback;
-      });
-    historySearchDocumentTasks.set(entry.conversationKey, task);
-    return task;
-  };
-
-  const ensureHistorySearchDocuments = async (
-    entries: ConversationHistoryEntry[],
-  ) => {
-    await Promise.all(
-      entries.map((entry) => ensureHistorySearchDocument(entry)),
-    );
-  };
-
-  const buildHistorySearchResults = (
-    entries: ConversationHistoryEntry[],
-    normalizedQuery: string,
-  ): HistorySearchResult[] => {
-    const searchTokens = tokenizeHistorySearchQuery(normalizedQuery);
-    if (!searchTokens.length) return [];
-    const results: HistorySearchResult[] = [];
-    for (const entry of entries) {
-      const document = historySearchDocumentCache.get(entry.conversationKey);
-      if (!document) continue;
-      let matchCount = 0;
-      let bestPreviewCandidate: HistorySearchTextCandidate | null = null;
-      let bestPreviewScore = 0;
-      let bestPreviewIndex = Number.POSITIVE_INFINITY;
-      for (const candidate of document.candidates) {
-        const score = scoreHistorySearchCandidate(candidate, searchTokens);
-        if (score.matchCount <= 0) continue;
-        matchCount += score.matchCount;
-        if (
-          candidate.kind === "message" &&
-          (score.matchCount > bestPreviewScore ||
-            (score.matchCount === bestPreviewScore &&
-              score.firstIndex >= 0 &&
-              score.firstIndex < bestPreviewIndex))
-        ) {
-          bestPreviewCandidate = candidate;
-          bestPreviewScore = score.matchCount;
-          bestPreviewIndex =
-            score.firstIndex >= 0 ? score.firstIndex : bestPreviewIndex;
-        }
-      }
-      if (matchCount <= 0) continue;
-      const displayTitle = formatHistoryRowDisplayTitle(entry.title);
-      const titleRanges = collectHistorySearchRanges(
-        displayTitle,
-        searchTokens,
-      );
-      const preview = bestPreviewCandidate
-        ? buildHistorySearchPreview(bestPreviewCandidate.text, searchTokens)
-        : { previewText: "", previewRanges: [] };
-      results.push({
-        entry,
-        matchCount,
-        titleRanges,
-        previewText: preview.previewText,
-        previewRanges: preview.previewRanges,
-      });
-    }
-    results.sort((a, b) => {
-      if (b.matchCount !== a.matchCount) {
-        return b.matchCount - a.matchCount;
-      }
-      if (b.entry.lastActivityAt !== a.entry.lastActivityAt) {
-        return b.entry.lastActivityAt - a.entry.lastActivityAt;
-      }
-      return b.entry.conversationKey - a.entry.conversationKey;
-    });
-    return results;
-  };
-
-  const renderPaperHistoryMenu = () => {
-    if (!historyMenu) return;
-    historyMenu.innerHTML = "";
-    const searchQuery = historySearchQuery;
-    const normalizedSearchQuery = normalizeHistorySearchQuery(searchQuery);
-    const searchTokens = tokenizeHistorySearchQuery(normalizedSearchQuery);
-    const searchActive = searchTokens.length > 0;
-    const allEntries = latestPaperHistoryEntries.filter(
-      (entry) => !entry.isPendingDelete,
-    );
-    if (!allEntries.length) {
-      const emptyRow = createElement(
-        body.ownerDocument as Document,
-        "div",
-        "llm-history-menu-empty",
-        {
-          textContent: "No history yet",
-        },
-      );
-      historyMenu.appendChild(emptyRow);
-      return;
-    }
-    const searchWrap = createElement(
-      body.ownerDocument as Document,
-      "div",
-      "llm-history-menu-search",
-    ) as HTMLDivElement;
-    if (historySearchExpanded) {
-      const searchInput = createElement(
-        body.ownerDocument as Document,
-        "input",
-        "llm-history-menu-search-input",
-        {
-          type: "text",
-          value: searchQuery,
-          placeholder: "Search history",
-          autocomplete: "off",
-          spellcheck: false,
-        },
-      ) as HTMLInputElement;
-      searchInput.setAttribute("aria-label", "Search chat history");
-      searchWrap.appendChild(searchInput);
-    } else {
-      const searchTrigger = createElement(
-        body.ownerDocument as Document,
-        "button",
-        "llm-history-menu-search-trigger",
-        {
-          type: "button",
-          textContent: "Search history",
-          title: "Search chat history",
-        },
-      ) as HTMLButtonElement;
-      searchTrigger.dataset.action = "expand-search";
-      searchWrap.appendChild(searchTrigger);
-    }
-    historyMenu.appendChild(searchWrap);
-
-    const searchDocumentsReady = searchActive
-      ? allEntries.every((entry) =>
-          historySearchDocumentCache.has(entry.conversationKey),
-        )
-      : true;
-    if (searchActive && !searchDocumentsReady) {
-      const loadingRow = createElement(
-        body.ownerDocument as Document,
-        "div",
-        "llm-history-menu-empty",
-        {
-          textContent: "Searching history...",
-        },
-      );
-      historyMenu.appendChild(loadingRow);
-      return;
-    }
-    const searchResults = searchActive
-      ? buildHistorySearchResults(allEntries, normalizedSearchQuery)
-      : [];
-    const searchResultsByKey = new Map<number, HistorySearchResult>(
-      searchResults.map((result) => [result.entry.conversationKey, result]),
-    );
-    const filteredEntries = searchActive
-      ? searchResults.map((result) => result.entry)
-      : allEntries;
-    if (!filteredEntries.length) {
-      const emptyRow = createElement(
-        body.ownerDocument as Document,
-        "div",
-        "llm-history-menu-empty",
-        {
-          textContent: "No matching history",
-        },
-      );
-      historyMenu.appendChild(emptyRow);
-      return;
-    }
-    // Sort entries: by match count when searching, otherwise by recency
-    const sortedEntries = searchActive
-      ? [...filteredEntries].sort((a, b) => {
-          const matchDelta =
-            (searchResultsByKey.get(b.conversationKey)?.matchCount || 0) -
-            (searchResultsByKey.get(a.conversationKey)?.matchCount || 0);
-          if (matchDelta !== 0) return matchDelta;
-          if (b.lastActivityAt !== a.lastActivityAt) {
-            return b.lastActivityAt - a.lastActivityAt;
-          }
-          return b.conversationKey - a.conversationKey;
-        })
-      : [...filteredEntries].sort(
-          (a, b) => b.lastActivityAt - a.lastActivityAt,
-        );
-
-    // Group by day
-    const dayGroups = groupEntriesByDay(sortedEntries);
-
-    const itemsList = createElement(
-      body.ownerDocument as Document,
-      "div",
-      "llm-history-items-list",
-    ) as HTMLDivElement;
-
-    for (const group of dayGroups) {
-      const dayLabel = createElement(
-        body.ownerDocument as Document,
-        "div",
-        "llm-history-day-label",
-        { textContent: group.label },
-      );
-      itemsList.appendChild(dayLabel);
-
-      for (const entry of group.items) {
-        // Use <div> instead of <button> — Gecko buttons ignore overflow:hidden
-        const item = createElement(
-          body.ownerDocument as Document,
-          "div",
-          "llm-history-item",
-        ) as HTMLDivElement;
-        item.setAttribute("role", "button");
-        item.setAttribute("tabindex", "0");
-        item.dataset.conversationKey = `${entry.conversationKey}`;
-        if (isHistoryEntryActive(entry)) {
-          item.classList.add("active");
-        }
-        if (entry.isPendingDelete) {
-          item.classList.add("pending-delete");
-        }
-
-        const titleRow = createElement(
-          body.ownerDocument as Document,
-          "div",
-          "llm-history-item-title-row",
-        ) as HTMLDivElement;
-
-        const titleSpan = createElement(
-          body.ownerDocument as Document,
-          "span",
-          "llm-history-item-title",
-        );
-        const displayTitle = formatHistoryRowDisplayTitle(entry.title);
-        titleSpan.title = entry.title;
-        const searchResult = searchResultsByKey.get(entry.conversationKey);
-        if (searchResult?.titleRanges.length) {
-          appendHistorySearchHighlightedText(
-            titleSpan,
-            displayTitle,
-            searchResult.titleRanges,
-          );
-        } else {
-          titleSpan.textContent = displayTitle;
-        }
-        titleRow.appendChild(titleSpan);
-
-        if (entry.deletable) {
-          const deleteBtn = createElement(
-            body.ownerDocument as Document,
-            "span",
-            "llm-history-item-delete",
-          ) as HTMLSpanElement;
-          deleteBtn.setAttribute("role", "button");
-          deleteBtn.setAttribute("aria-label", `Delete ${entry.title}`);
-          deleteBtn.title = t("Delete conversation");
-          deleteBtn.dataset.action = "delete";
-          titleRow.appendChild(deleteBtn);
-        }
-
-        item.appendChild(titleRow);
-
-        // Search preview snippet
-        if (searchResult && searchResult.previewText) {
-          item.classList.add("has-preview");
-          const preview = createElement(
-            body.ownerDocument as Document,
-            "div",
-            "llm-history-item-preview",
-          );
-          appendHistorySearchHighlightedText(
-            preview,
-            searchResult.previewText,
-            searchResult.previewRanges,
-          );
-          item.appendChild(preview);
-        }
-
-        itemsList.appendChild(item);
-      }
-    }
-
-    historyMenu.appendChild(itemsList);
-  };
-
-  const renderPaperHistoryMenuIfOpen = () => {
-    if (!historyMenu || historyMenu.style.display === "none") return;
-    renderPaperHistoryMenu();
-    if (historyToggleBtn) {
-      positionMenuBelowButton(body, historyMenu, historyToggleBtn);
-    }
-    restoreHistorySearchInputFocus();
-  };
-
-  const restoreHistorySearchInputFocus = () => {
-    if (!historySearchExpanded) return;
-    if (!historyMenu || historyMenu.style.display === "none") return;
-    const searchInput = historyMenu.querySelector(
-      ".llm-history-menu-search-input",
-    ) as HTMLInputElement | null;
-    if (!searchInput) return;
-    const caret = searchInput.value.length;
-    searchInput.focus({ preventScroll: true });
-    try {
-      searchInput.setSelectionRange(caret, caret);
-    } catch (_error) {
-      void _error;
-    }
-  };
-
-  const expandHistorySearch = () => {
-    historySearchExpanded = true;
-    renderPaperHistoryMenu();
-    if (
-      historyToggleBtn &&
-      historyMenu &&
-      historyMenu.style.display !== "none"
-    ) {
-      positionMenuBelowButton(body, historyMenu, historyToggleBtn);
-    }
-    restoreHistorySearchInputFocus();
-  };
-
-  const collapseHistorySearch = () => {
-    if (!historySearchExpanded && !historySearchQuery) return;
-    historySearchLoadSeq += 1;
-    historySearchExpanded = false;
-    historySearchQuery = "";
-    renderPaperHistoryMenu();
-    if (
-      historyToggleBtn &&
-      historyMenu &&
-      historyMenu.style.display !== "none"
-    ) {
-      positionMenuBelowButton(body, historyMenu, historyToggleBtn);
-    }
-  };
-
-  const refreshHistorySearchMenu = async () => {
-    const requestId = ++historySearchLoadSeq;
-    const normalizedSearchQuery =
-      normalizeHistorySearchQuery(historySearchQuery);
-    const entries = latestPaperHistoryEntries.filter(
-      (entry) => !entry.isPendingDelete,
-    );
-    if (!normalizedSearchQuery) {
-      renderPaperHistoryMenu();
-      if (
-        historyToggleBtn &&
-        historyMenu &&
-        historyMenu.style.display !== "none"
-      ) {
-        positionMenuBelowButton(body, historyMenu, historyToggleBtn);
-      }
-      restoreHistorySearchInputFocus();
-      return;
-    }
-    const missingEntries = entries.filter(
-      (entry) => !historySearchDocumentCache.has(entry.conversationKey),
-    );
-    if (!missingEntries.length) {
-      renderPaperHistoryMenu();
-      if (
-        historyToggleBtn &&
-        historyMenu &&
-        historyMenu.style.display !== "none"
-      ) {
-        positionMenuBelowButton(body, historyMenu, historyToggleBtn);
-      }
-      restoreHistorySearchInputFocus();
-      return;
-    }
-    renderPaperHistoryMenu();
-    if (
-      historyToggleBtn &&
-      historyMenu &&
-      historyMenu.style.display !== "none"
-    ) {
-      positionMenuBelowButton(body, historyMenu, historyToggleBtn);
-    }
-    restoreHistorySearchInputFocus();
-    await ensureHistorySearchDocuments(missingEntries);
-    if (requestId !== historySearchLoadSeq) return;
-    renderPaperHistoryMenu();
-    if (
-      historyToggleBtn &&
-      historyMenu &&
-      historyMenu.style.display !== "none"
-    ) {
-      positionMenuBelowButton(body, historyMenu, historyToggleBtn);
-    }
-    restoreHistorySearchInputFocus();
-  };
-
-  const invalidateLocalConversationHistory = () => {
-    paperHistoryLoadSeq += 1;
-    historySearchLoadSeq += 1;
-    latestPaperHistoryEntries = [];
-  };
-
-  const refreshPaperHistoryHeader = async (
-    mode: ConversationHistoryRefreshMode = "mutation",
-  ) => {
-    const shouldReloadMenuEntries = mode === "menu-open" || isHistoryMenuOpen();
-    const shouldNotifyHistoryConsumers = mode !== "selection";
-    if (!historyBar || !titleStatic || !item) {
-      if (titleStatic) titleStatic.style.display = "";
-      if (historyBar) historyBar.style.display = "none";
-      closeHistoryNewMenu();
-      closeHistoryMenu();
-      hideHistoryUndoToast();
-      invalidateLocalConversationHistory();
-      if (shouldNotifyHistoryConsumers) {
-        notifyConversationHistoryChanged();
-      }
-      return;
-    }
-    titleStatic.style.display = "none";
-    historyBar.style.display = "inline-flex";
-    if (historyNewBtn) {
-      historyNewBtn.style.display = "";
-      historyNewBtn.setAttribute("aria-expanded", "false");
-    }
-    if (historyToggleBtn) {
-      historyToggleBtn.style.display = "";
-      if (!shouldReloadMenuEntries) {
-        historyToggleBtn.setAttribute("aria-expanded", "false");
-      }
-    }
-    if (!shouldReloadMenuEntries) {
-      invalidateLocalConversationHistory();
-      if (shouldNotifyHistoryConsumers) {
-        notifyConversationHistoryChanged();
-      }
-      return;
-    }
-
-    const libraryID = getCurrentLibraryID();
-    const requestId = ++paperHistoryLoadSeq;
-    const paperEntries: ConversationHistoryEntry[] = [];
-    const paperItem = resolveCurrentPaperBaseItem();
-
-    if (libraryID && paperItem) {
-      const paperItemID = Number(paperItem.id || 0);
-      if (paperItemID > 0) {
-        let summaries: Awaited<
-          ReturnType<typeof loadConversationHistoryScope>
-        > = [];
-        try {
-          summaries = await loadConversationHistoryScope({
-            libraryID,
-            paperItemID,
-            limit: PAPER_HISTORY_LIMIT,
-          });
-        } catch (err) {
-          ztoolkit.log("LLM: Failed to load paper history entries", err);
-        }
-        if (requestId !== paperHistoryLoadSeq) return;
-        const seenPaperKeys = new Set<number>();
-        for (const summary of summaries) {
-          const conversationKey = Number(summary.conversationKey);
-          const sessionVersion = Number(summary.sessionVersion);
-          const summaryPaperItemID = Number(summary.paperItemID);
-          if (
-            !Number.isFinite(conversationKey) ||
-            conversationKey <= 0 ||
-            !Number.isFinite(sessionVersion) ||
-            sessionVersion <= 0 ||
-            !Number.isFinite(summaryPaperItemID) ||
-            summaryPaperItemID !== paperItemID
-          ) {
-            continue;
-          }
-          const normalizedKey = Math.floor(conversationKey);
-          if (pendingHistoryDeletionKeys.has(normalizedKey)) continue;
-          if (seenPaperKeys.has(normalizedKey)) continue;
-          seenPaperKeys.add(normalizedKey);
-          const lastActivity = Number(
-            summary.lastActivityAt || summary.createdAt || 0,
-          );
-          const isDraft = Boolean(summary.isDraft);
-          paperEntries.push({
-            conversationKey: normalizedKey,
-            title: summary.title,
-            timestampText: isDraft
-              ? "Draft"
-              : formatPaperHistoryTimestamp(lastActivity) || "Paper chat",
-            deletable: true,
-            isDraft,
-            isPendingDelete: false,
-            lastActivityAt: Number.isFinite(lastActivity)
-              ? Math.floor(lastActivity)
-              : 0,
-            paperItemID: paperItemID,
-            sessionVersion: Math.floor(sessionVersion),
-          });
-        }
-        paperEntries.sort((a, b) => {
-          if (b.lastActivityAt !== a.lastActivityAt) {
-            return b.lastActivityAt - a.lastActivityAt;
-          }
-          return b.conversationKey - a.conversationKey;
-        });
-      }
-    }
-    const visibleEntries = paperEntries.filter(
-      (entry) => !pendingHistoryDeletionKeys.has(entry.conversationKey),
-    );
-    latestPaperHistoryEntries = visibleEntries;
-    renderPaperHistoryMenu();
-    if (shouldNotifyHistoryConsumers) {
-      notifyConversationHistoryChanged();
-    }
-  };
-
-  const resetComposePreviewUI = () => {
+  resetComposePreviewUI = () => {
     updatePaperPreviewPreservingScroll();
     updateFilePreviewPreservingScroll();
     updateImagePreviewPreservingScroll();
     updateSelectedTextPreviewPreservingScroll();
   };
 
-  const switchPaperConversation = async (nextConversationKey?: number) => {
-    if (!item) return;
-    persistDraftInputForCurrentConversation();
-    const paperItem = resolveCurrentPaperBaseItem();
-    if (!paperItem) return;
-    basePaperItem = paperItem;
-    const libraryID = getCurrentLibraryID();
-    if (!libraryID) return;
-    const paperItemID = Number(paperItem.id || 0);
-    if (!Number.isFinite(paperItemID) || paperItemID <= 0) return;
-
-    const requestedConversationKey = Number(nextConversationKey || 0);
-    let targetSummary =
-      Number.isFinite(requestedConversationKey) && requestedConversationKey > 0
-        ? await getPaperConversation(Math.floor(requestedConversationKey))
-        : null;
-    if (targetSummary && targetSummary.paperItemID !== paperItemID) {
-      targetSummary = null;
-    }
-    if (!targetSummary) {
-      const rememberedConversationKey = Number(
-        activePaperConversationByPaper.get(
-          buildPaperStateKey(libraryID, paperItemID),
-        ) ||
-          getLastUsedPaperConversationKey(libraryID, paperItemID) ||
-          0,
-      );
+  const historyLifecycleController = createHistoryLifecycleController({
+    body,
+    inputBox,
+    panelRoot,
+    status,
+    historyBar,
+    titleStatic,
+    historyNewBtn,
+    historyNewMenu,
+    historyNewOpenBtn,
+    historyNewPaperBtn,
+    historyToggleBtn,
+    historyMenu,
+    historyRowMenu,
+    historyRowRenameBtn,
+    historyUndo,
+    historyUndoText,
+    historyUndoBtn,
+    topToast,
+    paperChatTabBtn,
+    libraryChatTabBtn,
+    modeSwitch,
+    getItem: () => item,
+    setItem: (nextItem) => {
       if (
-        Number.isFinite(rememberedConversationKey) &&
-        rememberedConversationKey > 0
+        nextItem &&
+        !canCommitPanelConversation(
+          body,
+          nextItem,
+          "commit-conversation-identity",
+        )
       ) {
-        const rememberedSummary = await getPaperConversation(
-          Math.floor(rememberedConversationKey),
-        );
-        if (
-          rememberedSummary &&
-          rememberedSummary.paperItemID === paperItemID
-        ) {
-          targetSummary = rememberedSummary;
-        }
+        return false;
       }
-    }
-    if (!targetSummary) {
-      targetSummary = await ensurePaperV1Conversation(libraryID, paperItemID);
-    }
-    if (!targetSummary) return;
-    const normalizedConversationKey = Math.floor(targetSummary.conversationKey);
-    const nextItem =
-      normalizedConversationKey === paperItemID
-        ? paperItem
-        : createPaperPortalItem(
-            paperItem,
-            normalizedConversationKey,
-            targetSummary.sessionVersion,
-          );
-    item = nextItem;
+      item = nextItem as any;
+      return true;
+    },
+    getBasePaperItem: () => basePaperItem,
+    setBasePaperItem: (nextItem) => {
+      if (nextItem && !isPanelHostCompatibleWithPaper(body, nextItem)) {
+        return false;
+      }
+      basePaperItem = nextItem;
+      return true;
+    },
+    getConversationSystem,
+    isClaudeConversationSystem,
+    isCodexConversationSystem,
+    isRuntimeConversationSystem,
+    isGlobalMode,
+    isPaperMode,
+    isWebChatMode,
+    getCurrentLibraryID,
+    resolveCurrentPaperBaseItem,
+    getManualPaperContextsForItem,
+    resolveAutoLoadedPaperContext,
+    refreshAutoLoadedPaperContextForCurrentItem,
+    persistDraftInputForCurrentConversation,
+    restoreDraftInputForCurrentConversation,
+    syncConversationIdentity,
+    syncQueuedFollowUpRegistration,
+    updateRuntimeModeButton,
+    refreshChatPreservingScroll,
+    refreshOwnChatPreservingScroll,
+    resetComposePreviewUI,
+    updateModelButton: () => updateModelButton(),
+    updatePaperPreviewPreservingScroll,
+    clearForcedSkill: () => clearForcedSkill(),
+    closePaperPicker: () => closePaperPicker(),
+    closePromptMenu,
+    closeResponseMenu,
+    closeRetryModelMenu,
+    closeExportMenu,
+    closeHistoryRowMenu,
+    closeHistoryNewMenu,
+    closeHistoryMenu,
+    isHistoryMenuOpen,
+    isHistoryNewMenuOpen,
+    runWithChatScrollGuard,
+    clearSelectedImageState,
+    clearSelectedFileState,
+    clearSelectedTextState,
+    clearDraftInputState,
+    clearTransientComposeStateForItem,
+    scheduleAttachmentGc,
+    notifyConversationHistoryChanged,
+    renderWebChatHistoryMenu: () => renderWebChatHistoryMenu(),
+    closeModelMenu: () => closeModelMenu(),
+    closeSlashMenu: () => closeSlashMenu(),
+    getSelectedModelInfo: () => getSelectedModelInfo(),
+    markNextWebChatSendAsNewChat: () => markNextWebChatSendAsNewChat(),
+    primeFreshWebChatPaperChipState: () => primeFreshWebChatPaperChipState(),
+    moveToOwnWebChatSession: () => moveToOwnWebChatSession(),
+    updateImagePreviewPreservingScroll,
+    switchConversationSystem,
+    getHistorySystems: () =>
+      resolveUnifiedHistorySystems({
+        activeSystem: getConversationSystem(),
+        runtimeEnabled: mapRuntimeConversationSystems(isRuntimeModeAvailable),
+        singleSystem: isSidePanel,
+      }),
+    isRuntimeSystemSwitchInFlight: () => runtimeSystemSwitchInFlight,
+    openHistoryEntryInSystem: (system, target) =>
+      openHistoryEntryInSystem(system, target),
+    setSurfaceConversationSystem: (system) => {
+      const previous = panelChoices.getConversationSystem();
+      panelChoices.setConversationSystem(system);
+      return () => {
+        if (panelChoices.getConversationSystem() === system) {
+          panelChoices.setConversationSystem(previous);
+        }
+      };
+    },
+    setActiveEditSession: (value) => {
+      activeEditSession = value;
+    },
+    getCoreAgentRuntime: initAgentSubsystem,
+    clearAgentToolCaches: clearAllAgentToolCaches,
+    clearAgentConversationState,
+    setStatusMessage: status
+      ? (message, level) => {
+          setStatus(status, message, level);
+        }
+      : undefined,
+    log: (message, ...args) => {
+      appLogger.debug(message, ...args);
+    },
+  });
+  refreshGlobalHistoryHeader =
+    historyLifecycleController.refreshGlobalHistoryHeader;
+  switchGlobalConversation =
+    historyLifecycleController.switchGlobalConversation;
+  switchPaperConversation = historyLifecycleController.switchPaperConversation;
+  createAndSwitchGlobalConversation =
+    historyLifecycleController.createAndSwitchGlobalConversation;
+  createAndSwitchPaperConversation =
+    historyLifecycleController.createAndSwitchPaperConversation;
+  ensureWebChatSessionPaperConversation =
+    historyLifecycleController.ensureWebChatSessionPaperConversation;
+  queueTurnDeletion = historyLifecycleController.queueTurnDeletion;
+  if (__env__ !== "production") {
+    (body as HTMLElement & Record<string, unknown>).__llmQueueTurnDeletion =
+      historyLifecycleController.queueTurnDeletion;
+    (body as HTMLElement & Record<string, unknown>).__llmSearchPanelHistory =
+      historyLifecycleController.searchConversationHistoryForWorkflowTest;
+  }
+  forkConversationFromTurn =
+    historyLifecycleController.forkConversationFromTurn;
+  resetHistorySearchState = historyLifecycleController.resetHistorySearchState;
+
+  /**
+   * The runtime toggle is the reader's way out of a panel whose declared scope
+   * has drifted from the conversation it is showing. Delivering the click is
+   * only half of that: `switchConversationSystem` gates on the same ownership
+   * verdict, so without this the click would arrive and then be refused. A
+   * `stale-candidate` verdict means the panel's own item is sound and only its
+   * declaration is wrong, so re-derive the declaration from the item and carry
+   * on. Any other verdict is a genuine host problem and is left to the gate.
+   */
+  const recoverDriftedPanelScopeForRuntimeToggle = () => {
+    if (!item) return;
+    if (evaluatePanelOwnership(body, item) !== "stale-candidate") return;
+    appLogger.debug(
+      "LLM: re-resolving a drifted panel scope for the runtime toggle",
+      {
+        conversationKey: getConversationKey(item),
+        declaredSystem: panelRoot.dataset.conversationSystem,
+      },
+    );
     syncConversationIdentity();
-    inlineEditCleanup?.();
-    setInlineEditCleanup(null);
-    setInlineEditTarget(null);
-    closePaperPicker();
-    closePromptMenu();
-    closeResponseMenu();
-    closeRetryModelMenu();
-    closeHistoryNewMenu();
-    closeHistoryMenu();
-    await ensureConversationLoaded(item);
-    restoreDraftInputForCurrentConversation();
-    refreshChatPreservingScroll();
-    resetComposePreviewUI();
-    updateModelButton();
-    updateReasoningButton();
-    void refreshPaperHistoryHeader("selection");
   };
 
-  const switchToHistoryTarget = async (
-    target: HistorySwitchTarget,
-  ): Promise<void> => {
-    if (!target) return;
-    await switchPaperConversation(target.conversationKey);
-  };
-
-  const resolveFallbackAfterPaperDelete = async (
-    libraryID: number,
-    paperItemID: number,
-    deletedConversationKey: number,
-  ): Promise<HistorySwitchTarget> => {
-    let summaries: Awaited<ReturnType<typeof listPaperConversations>> = [];
-    try {
-      summaries = await listPaperConversations(
-        libraryID,
-        paperItemID,
-        PAPER_HISTORY_LIMIT,
-        true,
-      );
-    } catch (err) {
-      ztoolkit.log(
-        "LLM: Failed to load fallback paper history candidates",
-        err,
-      );
-    }
-    for (const summary of summaries) {
-      const candidateKey = Number(summary.conversationKey);
-      if (!Number.isFinite(candidateKey) || candidateKey <= 0) continue;
-      const normalizedKey = Math.floor(candidateKey);
-      if (normalizedKey === deletedConversationKey) continue;
-      if (pendingHistoryDeletionKeys.has(normalizedKey)) continue;
-      return { conversationKey: normalizedKey };
-    }
-    let createdSummary: Awaited<ReturnType<typeof createPaperConversation>> =
-      null;
-    try {
-      createdSummary = await createPaperConversation(libraryID, paperItemID);
-    } catch (err) {
-      ztoolkit.log("LLM: Failed to create fallback paper conversation", err);
-    }
-    if (createdSummary?.conversationKey) {
-      return { conversationKey: Math.floor(createdSummary.conversationKey) };
-    }
-    const ensured = await ensurePaperV1Conversation(libraryID, paperItemID);
-    if (ensured?.conversationKey) {
-      const normalizedKey = Math.floor(ensured.conversationKey);
-      if (
-        normalizedKey === deletedConversationKey ||
-        pendingHistoryDeletionKeys.has(normalizedKey)
-      ) {
-        return null;
-      }
-      return { conversationKey: normalizedKey };
-    }
-    return null;
-  };
-
-  const clearPendingDeletionCaches = (conversationKey: number) => {
-    chatHistory.delete(conversationKey);
-    loadedConversationKeys.delete(conversationKey);
-    selectedModelCache.delete(conversationKey);
-    selectedReasoningCache.delete(conversationKey);
-    clearTransientComposeStateForItem(conversationKey);
-  };
-
-  const finalizePaperConversationDeletion = async (
-    pending: PendingHistoryDeletion,
-  ): Promise<void> => {
-    const conversationKey = pending.conversationKey;
-    let paperItemID = Number(pending.paperItemID || 0);
-    if (!paperItemID) {
-      const summary = await getPaperConversation(conversationKey);
-      paperItemID = Number(summary?.paperItemID || 0);
-    }
-    if (paperItemID > 0) {
-      const paperStateKey = buildPaperStateKey(pending.libraryID, paperItemID);
-      const rememberedConversationKey = Number(
-        activePaperConversationByPaper.get(paperStateKey) || 0,
-      );
-      if (
-        Number.isFinite(rememberedConversationKey) &&
-        Math.floor(rememberedConversationKey) === conversationKey
-      ) {
-        activePaperConversationByPaper.delete(paperStateKey);
-      }
-      const persistedConversationKey = Number(
-        getLastUsedPaperConversationKey(pending.libraryID, paperItemID) || 0,
-      );
-      if (
-        Number.isFinite(persistedConversationKey) &&
-        Math.floor(persistedConversationKey) === conversationKey
-      ) {
-        removeLastUsedPaperConversationKey(pending.libraryID, paperItemID);
-      }
-    }
-    clearPendingDeletionCaches(conversationKey);
-    let hasError = false;
-    try {
-      await clearStoredConversation(conversationKey);
-    } catch (err) {
-      hasError = true;
-      ztoolkit.log("LLM: Failed to clear deleted paper conversation", err);
-    }
-    try {
-      await clearConversationAttachmentRefs(conversationKey);
-    } catch (err) {
-      hasError = true;
-      ztoolkit.log("LLM: Failed to clear deleted paper attachment refs", err);
-    }
-    try {
-      await removeConversationAttachmentFiles(conversationKey);
-    } catch (err) {
-      hasError = true;
-      ztoolkit.log("LLM: Failed to remove deleted paper attachment files", err);
-    }
-    try {
-      await deletePaperConversation(conversationKey);
-    } catch (err) {
-      hasError = true;
-      ztoolkit.log(
-        "LLM: Failed to delete paper conversation metadata row",
-        err,
-      );
-    }
-    scheduleAttachmentGc();
-    if (hasError && status) {
-      setStatus(
-        status,
-        t("Failed to fully delete conversation. Check logs."),
-        "error",
-      );
-    }
-  };
-
-  const clearPendingTurnDeletion = (): PendingTurnDeletion | null => {
-    if (!pendingTurnDeletion) return null;
-    const pending = pendingTurnDeletion;
-    clearWindowTimeout(pending.timeoutId);
-    pending.timeoutId = null;
-    pendingTurnDeletion = null;
-    hideHistoryUndoToast();
-    return pending;
-  };
-
-  const finalizePendingTurnDeletion = async (
-    reason: "timeout" | "superseded",
-  ): Promise<void> => {
-    const pending = clearPendingTurnDeletion();
-    if (!pending) return;
-    let hasError = false;
-    try {
-      await deleteTurnMessages(
-        pending.conversationKey,
-        pending.userTimestamp,
-        pending.assistantTimestamp,
-      );
-    } catch (err) {
-      hasError = true;
-      ztoolkit.log("LLM: Failed to delete turn messages", err);
-    }
-    try {
-      const remainingHistory = chatHistory.get(pending.conversationKey) || [];
-      await replaceConversationAttachmentRefs(
-        pending.conversationKey,
-        collectAttachmentHashesFromMessages(remainingHistory),
-      );
-    } catch (err) {
-      hasError = true;
-      ztoolkit.log("LLM: Failed to refresh turn attachment refs", err);
-    }
-    scheduleAttachmentGc();
-    if (hasError && status) {
-      setStatus(status, t("Failed to fully delete turn. Check logs."), "error");
-    } else if (reason === "timeout" && status) {
-      setStatus(status, t("Turn deleted"), "ready");
-    }
-    void refreshPaperHistoryHeader("mutation");
-  };
-
-  const undoPendingTurnDeletion = () => {
-    const pending = clearPendingTurnDeletion();
-    if (!pending) return;
-    const history = chatHistory.get(pending.conversationKey) || [];
-    const existingPair = findTurnPairByTimestamps(
-      history,
-      pending.userTimestamp,
-      pending.assistantTimestamp,
-    );
-    if (!existingPair) {
-      const insertAt = Math.max(0, Math.min(pending.userIndex, history.length));
-      history.splice(
-        insertAt,
-        0,
-        cloneTurnMessageForUndo(pending.userMessage),
-        cloneTurnMessageForUndo(pending.assistantMessage),
-      );
-      chatHistory.set(pending.conversationKey, history);
-    }
-    if (item && getConversationKey(item) === pending.conversationKey) {
-      refreshChatPreservingScroll();
-    }
-    if (status) setStatus(status, t("Turn restored"), "ready");
-  };
-
-  const queueTurnDeletion = async (target: {
-    conversationKey: number;
-    userTimestamp: number;
-    assistantTimestamp: number;
-  }) => {
-    if (!item) return;
-    if (isRequestPending(target.conversationKey)) {
-      if (status) {
-        setStatus(status, t("Cannot delete while generating"), "ready");
-      }
-      return;
-    }
-    const activeConversationKey = getConversationKey(item);
-    if (activeConversationKey !== target.conversationKey) {
-      if (status) setStatus(status, t("Delete target changed"), "error");
-      return;
-    }
-    await ensureConversationLoaded(item);
-    if (!item || getConversationKey(item) !== target.conversationKey) {
-      if (status) setStatus(status, t("Delete target changed"), "error");
-      return;
-    }
-    if (pendingHistoryDeletion) {
-      await finalizePendingHistoryDeletion();
-    }
-    if (pendingTurnDeletion) {
-      const sameTurn =
-        pendingTurnDeletion.conversationKey === target.conversationKey &&
-        pendingTurnDeletion.userTimestamp === target.userTimestamp &&
-        pendingTurnDeletion.assistantTimestamp === target.assistantTimestamp;
-      if (sameTurn) return;
-      await finalizePendingTurnDeletion("superseded");
-    }
-    const history = chatHistory.get(target.conversationKey) || [];
-    const pair = findTurnPairByTimestamps(
-      history,
-      target.userTimestamp,
-      target.assistantTimestamp,
-    );
-    if (!pair) {
-      if (status) setStatus(status, t("No deletable turn found"), "error");
-      return;
-    }
-
-    history.splice(pair.userIndex, 2);
-    chatHistory.set(target.conversationKey, history);
-    refreshChatPreservingScroll();
-
-    const pending: PendingTurnDeletion = {
-      conversationKey: target.conversationKey,
-      userTimestamp: Math.floor(target.userTimestamp),
-      assistantTimestamp: Math.floor(target.assistantTimestamp),
-      userIndex: pair.userIndex,
-      userMessage: cloneTurnMessageForUndo(pair.userMessage),
-      assistantMessage: cloneTurnMessageForUndo(pair.assistantMessage),
-      timeoutId: null,
-      expiresAt: Date.now() + MESSAGE_TURN_UNDO_WINDOW_MS,
-    };
-    pending.timeoutId = getWindowTimeout(() => {
-      void finalizePendingTurnDeletion("timeout");
-    }, MESSAGE_TURN_UNDO_WINDOW_MS);
-    pendingTurnDeletion = pending;
-    showTurnUndoToast();
-    if (status) setStatus(status, t("Turn deleted. Undo available."), "ready");
-  };
-
-  const clearPendingHistoryDeletion = (
-    restoreRowVisibility: boolean,
-  ): PendingHistoryDeletion | null => {
-    if (!pendingHistoryDeletion) return null;
-    const pending = pendingHistoryDeletion;
-    clearWindowTimeout(pending.timeoutId);
-    pending.timeoutId = null;
-    if (restoreRowVisibility) {
-      pendingHistoryDeletionKeys.delete(pending.conversationKey);
-    }
-    pendingHistoryDeletion = null;
-    hideHistoryUndoToast();
-    return pending;
-  };
-
-  const finalizePendingHistoryDeletion = async () => {
-    const pending = clearPendingHistoryDeletion(false);
-    if (!pending) return;
-    await finalizePaperConversationDeletion(pending);
-    pendingHistoryDeletionKeys.delete(pending.conversationKey);
-    await refreshPaperHistoryHeader("mutation");
-  };
-
-  const undoPendingHistoryDeletion = async () => {
-    const pending = clearPendingHistoryDeletion(true);
-    if (!pending) return;
-    if (pending.wasActive) {
-      await switchToHistoryTarget({ conversationKey: pending.conversationKey });
-      if (status) setStatus(status, t("Conversation restored"), "ready");
-      return;
-    }
-    renderPaperHistoryMenuIfOpen();
-    if (status) setStatus(status, t("Conversation restored"), "ready");
-  };
-
-  const findHistoryEntryByKey = (
-    conversationKey: number,
-  ): ConversationHistoryEntry | null => {
-    return (
-      latestPaperHistoryEntries.find(
-        (entry) => entry.conversationKey === conversationKey,
-      ) || null
-    );
-  };
-
-  const getHistoryRowMenuEntry = (): ConversationHistoryEntry | null => {
-    if (!historyRowMenuTarget) return null;
-    return findHistoryEntryByKey(historyRowMenuTarget.conversationKey);
-  };
-
-  const promptConversationRename = (
-    entry: ConversationHistoryEntry,
-  ): string | null => {
-    const promptFn = panelWin?.prompt;
-    if (typeof promptFn !== "function") {
-      if (status) {
-        setStatus(
-          status,
-          "Rename prompt is unavailable in this window",
-          "error",
-        );
-      }
-      return null;
-    }
-    const suggestedTitle = normalizeHistoryTitle(entry.title) || "";
-    const raw = promptFn.call(panelWin, "Rename chat", suggestedTitle);
-    if (raw === null) return null;
-    const normalized = normalizeConversationTitleSeed(raw);
-    if (!normalized) {
-      if (status) setStatus(status, t("Chat title cannot be empty"), "error");
-      return null;
-    }
-    return normalized;
-  };
-
-  const renameHistoryEntry = async (
-    entry: ConversationHistoryEntry,
-  ): Promise<void> => {
-    if (isRequestPending(entry.conversationKey)) {
-      if (status) {
-        setStatus(
-          status,
-          t("History is unavailable while generating"),
-          "ready",
-        );
-      }
-      return;
-    }
-    const nextTitle = promptConversationRename(entry);
-    if (!nextTitle) return;
-    try {
-      await setPaperConversationTitle(entry.conversationKey, nextTitle);
-      await refreshPaperHistoryHeader("mutation");
-      if (status) setStatus(status, t("Conversation renamed"), "ready");
-    } catch (err) {
-      ztoolkit.log("LLM: Failed to rename conversation", err);
-      if (status)
-        setStatus(status, t("Failed to rename conversation"), "error");
-    }
-  };
-
-  const queueHistoryDeletion = async (entry: ConversationHistoryEntry) => {
-    if (!item) return;
-    if (!entry.deletable) return;
-    const libraryID = getCurrentLibraryID();
-    if (!libraryID) {
-      if (status)
-        setStatus(status, t("No active library for deletion"), "error");
-      return;
-    }
-
-    if (pendingHistoryDeletion) {
-      if (pendingHistoryDeletion.conversationKey === entry.conversationKey) {
-        return;
-      }
-      await finalizePendingHistoryDeletion();
-    }
-    if (pendingTurnDeletion) {
-      await finalizePendingTurnDeletion("superseded");
-    }
-
-    const wasActive = isHistoryEntryActive(entry);
-    let fallbackTarget: HistorySwitchTarget = null;
-    if (wasActive) {
-      const paperItemID = Number(entry.paperItemID || 0);
-      if (!paperItemID) {
-        if (status) {
-          setStatus(status, t("Cannot resolve active paper session"), "error");
-        }
-        return;
-      }
-      fallbackTarget = await resolveFallbackAfterPaperDelete(
-        libraryID,
-        paperItemID,
-        entry.conversationKey,
-      );
-      if (!fallbackTarget) {
-        if (status) {
-          setStatus(
-            status,
-            t("Cannot delete active conversation right now"),
-            "error",
-          );
-        }
-        return;
-      }
-      await switchToHistoryTarget(fallbackTarget);
-    }
-
-    pendingHistoryDeletionKeys.add(entry.conversationKey);
-    const pending: PendingHistoryDeletion = {
-      conversationKey: entry.conversationKey,
-      libraryID,
-      paperItemID: entry.paperItemID,
-      title: entry.title,
-      wasActive,
-      fallbackTarget,
-      expiresAt: Date.now() + PAPER_HISTORY_UNDO_WINDOW_MS,
-      timeoutId: null,
-    };
-    pending.timeoutId = getWindowTimeout(() => {
-      void finalizePendingHistoryDeletion();
-    }, PAPER_HISTORY_UNDO_WINDOW_MS);
-    pendingHistoryDeletion = pending;
-
-    showHistoryUndoToast(entry.title);
-    renderPaperHistoryMenuIfOpen();
-    if (status)
-      setStatus(status, t("Conversation deleted. Undo available."), "ready");
-  };
-
-  const createAndSwitchPaperConversation = async () => {
-    if (!item) return;
-    // Allow creating new paper conversations even if another is generating.
-    closeHistoryNewMenu();
-    const paperItem = resolveCurrentPaperBaseItem();
-    if (!paperItem) {
-      if (status) {
-        setStatus(status, t("Open a paper to start a paper chat"), "error");
-      }
-      return;
-    }
-    basePaperItem = paperItem;
-    const libraryID = getCurrentLibraryID();
-    const paperItemID = Number(paperItem.id || 0);
-    if (!libraryID || !Number.isFinite(paperItemID) || paperItemID <= 0) {
-      if (status) {
-        setStatus(status, t("No active paper for paper chat"), "error");
-      }
-      return;
-    }
-
-    let targetConversationKey = 0;
-    let reuseReason: "active-draft" | "existing-draft" | null = null;
-
-    // Step 1: If the currently active conversation is already empty, reuse it.
-    const currentKey = Number(getConversationKey(item) || 0);
-    if (Number.isFinite(currentKey) && currentKey > 0) {
-      try {
-        const currentSummary = await getPaperConversation(currentKey);
-        if (currentSummary && currentSummary.userTurnCount === 0) {
-          targetConversationKey = currentKey;
-          reuseReason = "active-draft";
-        }
-      } catch (err) {
-        ztoolkit.log(
-          "LLM: Failed to inspect active paper conversation for draft reuse",
-          err,
-        );
-      }
-    }
-
-    // Step 2: Look for any other existing empty conversation for this paper.
-    if (targetConversationKey <= 0) {
-      try {
-        const summaries = await listPaperConversations(
-          libraryID,
-          paperItemID,
-          50,
-        );
-        const emptyEntry = summaries.find((s) => s.userTurnCount === 0);
-        if (emptyEntry?.conversationKey) {
-          targetConversationKey = emptyEntry.conversationKey;
-          reuseReason = "existing-draft";
-        }
-      } catch (err) {
-        ztoolkit.log(
-          "LLM: Failed to list paper conversations for draft reuse",
-          err,
-        );
-      }
-    }
-
-    // Step 3: No empty draft found — create a genuinely new conversation.
-    if (targetConversationKey <= 0) {
-      let createdSummary: Awaited<ReturnType<typeof createPaperConversation>> =
-        null;
-      try {
-        createdSummary = await createPaperConversation(libraryID, paperItemID);
-      } catch (err) {
-        ztoolkit.log("LLM: Failed to create new paper conversation", err);
-      }
-      if (!createdSummary?.conversationKey) {
-        if (status)
-          setStatus(status, t("Failed to create paper chat"), "error");
-        return;
-      }
-      targetConversationKey = createdSummary.conversationKey;
-      reuseReason = null;
-    }
-
-    await switchPaperConversation(targetConversationKey);
-    await refreshPaperHistoryHeader("mutation");
-    if (status) {
-      setStatus(
-        status,
-        reuseReason
-          ? t("Reused existing new chat")
-          : t("Started new paper chat"),
-        "ready",
-      );
-    }
-    inputBox.focus({ preventScroll: true });
-  };
-
-  const openHistoryRowMenuAtPointer = (
-    entry: ConversationHistoryEntry,
-    clientX: number,
-    clientY: number,
+  /** Switches this panel's runtime to `targetSystem` (the runtime menu). */
+  const switchRuntimeSystemFromControl = async (
+    targetSystem: ConversationSystem,
   ) => {
-    if (!historyRowMenu || !historyRowRenameBtn) return;
-    historyRowMenuTarget = { conversationKey: entry.conversationKey };
-    const renameDisabled = entry.isPendingDelete;
-    historyRowRenameBtn.disabled = renameDisabled;
-    historyRowRenameBtn.setAttribute(
-      "aria-disabled",
-      renameDisabled ? "true" : "false",
-    );
-    positionMenuAtPointer(body, historyRowMenu, clientX, clientY);
-    historyRowMenu.style.display = "grid";
-  };
-
-  if (historyNewBtn) {
-    historyNewBtn.addEventListener("click", (e: Event) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (!item) return;
-      // Allow creating new conversations even if another is generating.
-      closeModelMenu();
-      closeReasoningMenu();
-      closeRetryModelMenu();
-      closeAddMenu();
-      closeResponseMenu();
-      closePromptMenu();
-      closeHistoryMenu();
-
-      if (isWebChatMode()) {
-        // Clear local chat panel and mark the relay as needing a new chat.
-        // The next send carries an explicit force_new_chat intent to the relay,
-        // and we also trigger a remote new-chat command immediately.
-        markNextWebChatSendAsNewChat();
-        primeFreshWebChatPaperChipState();
-        // Clear cached images so stale image context doesn't auto-attach to ChatGPT
-        if (item) {
-          selectedImageCache.delete(item.id);
-          updateImagePreviewPreservingScroll();
-        }
-        void (async () => {
-          try {
-            const [{ getRelayBaseUrl }, { sendNewChat }] = await Promise.all([
-              import("../../webchat/relayServer"),
-              import("../../webchat/client"),
-            ]);
-            await sendNewChat(getRelayBaseUrl());
-          } catch (err) {
-            ztoolkit.log("[webchat] Failed to trigger immediate new chat", err);
-          }
-        })();
-        const key = getConversationKey(item);
-        chatHistory.set(key, []);
-        refreshChatPreservingScroll();
-        if (status)
-          setStatus(status, t("New chat — send a message to start"), "ready");
-        return;
-      }
-
-      void createAndSwitchPaperConversation();
-    });
-  }
-
-  if (historyUndoBtn) {
-    historyUndoBtn.addEventListener("click", (e: Event) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (pendingTurnDeletion) {
-        undoPendingTurnDeletion();
-        return;
-      }
-      void undoPendingHistoryDeletion();
-    });
-  }
-
-  if (historyToggleBtn) {
-    historyToggleBtn.addEventListener("click", (e: Event) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (!item) return;
-      // Allow history navigation even during generation.
-      void (async () => {
-        closeModelMenu();
-        closeReasoningMenu();
-        closeRetryModelMenu();
-        closeAddMenu();
-        closeResponseMenu();
-        closePromptMenu();
-        closeHistoryNewMenu();
-
-        // [webchat] Show ChatGPT conversation history
-        if (isWebChatMode()) {
-          if (isHistoryMenuOpen()) {
-            closeHistoryMenu();
-            return;
-          }
-          if (!historyMenu) return;
-          await renderWebChatHistoryMenu();
-          positionMenuBelowButton(body, historyMenu, historyToggleBtn);
-          historyMenu.style.display = "flex";
-          historyToggleBtn.setAttribute("aria-expanded", "true");
-          return;
-        }
-
-        if (isHistoryMenuOpen()) {
-          closeHistoryMenu();
-          return;
-        }
-        await refreshPaperHistoryHeader("menu-open");
-        if (!latestPaperHistoryEntries.length) {
-          closeHistoryMenu();
-          return;
-        }
-        if (!historyMenu) return;
-        positionMenuBelowButton(body, historyMenu, historyToggleBtn);
-        historyMenu.style.display = "flex";
-        historyToggleBtn.setAttribute("aria-expanded", "true");
-      })();
-    });
-  }
-
-  if (historyMenu) {
-    historyMenu.addEventListener("input", (e: Event) => {
-      const target = e.target as HTMLInputElement | null;
-      if (
-        !target ||
-        !target.classList.contains("llm-history-menu-search-input")
-      )
-        return;
-      historySearchQuery = target.value || "";
-      void refreshHistorySearchMenu();
-    });
-    historyMenu.addEventListener("keydown", (e: Event) => {
-      const keyboardEvent = e as KeyboardEvent;
-      const target = e.target as HTMLInputElement | null;
-      if (
-        !target ||
-        !target.classList.contains("llm-history-menu-search-input") ||
-        keyboardEvent.key !== "Escape"
-      ) {
-        return;
-      }
-      keyboardEvent.preventDefault();
-      keyboardEvent.stopPropagation();
-      collapseHistorySearch();
-    });
-
-    historyMenu.addEventListener("click", (e: Event) => {
-      const target = e.target as Element | null;
-      if (!target || !item) return;
-      // Allow switching conversations even during generation.
-      closeHistoryRowMenu();
-
-      const searchTrigger = target.closest(
-        ".llm-history-menu-search-trigger",
-      ) as HTMLButtonElement | null;
-      if (searchTrigger) {
-        e.preventDefault();
-        e.stopPropagation();
-        expandHistorySearch();
-        return;
-      }
-
-      // Delete button inside a history item
-      const deleteBtn = target.closest(
-        ".llm-history-item-delete",
-      ) as HTMLElement | null;
-      if (deleteBtn) {
-        const row = deleteBtn.closest(
-          ".llm-history-item",
-        ) as HTMLButtonElement | null;
-        if (!row) return;
-        e.preventDefault();
-        e.stopPropagation();
-        const parsedConversationKey = Number.parseInt(
-          row.dataset.conversationKey || "",
-          10,
-        );
-        if (
-          !Number.isFinite(parsedConversationKey) ||
-          parsedConversationKey <= 0
-        ) {
-          return;
-        }
-        const entry = findHistoryEntryByKey(parsedConversationKey);
-        if (!entry || !entry.deletable) return;
-        void queueHistoryDeletion(entry);
-        return;
-      }
-
-      // Click on a history item to switch conversation
-      const row = target.closest(
-        ".llm-history-item",
-      ) as HTMLButtonElement | null;
-      if (!row) return;
-      e.preventDefault();
-      e.stopPropagation();
-      const parsedConversationKey = Number.parseInt(
-        row.dataset.conversationKey || "",
-        10,
-      );
-      if (
-        !Number.isFinite(parsedConversationKey) ||
-        parsedConversationKey <= 0
-      ) {
-        return;
-      }
-      void (async () => {
-        await switchPaperConversation(parsedConversationKey);
-        if (status) setStatus(status, t("Conversation loaded"), "ready");
-      })();
-    });
-
-    historyMenu.addEventListener("contextmenu", (e: Event) => {
-      const target = e.target as Element | null;
-      if (!target || !item) return;
-      // Allow context menu even during generation.
-      const row = target.closest(
-        ".llm-history-item",
-      ) as HTMLButtonElement | null;
-      if (!row) {
-        closeHistoryRowMenu();
-        return;
-      }
-      const parsedConversationKey = Number.parseInt(
-        row.dataset.conversationKey || "",
-        10,
-      );
-      if (
-        !Number.isFinite(parsedConversationKey) ||
-        parsedConversationKey <= 0
-      ) {
-        closeHistoryRowMenu();
-        return;
-      }
-      const entry = findHistoryEntryByKey(parsedConversationKey);
-      if (!entry) {
-        closeHistoryRowMenu();
-        return;
-      }
-      e.preventDefault();
-      e.stopPropagation();
-      closeHistoryNewMenu();
-      closeModelMenu();
-      closeReasoningMenu();
-      closeRetryModelMenu();
-      closeAddMenu();
-      closeResponseMenu();
-      closePromptMenu();
-      const mouse = e as MouseEvent;
-      let { clientX, clientY } = mouse;
-      if (
-        !Number.isFinite(clientX) ||
-        !Number.isFinite(clientY) ||
-        (clientX === 0 && clientY === 0)
-      ) {
-        const rect = row.getBoundingClientRect();
-        clientX = rect.left + Math.min(18, rect.width / 2);
-        clientY = rect.top + Math.min(18, rect.height / 2);
-      }
-      openHistoryRowMenuAtPointer(entry, clientX, clientY);
-    });
-  }
-
-  if (historyRowRenameBtn) {
-    historyRowRenameBtn.addEventListener("click", (e: Event) => {
-      e.preventDefault();
-      e.stopPropagation();
-      const entry = getHistoryRowMenuEntry();
-      closeHistoryRowMenu();
-      if (!entry) return;
-      void renameHistoryEntry(entry);
-    });
-  }
-
-  const getModelChoices = () => {
-    const choices = getAvailableModelEntries();
-    const groupedChoices: Array<{
-      providerLabel: string;
-      entries: RuntimeModelEntry[];
-    }> = [];
-    const groupedByProvider = new Map<string, RuntimeModelEntry[]>();
-
-    for (const entry of choices) {
-      const existing = groupedByProvider.get(entry.providerLabel);
-      if (existing) {
-        existing.push(entry);
-        continue;
-      }
-      const entries = [entry];
-      groupedByProvider.set(entry.providerLabel, entries);
-      groupedChoices.push({
-        providerLabel: entry.providerLabel,
-        entries,
-      });
+    if (
+      runtimeSystemSwitchInFlight ||
+      !item ||
+      (isRuntimeSystem(targetSystem) && !isRuntimeModeAvailable(targetSystem))
+    ) {
+      return;
     }
-
-    return { choices, groupedChoices };
+    recoverDriftedPanelScopeForRuntimeToggle();
+    runtimeSystemSwitchInFlight = true;
+    updateRuntimeSwitchControls();
+    try {
+      await switchConversationSystem(targetSystem, { forceFresh: true });
+    } catch (err) {
+      appLogger.warn("LLM: Failed to switch conversation runtime", err);
+    } finally {
+      runtimeSystemSwitchInFlight = false;
+      updateRuntimeSwitchControls();
+    }
+  };
+  /**
+   * Opens a history row of another runtime: switches this panel to `system`
+   * and opens the row's conversation directly. Runs inside the same in-flight
+   * guard as the runtime menu, so the badge shows busy and a second row click
+   * is refused until this one ends.
+   */
+  const openHistoryEntryInSystem = async (
+    system: ConversationSystem,
+    target: RuntimeHistoryTarget,
+  ): Promise<boolean> => {
+    if (
+      runtimeSystemSwitchInFlight ||
+      !item ||
+      (isRuntimeSystem(system) && !isRuntimeModeAvailable(system))
+    ) {
+      return false;
+    }
+    recoverDriftedPanelScopeForRuntimeToggle();
+    runtimeSystemSwitchInFlight = true;
+    updateRuntimeSwitchControls();
+    try {
+      return await switchConversationSystem(system, { target });
+    } catch (err) {
+      appLogger.warn("LLM: Failed to open a history row in its runtime", err);
+      return false;
+    } finally {
+      runtimeSystemSwitchInFlight = false;
+      updateRuntimeSwitchControls();
+      updateRuntimeModeButton();
+    }
+  };
+  const getModelChoices = () => {
+    const choices = isClaudeConversationSystem()
+      ? getClaudeRuntimeModelEntries()
+      : isCodexConversationSystem()
+        ? getCodexRuntimeModelEntries()
+        : isAntigravityConversationSystem()
+          ? getAntigravityRuntimeModelEntries()
+          : getAvailableModelEntries().filter(
+              // Neither a side chat nor a torn-off window runs on WebChat.
+              (entry) => offersWebChatModels() || entry.authMode !== "webchat",
+            );
+    return { choices, groupedChoices: groupModelChoices(choices) };
   };
 
-  const getSelectedModelInfo = () => {
+  getSelectedModelInfo = () => {
     const { choices, groupedChoices } = getModelChoices();
-    const selectedEntry = item ? getSelectedModelEntryForItem(item.id) : null;
-    const currentModel = selectedEntry?.model || choices[0]?.model || "default";
+    const selectedEntry = isClaudeConversationSystem()
+      ? getSelectedClaudeRuntimeEntry()
+      : isCodexConversationSystem()
+        ? getSelectedCodexRuntimeEntry()
+        : isAntigravityConversationSystem()
+          ? getSelectedAntigravityRuntimeEntry()
+          : item
+            ? panelChoices.getSelectedModelEntry()
+            : null;
+    const currentModel =
+      selectedEntry?.model ||
+      choices[0]?.model ||
+      getStringPref("modelPrimary") ||
+      getStringPref("model") ||
+      "default";
     const currentModelDisplay =
       selectedEntry?.displayModelLabel || currentModel;
     const currentModelHint = selectedEntry
@@ -4015,474 +5781,113 @@ export function setupHandlers(
     };
   };
 
-  type ActionLabelMode = "icon" | "full";
-  type ModelLabelMode = "icon" | "full-single" | "full-wrap2";
-  type ActionLayoutMode = "icon" | "half";
-  type ActionRevealState = {
-    send: ActionLabelMode;
-    reasoning: ActionLabelMode;
-    model: ModelLabelMode;
-  };
-
-  const setActionButtonLabel = (
-    button: HTMLButtonElement | null,
-    expandedLabel: string,
-    compactLabel: string,
-    mode: ActionLabelMode,
-  ) => {
-    if (!button) return;
-    const nextLabel = mode === "icon" ? compactLabel : expandedLabel;
-    if (button.textContent !== nextLabel) {
-      button.textContent = nextLabel;
-    }
-    button.classList.toggle("llm-action-icon-only", mode === "icon");
-  };
-
-  const setSendButtonLabel = (mode: ActionLabelMode) => {
-    setActionButtonLabel(sendBtn, "Send", "↑", mode);
-    sendBtn.title = "Send";
-    setActionButtonLabel(cancelBtn, "Cancel", "X", mode);
-    if (cancelBtn) {
-      cancelBtn.title = "Cancel";
-    }
-  };
-
-  const setPanelActionLayoutMode = (mode: ActionLayoutMode) => {
-    if (panelRoot.dataset.llmActionLayoutMode !== mode) {
-      panelRoot.dataset.llmActionLayoutMode = mode;
-    }
-  };
-
-  let layoutRetryScheduled = false;
-  const applyResponsiveActionButtonsLayout = () => {
-    if (!modelBtn || !actionsLeft) return;
-    const modelLabel = modelBtn.dataset.modelLabel || "default";
-    const modelHint = modelBtn.dataset.modelHint || "";
-    const modelCanUseTwoLineWrap =
-      [...(modelLabel || "").trim()].length >
-      ACTION_LAYOUT_MODEL_WRAP_MIN_CHARS;
-    const reasoningLabel =
-      reasoningBtn?.dataset.reasoningLabel ||
-      reasoningBtn?.textContent ||
-      "off";
-    const reasoningHint = reasoningBtn?.dataset.reasoningHint || "";
-
-    const immediateAvailableWidth = (() => {
-      const rowWidth = actionsRow?.clientWidth || 0;
-      if (rowWidth > 0) return rowWidth;
-      const leftWidth = actionsLeft.clientWidth || 0;
-      if (leftWidth > 0) return leftWidth;
-      return panelRoot?.clientWidth || 0;
-    })();
-    if (immediateAvailableWidth <= 0) {
-      const view = body.ownerDocument?.defaultView;
-      if (view && !layoutRetryScheduled) {
-        layoutRetryScheduled = true;
-        view.requestAnimationFrame(() => {
-          layoutRetryScheduled = false;
-          applyResponsiveActionButtonsLayout();
-        });
+  quotaControl = attachFooterQuotaControl({
+    button: body.querySelector<HTMLButtonElement>("#llm-provider-quota"),
+    getTarget: () => {
+      if (!item) return null;
+      if (isClaudeConversationSystem()) {
+        const context = resolveClaudeModelCatalogContext();
+        return context
+          ? {
+              kind: "claude",
+              bridgeUrl: getClaudeBridgeUrl(),
+              settingSources: getClaudeSettingSourcesCsvByPref(),
+              context,
+            }
+          : null;
       }
-      return;
-    }
+      return resolveQuotaTarget(getSelectedModelInfo().selectedEntry);
+    },
+    read: readFooterQuota,
+  });
 
-    const getComputedSizePx = (
-      style: CSSStyleDeclaration | null | undefined,
-      property: string,
-      fallback = 0,
-    ) => {
-      if (!style) return fallback;
-      const value = Number.parseFloat(style.getPropertyValue(property));
-      return Number.isFinite(value) ? value : fallback;
-    };
-
-    const textMeasureContext = (() => {
-      const canvas = body.ownerDocument?.createElement(
-        "canvas",
-      ) as HTMLCanvasElement | null;
-      return (
-        (canvas?.getContext("2d") as CanvasRenderingContext2D | null) || null
-      );
-    })();
-
-    const measureLabelTextWidth = (
-      button: HTMLButtonElement | null,
-      label: string,
-    ) => {
-      if (!button || !label) return 0;
-      const view = body.ownerDocument?.defaultView;
-      const style = view?.getComputedStyle(button);
-      if (textMeasureContext && style) {
-        const font =
-          style.font && style.font !== ""
-            ? style.font
-            : `${style.fontWeight || "400"} ${style.fontSize || "12px"} ${style.fontFamily || "sans-serif"}`;
-        textMeasureContext.font = font;
-        return textMeasureContext.measureText(label).width;
-      }
-      return label.length * 8;
-    };
-
-    const getElementGapPx = (element: HTMLElement | null) => {
-      if (!element) return 0;
-      const view = body.ownerDocument?.defaultView;
-      const style = view?.getComputedStyle(element);
-      const columnGap = getComputedSizePx(style, "column-gap", NaN);
-      if (Number.isFinite(columnGap)) return columnGap;
-      return getComputedSizePx(style, "gap", 0);
-    };
-
-    const getButtonNaturalWidth = (
-      button: HTMLButtonElement | null,
-      label: string,
-      maxLines = 1,
-    ) => {
-      if (!button) return 0;
-      const view = body.ownerDocument?.defaultView;
-      const style = view?.getComputedStyle(button);
-      const textWidth = measureLabelTextWidth(button, label);
-      const normalizedMaxLines = Math.max(1, Math.floor(maxLines));
-      const wrappedTextWidth =
-        normalizedMaxLines > 1
-          ? (() => {
-              const segments = label
-                .split(/[\s._-]+/g)
-                .map((segment) => segment.trim())
-                .filter(Boolean);
-              const longestSegmentWidth = segments.reduce((max, segment) => {
-                return Math.max(max, measureLabelTextWidth(button, segment));
-              }, 0);
-              return Math.max(
-                textWidth / normalizedMaxLines,
-                longestSegmentWidth,
-              );
-            })()
-          : textWidth;
-      const paddingWidth =
-        getComputedSizePx(style, "padding-left") +
-        getComputedSizePx(style, "padding-right");
-      const borderWidth =
-        getComputedSizePx(style, "border-left-width") +
-        getComputedSizePx(style, "border-right-width");
-      const chevronAllowance =
-        button === modelBtn || button === reasoningBtn ? 16 : 0;
-      return Math.ceil(
-        wrappedTextWidth + paddingWidth + borderWidth + chevronAllowance,
-      );
-    };
-
-    const getSlotWidthBounds = (slot: HTMLElement | null) => {
-      const view = body.ownerDocument?.defaultView;
-      const style = slot ? view?.getComputedStyle(slot) : null;
-      const minWidth = getComputedSizePx(style, "min-width", 0);
-      const maxRaw = getComputedSizePx(
-        style,
-        "max-width",
-        Number.POSITIVE_INFINITY,
-      );
-      const maxWidth = Number.isFinite(maxRaw)
-        ? maxRaw
-        : Number.POSITIVE_INFINITY;
-      return { minWidth, maxWidth };
-    };
-
-    const getFullSlotRequiredWidth = (
-      slot: HTMLElement | null,
-      button: HTMLButtonElement | null,
-      label: string,
-      maxLines = 1,
-    ) => {
-      if (!button) return 0;
-      const naturalWidth = getButtonNaturalWidth(button, label, maxLines);
-      if (!slot) return naturalWidth;
-      const { minWidth, maxWidth } = getSlotWidthBounds(slot);
-      return Math.min(maxWidth, Math.max(minWidth, naturalWidth));
-    };
-
-    const getRenderedWidthPx = (
-      element: HTMLElement | null,
-      fallback: number,
-    ) => {
-      const width = element?.getBoundingClientRect?.().width || 0;
-      return width > 0 ? Math.ceil(width) : fallback;
-    };
-
-    const getAvailableRowWidth = () => {
-      const hostWidth = Math.ceil(
-        (body as HTMLElement | null)?.getBoundingClientRect?.().width || 0,
-      );
-      const rowWidth = actionsRow?.clientWidth || 0;
-      if (rowWidth > 0)
-        return hostWidth > 0 ? Math.min(rowWidth, hostWidth) : rowWidth;
-      const panelWidth = panelRoot?.clientWidth || 0;
-      if (panelWidth > 0)
-        return hostWidth > 0 ? Math.min(panelWidth, hostWidth) : panelWidth;
-      const leftWidth = actionsLeft.clientWidth || 0;
-      if (leftWidth > 0)
-        return hostWidth > 0 ? Math.min(leftWidth, hostWidth) : leftWidth;
-      return hostWidth;
-    };
-
-    const uploadSlot = uploadBtn?.parentElement as HTMLElement | null;
-    const sendSlot = sendBtn?.parentElement as HTMLElement | null;
-
-    const getModelWidth = (mode: ModelLabelMode) => {
-      if (!modelBtn) return 0;
-      if (mode === "icon") return ACTION_LAYOUT_DROPDOWN_ICON_WIDTH_PX;
-      const maxLines =
-        mode === "full-wrap2" ? ACTION_LAYOUT_MODEL_FULL_MAX_LINES : 1;
-      return getFullSlotRequiredWidth(
-        modelSlot,
-        modelBtn,
-        modelLabel,
-        maxLines,
-      );
-    };
-
-    const getReasoningWidth = (mode: ActionLabelMode) => {
-      if (!reasoningBtn) return 0;
-      return mode === "full"
-        ? getFullSlotRequiredWidth(reasoningSlot, reasoningBtn, reasoningLabel)
-        : ACTION_LAYOUT_DROPDOWN_ICON_WIDTH_PX;
-    };
-
-    const getSendWidth = (mode: ActionLabelMode) => {
-      if (!sendBtn) return 0;
-      if (mode === "icon") {
-        return ACTION_LAYOUT_CONTEXT_ICON_WIDTH_PX;
-      }
-      const sendWidth = getFullSlotRequiredWidth(sendSlot, sendBtn, "Send");
-      const cancelWidth = getFullSlotRequiredWidth(
-        sendSlot,
-        cancelBtn,
-        "Cancel",
-      );
-      return Math.max(sendWidth, cancelWidth, 72);
-    };
-
-    const getRequiredWidth = (state: ActionRevealState) => {
-      const leftSlotWidths = [
-        uploadBtn
-          ? getRenderedWidthPx(
-              uploadSlot || uploadBtn,
-              Math.max(
-                uploadBtn.scrollWidth || 0,
-                ACTION_LAYOUT_CONTEXT_ICON_WIDTH_PX,
-              ),
-            )
-          : 0,
-        getModelWidth(state.model),
-        getReasoningWidth(state.reasoning),
-      ].filter((width) => width > 0);
-      const leftGap = getElementGapPx(actionsLeft);
-      const leftRequiredWidth =
-        leftSlotWidths.reduce((sum, width) => sum + width, 0) +
-        Math.max(0, leftSlotWidths.length - 1) * leftGap;
-      const rightRequiredWidth = getSendWidth(state.send);
-      const rowGap = getElementGapPx(actionsRow);
-      return leftRequiredWidth + rightRequiredWidth + rowGap;
-    };
-
-    const doesStateFit = (state: ActionRevealState) =>
-      getAvailableRowWidth() + 1 >= getRequiredWidth(state);
-
-    const getPanelLayoutMode = (state: ActionRevealState): ActionLayoutMode => {
-      if (state.model !== "icon" || state.reasoning === "full") {
-        return "half";
-      }
-      return "icon";
-    };
-
-    const applyMeasurementBaseline = () => {
-      // Normalize controls into a stable full-text style before measuring.
-      // This keeps width estimation independent from the currently rendered
-      // icon/full state and prevents flip-flopping around thresholds.
-      setActionButtonLabel(
-        uploadBtn,
-        UPLOAD_FILE_EXPANDED_LABEL,
-        UPLOAD_FILE_COMPACT_LABEL,
-        "icon",
-      );
-      setSendButtonLabel("full");
-
-      modelBtn.classList.toggle("llm-model-btn-collapsed", false);
-      modelSlot?.classList.toggle("llm-model-dropdown-collapsed", false);
-      modelBtn.classList.toggle("llm-model-btn-wrap-2line", false);
-      modelBtn.textContent = modelLabel;
-      modelBtn.title = modelHint;
-
-      if (reasoningBtn) {
-        reasoningBtn.classList.toggle("llm-reasoning-btn-collapsed", false);
-        reasoningSlot?.classList.toggle(
-          "llm-reasoning-dropdown-collapsed",
-          false,
-        );
-        reasoningBtn.textContent = reasoningLabel;
-        reasoningBtn.title = reasoningHint;
-      }
-    };
-
-    const applyState = (state: ActionRevealState) => {
-      setActionButtonLabel(
-        uploadBtn,
-        UPLOAD_FILE_EXPANDED_LABEL,
-        UPLOAD_FILE_COMPACT_LABEL,
-        "icon",
-      );
-      setSendButtonLabel(state.send);
-
-      const modelCollapsed = state.model === "icon";
-      modelBtn.classList.toggle("llm-model-btn-collapsed", modelCollapsed);
-      modelSlot?.classList.toggle(
-        "llm-model-dropdown-collapsed",
-        modelCollapsed,
-      );
-      modelBtn.classList.toggle(
-        "llm-model-btn-wrap-2line",
-        state.model === "full-wrap2",
-      );
-      if (modelCollapsed) {
-        modelBtn.textContent = "";
-        modelBtn.title = modelHint ? `${modelLabel}\n${modelHint}` : modelLabel;
-      } else {
-        modelBtn.textContent = modelLabel;
-        modelBtn.title = modelHint;
-      }
-
-      if (reasoningBtn) {
-        const reasoningCollapsed = state.reasoning === "icon";
-        reasoningBtn.classList.toggle(
-          "llm-reasoning-btn-collapsed",
-          reasoningCollapsed,
-        );
-        reasoningSlot?.classList.toggle(
-          "llm-reasoning-dropdown-collapsed",
-          reasoningCollapsed,
-        );
-        if (!reasoningCollapsed) {
-          reasoningBtn.textContent = reasoningLabel;
-          reasoningBtn.title = reasoningHint;
-        } else {
-          reasoningBtn.textContent = REASONING_COMPACT_LABEL;
-          reasoningBtn.title = reasoningHint
-            ? `${reasoningLabel}\n${reasoningHint}`
-            : reasoningLabel;
-        }
-      }
-
-      setPanelActionLayoutMode(getPanelLayoutMode(state));
-    };
-
-    const widestState: ActionRevealState = {
-      send: "full",
-      reasoning: "full",
-      model: "full-single",
-    };
-    const modelState: ActionRevealState = {
-      send: "full",
-      reasoning: "full",
-      model: "full-single",
-    };
-    const reasoningState: ActionRevealState = {
-      send: "full",
-      reasoning: "full",
-      model: "icon",
-    };
-    const sendState: ActionRevealState = {
-      send: "full",
-      reasoning: "icon",
-      model: "icon",
-    };
-    const iconOnlyState: ActionRevealState = {
-      send: "icon",
-      reasoning: "icon",
-      model: "icon",
-    };
-
-    // Reveal order as width grows:
-    // send/cancel -> reasoning -> model.
-    const candidateStates: ActionRevealState[] = [
-      widestState,
-      modelState,
-      reasoningState,
-      sendState,
-      iconOnlyState,
-    ];
-
-    if (modelCanUseTwoLineWrap) {
-      candidateStates.splice(
-        1,
-        0,
-        { ...widestState, model: "full-wrap2" },
-        { ...modelState, model: "full-wrap2" },
-      );
-    }
-
-    applyMeasurementBaseline();
-    for (const state of candidateStates) {
-      if (!doesStateFit(state)) continue;
-      applyState(state);
-      return;
-    }
-
-    applyState(iconOnlyState);
-  };
-
-  const updateModelButton = () => {
+  updateModelButton = (onlyIfChanged = false) => {
+    void quotaControl?.sync();
     if (!item || !modelBtn) return;
+    const { currentModel, currentModelDisplay, selectedEntry } =
+      getSelectedModelInfo();
+    const modelLabel = `${currentModelDisplay || currentModel || "default"}`;
+    // One button shows the model and its effort; the action row's layout
+    // draws them (actionLayoutController.ts).
+    const control = getEffortControl();
+    const effort = control ? effortLabel(control) : "";
+    const effortLevel =
+      control && effort && !isEffortAuto(control)
+        ? effortGaugeLevel(control.current, control.levels)
+        : "auto";
+    // The speed beyond standard this chat runs at, shown as a bolt.
+    const fastSpeedName = getActiveFastSpeedName();
+    const readerRuntime = readerRuntimeKeyForSystem(getConversationSystem());
+    // Only the tooltip names the reader; the button shows the main model.
+    const readerLine = formatReaderTooltipLine(
+      describeReaderSelection({
+        runtime: readerRuntime,
+        selection: panelChoices.getReaderSelection(readerRuntime),
+        lookupEntry: getModelEntryById,
+        runtimeEntries: isClaudeConversationSystem()
+          ? getClaudeRuntimeModelEntries()
+          : isCodexConversationSystem()
+            ? getCodexRuntimeModelEntries()
+            : [],
+      }),
+    );
+    // "<Runtime> · <model> · <effort>", e.g. "Codex · gpt-6.2-sol · Medium".
+    const summary = [
+      selectedEntry?.providerLabel || t("Agent"),
+      modelLabel,
+      effort,
+      fastSpeedName,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    const modelHint = [
+      summary,
+      readerLine,
+      effort && reasoningAdjustmentNote ? t(reasoningAdjustmentNote) : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+    // A model can keep its name while its image-input capability changes in
+    // settings. Keep that real change eligible for the preview refresh too.
+    const { screenshotUnsupported } = getSelectedScreenshotSupport();
+    const imageCount = selectedImageCache.get(item.id)?.length || 0;
+    const screenshotStateChanged =
+      screenshotBtn &&
+      (screenshotBtn.disabled !==
+        (screenshotUnsupported || imageCount >= MAX_SELECTED_IMAGES) ||
+        (screenshotUnsupported && imageCount > 0));
+    const fast = fastSpeedName ? "true" : "";
+    const modelChanged = modelBtn.dataset.modelLabel !== modelLabel;
+    const buttonChanged =
+      modelChanged ||
+      modelBtn.dataset.modelHint !== modelHint ||
+      modelBtn.dataset.effortLabel !== effort ||
+      modelBtn.dataset.effortLevel !== effortLevel ||
+      (modelBtn.dataset.fast || "") !== fast ||
+      modelBtn.disabled !== !item;
+    if (onlyIfChanged && !screenshotStateChanged && !buttonChanged) return;
     withScrollGuard(chatBox, conversationKey, () => {
-      const { choices, currentModel, currentModelDisplay, currentModelHint } =
-        getSelectedModelInfo();
-      const hasSecondary = choices.length > 1;
-      modelBtn.dataset.modelLabel = `${currentModelDisplay || currentModel || "default"}`;
-      modelBtn.dataset.modelHint = hasSecondary
-        ? currentModelHint
-        : currentModelHint || "Only one model is configured";
+      modelBtn.dataset.modelLabel = modelLabel;
+      modelBtn.dataset.modelHint = modelHint;
+      modelBtn.dataset.effortLabel = effort;
+      modelBtn.dataset.effortLevel = effortLevel;
+      modelBtn.dataset.fast = fast;
       modelBtn.disabled = !item;
-      applyResponsiveActionButtonsLayout();
-      updateImagePreviewPreservingScroll();
+      scheduleResponsiveLayoutSync();
+      // The image preview shows the model's screenshot support and names the
+      // model in its disabled hint. Rebuilding every preview (paper chips,
+      // files, task progress) when neither changed made each model-menu open
+      // pay for a full panel-state refresh.
+      if (modelChanged || screenshotStateChanged) {
+        updateImagePreviewPreservingScroll();
+      }
     });
   };
 
-  const isPrimaryPointerEvent = (e: Event): boolean => {
-    const me = e as MouseEvent;
-    return typeof me.button !== "number" || me.button === 0;
-  };
-
-  const appendDropdownInstruction = (
+  const appendModelMenuEmptyState = (
     menu: HTMLDivElement,
     text: string,
-    className: string,
-  ) => {
-    const hint = createElement(
-      body.ownerDocument as Document,
-      "div",
-      className,
-      {
-        textContent: text,
-      },
-    );
-    hint.setAttribute("aria-hidden", "true");
-    menu.appendChild(hint);
-  };
-
-  const appendModelProviderSection = (
-    menu: HTMLDivElement,
-    providerLabel: string,
-  ) => {
-    const section = createElement(
-      body.ownerDocument as Document,
-      "div",
-      "llm-model-menu-section",
-      {
-        textContent: providerLabel,
-      },
-    );
-    section.setAttribute("aria-hidden", "true");
-    menu.appendChild(section);
-  };
-
-  const appendModelMenuEmptyState = (menu: HTMLDivElement, text: string) => {
+  ): HTMLDivElement => {
     const empty = createElement(
       body.ownerDocument as Document,
       "div",
@@ -4491,182 +5896,538 @@ export function setupHandlers(
         textContent: text,
       },
     );
-    empty.setAttribute("aria-hidden", "true");
+    empty.setAttribute("role", "status");
     menu.appendChild(empty);
+    return empty;
   };
 
-  const rebuildModelMenu = () => {
-    if (!item || !modelMenu) return;
-    const { groupedChoices, selectedEntryId } = getSelectedModelInfo();
+  const appendModelCatalogStatus = (params: {
+    menu: HTMLDivElement;
+    status: "idle" | "loading" | "ready" | "error";
+    modelCount: number;
+    loadingMessage: string;
+    errorMessage: string;
+    errorTitle?: string;
+    emptyMessage: string;
+    retryLabel: string;
+    onRetry: () => void;
+  }): boolean => {
+    if (params.status === "loading") {
+      // A refresh of a list the menu already shows stays quiet: the menu
+      // updates in place when the new list lands. A status row here made the
+      // menu open with one size and jump to another a moment later.
+      if (params.modelCount > 0) return false;
+      appendModelMenuEmptyState(
+        params.menu,
+        params.loadingMessage,
+      ).classList.add("llm-model-menu-loading");
+      return true;
+    }
+    if (params.status === "error") {
+      const message = appendModelMenuEmptyState(
+        params.menu,
+        params.errorMessage,
+      );
+      if (params.errorTitle) message.title = params.errorTitle;
+      message.setAttribute("role", "alert");
+      const action = createElement(
+        params.menu.ownerDocument,
+        "button",
+        "llm-model-picker-clear",
+        {
+          type: "button",
+          textContent: t("Retry"),
+          title: params.retryLabel,
+        },
+      );
+      action.dataset.modelMenuAction = "retry";
+      action.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        params.onRetry();
+      });
+      message.append(action);
+      return true;
+    }
+    if (params.status === "ready" && params.modelCount === 0) {
+      appendModelMenuEmptyState(params.menu, params.emptyMessage);
+      return true;
+    }
+    return false;
+  };
 
-    modelMenu.innerHTML = "";
-    appendDropdownInstruction(
-      modelMenu,
-      t("Select model"),
-      "llm-model-menu-hint",
-    );
-    if (!groupedChoices.length) {
-      appendModelMenuEmptyState(modelMenu, t("No models configured yet."));
+  const appendCodexModelCatalogStatus = (menu: HTMLDivElement) => {
+    if (!isCodexConversationSystem()) return;
+    appendModelCatalogStatus({
+      menu,
+      status: codexModelCatalogStatus,
+      modelCount: codexModelCatalogModels.length,
+      loadingMessage: codexModelCatalogModels.length
+        ? t("Refreshing Codex models…")
+        : t("Loading Codex models…"),
+      errorMessage: codexModelCatalogModels.length
+        ? t("Could not refresh Codex models. Showing the last known list.")
+        : t("Could not load Codex models. Showing current model only."),
+      errorTitle: codexModelCatalogError,
+      emptyMessage: t("Codex did not return any available models."),
+      retryLabel: t("Retry loading Codex models"),
+      onRetry: () => {
+        void ensureCodexModelCatalogLoaded(true);
+      },
+    });
+  };
+
+  const appendAntigravityModelCatalogStatus = (menu: HTMLDivElement) => {
+    if (!isAntigravityConversationSystem()) return;
+    const modelCount = antigravityModelCatalog?.models.length || 0;
+    appendModelCatalogStatus({
+      menu,
+      status: antigravityModelCatalogStatus,
+      modelCount,
+      loadingMessage: modelCount
+        ? t("Refreshing Antigravity models…")
+        : t("Loading Antigravity models…"),
+      errorMessage: modelCount
+        ? t(
+            "Could not refresh Antigravity models. Showing the last known list.",
+          )
+        : t("Could not load Antigravity models. Showing the default only."),
+      errorTitle: antigravityModelCatalogError,
+      emptyMessage: t("Antigravity did not return any available models."),
+      retryLabel: t("Retry loading Antigravity models"),
+      onRetry: () => {
+        void ensureAntigravityModelCatalogLoaded(true);
+      },
+    });
+  };
+
+  const appendClaudeModelCatalogStatus = (menu: HTMLDivElement) => {
+    if (!isClaudeConversationSystem()) return;
+    const statusHandled = appendModelCatalogStatus({
+      menu,
+      status: claudeModelCatalogStatus,
+      modelCount: claudeModelCatalogModels.length,
+      loadingMessage: claudeModelCatalogModels.length
+        ? t("Refreshing Claude models…")
+        : t("Loading Claude models…"),
+      errorMessage: claudeModelCatalogModels.length
+        ? t("Could not refresh Claude models. Showing the last known list.")
+        : t("Could not load Claude models. Showing the current model only."),
+      errorTitle: claudeModelCatalogError,
+      emptyMessage: t("Claude Code did not return any available models."),
+      retryLabel: t("Retry loading Claude models"),
+      onRetry: () => {
+        void ensureClaudeModelCatalogLoaded(true);
+      },
+    });
+    if (statusHandled) return;
+    if (claudeModelCatalogStatus === "ready" && claudeModelCatalogLegacy) {
+      appendModelMenuEmptyState(
+        menu,
+        t(
+          "Using a legacy adapter model list. Update the adapter for model details.",
+        ),
+      );
+    }
+  };
+
+  const getModelOptionTitle = (entry: RuntimeModelEntry): string => {
+    if (!isClaudeConversationSystem()) {
+      return `${entry.providerLabel} · ${entry.model}`;
+    }
+    const catalogModel =
+      claudeModelCatalogModels.find((model) => model.value === entry.model) ||
+      claudeModelCatalogModels.find(
+        (model) => model.resolvedModel === entry.model,
+      );
+    return [
+      `${entry.providerLabel} · ${entry.model}`,
+      catalogModel?.resolvedModel && catalogModel.resolvedModel !== entry.model
+        ? `${t("Resolves to")}: ${catalogModel.resolvedModel}`
+        : "",
+      catalogModel?.description || "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+  };
+
+  /**
+   * The levels a subagent can think at, as its route picks them
+   * (`resolveReaderCompletion`): an API model's registry levels (and its
+   * provider default, if it has one); the levels Codex's catalog lists for a
+   * Codex model, with Auto; Claude Code's efforts, with Auto; agy's levels
+   * for the chat's model, with Default. Null is Same as main agent.
+   */
+  const getReaderLevelChoices = (
+    runtime: ReaderRuntimeKey,
+    selection: ReaderSelection | null,
+  ): ReaderLevelChoices => {
+    const autoChoice = (label: string) => ({
+      value: AUTO_READER_LEVEL,
+      label,
+    });
+    const fromEntry = (
+      entry: RuntimeModelEntry | null | undefined,
+    ): ReaderLevelChoices => {
+      if (!entry) return { auto: null, levels: [] };
+      const choices = readerLevelChoices({
+        model: entry.model,
+        apiBase: entry.apiBase,
+        authMode: entry.authMode,
+        providerProtocol: entry.providerProtocol,
+        profileOverride: entry.advanced?.profileOverride,
+      });
+      return {
+        auto: choices.auto ? autoChoice(choices.auto.label) : null,
+        levels: choices.levels.map((option) => ({
+          value: option.id,
+          label: option.label,
+        })),
+      };
+    };
+    if (selection?.kind === "entry")
+      return fromEntry(getModelEntryById(selection.entryId));
+    if (runtime === "claude")
+      return {
+        auto: autoChoice(t("Auto")),
+        levels: CLAUDE_EFFORT_CHOICES.filter(
+          (choice) => choice.value !== "auto",
+        ),
+      };
+    if (runtime === "codex") {
+      const model = (
+        selection?.kind === "model"
+          ? selection.model
+          : panelChoices.getCodexRuntimeModel()
+      ).toLowerCase();
+      const efforts =
+        codexModelCatalogModels.find(
+          (entry) => entry.model.toLowerCase() === model,
+        )?.supportedReasoningEfforts || [];
+      return {
+        auto: autoChoice(t("Auto")),
+        levels: sortReaderLevels(efforts, (effort) => effort).map((effort) => ({
+          value: effort,
+          label: formatCodexAppServerReasoningLabel(effort),
+        })),
+      };
+    }
+    if (runtime === "antigravity") {
+      const choices = getAntigravityThoughtLevelChoices();
+      const fallback = choices.find((choice) => !choice.value);
+      return {
+        auto: fallback ? autoChoice(fallback.label) : null,
+        levels: choices.filter((choice) => choice.value),
+      };
+    }
+    return fromEntry(getSelectedModelInfo().selectedEntry);
+  };
+
+  /** The subagent row and page of the model menu. */
+  const readerMenu = createReaderMenuController({
+    doc: body.ownerDocument as Document,
+    getRuntime: () => readerRuntimeKeyForSystem(getConversationSystem()),
+    getSelection: (runtime) => panelChoices.getReaderSelection(runtime),
+    setSelection: (runtime, selection) =>
+      panelChoices.setReaderSelection(runtime, selection),
+    getApiEntries: () => getAvailableModelEntries().filter(isReaderApiEntry),
+    getRuntimeEntries: () =>
+      isClaudeConversationSystem()
+        ? getClaudeRuntimeModelEntries()
+        : isCodexConversationSystem()
+          ? getCodexRuntimeModelEntries()
+          : [],
+    lookupEntry: getModelEntryById,
+    appendRuntimeCatalogStatus: (menu) => {
+      appendClaudeModelCatalogStatus(menu);
+      appendCodexModelCatalogStatus(menu);
+    },
+    optionTitle: (entry, own) =>
+      own
+        ? getModelOptionTitle(entry)
+        : `${entry.providerLabel} · ${entry.model}`,
+    onChange: () => refreshOpenRuntimeModelMenus(),
+    getLevel: (runtime) => panelChoices.getReaderLevel(runtime),
+    setLevel: (runtime, level) => panelChoices.setReaderLevel(runtime, level),
+    getLevelChoices: (runtime, selection) =>
+      getReaderLevelChoices(runtime, selection),
+  });
+
+  const selectMainModel = (entry: RuntimeModelEntry) => {
+    if (!item) return;
+    if (isClaudeConversationSystem()) {
+      clearClaudeReasoningDisplayOverride();
+      panelChoices.setClaudeRuntimeModel(entry.model);
+      refreshOpenRuntimeModelMenus();
       return;
     }
+    if (isCodexConversationSystem()) {
+      panelChoices.setCodexRuntimeModel(entry.model);
+      reconcileSelectedCodexReasoningMode();
+      refreshOpenRuntimeModelMenus();
+      return;
+    }
+    if (isAntigravityConversationSystem()) {
+      panelChoices.setAntigravityRuntimeModel(
+        entry.entryId === ANTIGRAVITY_DEFAULT_ENTRY_ID ? "" : entry.model,
+      );
+      reconcileSelectedAntigravityThoughtLevel();
+      refreshOpenRuntimeModelMenus();
+      return;
+    }
+    const wasWebChat = isWebChatMode();
+    // [webchat] Picking an API model from inside webchat is a mode exit:
+    // the shared owner restores the entry, drops the hidden session
+    // row, and returns to the paper's remembered conversation.
+    if (wasWebChat && entry.authMode !== "webchat") {
+      closeModelMenu();
+      void leaveWebChatMode({ targetEntryId: entry.entryId });
+      return;
+    }
+    // [webchat] Remember current model before switching to webchat
+    if (!wasWebChat && entry.authMode === "webchat") {
+      webChatModeController.rememberModelBeforeEnteringWebChat();
+    }
 
-    for (const group of groupedChoices) {
-      appendModelProviderSection(modelMenu, group.providerLabel);
-      for (const entry of group.entries) {
-        const isSelected = entry.entryId === selectedEntryId;
-        const option = createElement(
-          body.ownerDocument as Document,
-          "button",
-          "llm-response-menu-item llm-model-option",
-          {
-            type: "button",
-            textContent: isSelected
-              ? `\u2713 ${entry.displayModelLabel || "default"}`
-              : entry.displayModelLabel || "default",
-            title: `${entry.providerLabel} · ${entry.model}`,
-          },
+    panelChoices.setSelectedModelEntry(entry.entryId);
+
+    // Keep the relay target synchronized when switching between webchat
+    // providers as well as when entering webchat from a local/API model.
+    // Otherwise the model button can show DeepSeek while the extension
+    // continues sending to the previous ChatGPT tab.
+    if (entry.authMode === "webchat") {
+      try {
+        const { getWebChatTargetByModelName } =
+          require("../../webchat/types") as typeof import("../../webchat/types");
+        const { relaySetActiveTarget } =
+          require("../../webchat/relayServer") as typeof import("../../webchat/relayServer");
+        const selectedWebChatTarget = getWebChatTargetByModelName(
+          entry.model || "",
         );
-        const applyModelSelection = (e: Event) => {
-          if (!isPrimaryPointerEvent(e)) return;
-          e.preventDefault();
-          e.stopPropagation();
-          if (!item) return;
-          // [webchat] Remember current model before switching to webchat
-          const wasWebChat = isWebChatMode();
-          if (!wasWebChat && entry.authMode === "webchat") {
-            const { selectedEntryId } = getSelectedModelInfo();
-            previousNonWebchatModelId = selectedEntryId || null;
-          }
-
-          setSelectedModelEntryForItem(item.id, entry.entryId);
-          setFloatingMenuOpen(modelMenu, MODEL_MENU_OPEN_CLASS, false);
-          setFloatingMenuOpen(reasoningMenu, REASONING_MENU_OPEN_CLASS, false);
-
-          // Auto-correct PDF mode for models that don't support it (e.g. Copilot,
-          // non-qwen-long Qwen models).  Downgrade to text/mineru so the user
-          // doesn't end up with a broken send.
-          const newPdfSupport = getModelPdfSupport(
-            entry.model,
-            entry.providerProtocol,
-            entry.authMode,
-            entry.apiBase,
-          );
-          const shouldDowngrade =
-            newPdfSupport === "none" ||
-            (newPdfSupport === "upload" &&
-              (entry.apiBase || "").toLowerCase().includes("dashscope") &&
-              !/^qwen-long(?:[.-]|$)/i.test(entry.model));
-          if (shouldDowngrade) {
-            const papers = normalizePaperContextEntries(
-              selectedPaperContextCache.get(item.id) || [],
-            );
-            let didDowngrade = false;
-            for (const pc of papers) {
-              if (resolvePaperContentSourceMode(item.id, pc) === "pdf") {
-                const mineruAvailable = isPaperContextMineru(pc);
-                setPaperContentSourceOverride(
-                  item.id,
-                  pc,
-                  mineruAvailable ? "mineru" : "text",
-                );
-                didDowngrade = true;
-              }
-            }
-            if (didDowngrade) {
-              updatePaperPreviewPreservingScroll();
-              if (status) {
-                setStatus(
-                  status,
-                  t(
-                    "PDF mode is not supported by this model. Switched to Text/MD mode.",
-                  ),
-                  "warning",
-                );
-              }
-            }
-          }
-
-          // [webchat] Entering webchat mode → fresh session, then apply webchat UI AFTER re-render
-          if (entry.authMode === "webchat" && !wasWebChat) {
-            markNextWebChatSendAsNewChat();
-            primeFreshWebChatPaperChipState();
-            // Clear cached images so stale image context doesn't auto-attach to ChatGPT
-            if (item) {
-              selectedImageCache.delete(item.id);
-              updateImagePreviewPreservingScroll();
-            }
-            // Set active target BEFORE applyWebChatModeUI so the hook's
-            // renderWebChatSidebar() reads the correct target for filtering.
-            try {
-              const { getWebChatTargetByModelName: getEntryTarget } =
-                require("../../webchat/types") as typeof import("../../webchat/types");
-              const { relaySetActiveTarget: setTarget } =
-                require("../../webchat/relayServer") as typeof import("../../webchat/relayServer");
-              const earlyTargetEntry = getEntryTarget(entry.model || "");
-              if (earlyTargetEntry?.id) setTarget(earlyTargetEntry.id);
-            } catch {
-              /* modules not yet loaded — async path below will handle it */
-            }
-            // Apply webchat UI immediately so model button is disabled during preload
-            applyWebChatModeUI();
-            void (async () => {
-              await createAndSwitchPaperConversation();
-
-              // Show preloading screen to verify connectivity before enabling webchat
-              const chatShellEl = body.querySelector(
-                ".llm-chat-shell",
-              ) as HTMLElement | null;
-              if (chatShellEl) {
-                try {
-                  abortWebChatPreload();
-                  const token = { aborted: false };
-                  webchatPreloadAbort = token;
-                  const { showWebChatPreloadScreen } =
-                    await import("../../webchat/preloadScreen");
-                  const { getWebChatTargetByModelName } =
-                    await import("../../webchat/types");
-                  const { relaySetActiveTarget } =
-                    await import("../../webchat/relayServer");
-                  const webchatProfile = getSelectedProfile();
-                  const webchatTargetEntry = getWebChatTargetByModelName(
-                    webchatProfile?.model || "",
-                  );
-                  // Tell the relay (and thereby the extension) which site to use
-                  if (webchatTargetEntry?.id)
-                    relaySetActiveTarget(webchatTargetEntry.id);
-                  await showWebChatPreloadScreen(
-                    chatShellEl,
-                    token,
-                    webchatTargetEntry?.label,
-                    webchatTargetEntry?.modelName,
-                  );
-                } catch {
-                  // Preload failed or was aborted — still apply UI (dot will show status)
-                } finally {
-                  webchatPreloadAbort = null;
-                }
-              }
-
-              // If user exited webchat during preload, don't re-apply webchat UI
-              if (!isWebChatMode()) return;
-              // Re-apply after conversation switch re-renders (refreshes connection dot etc.)
-              applyWebChatModeUI();
-            })();
-          } else {
-            applyWebChatModeUI();
-          }
-
-          updateModelButton();
-          updateReasoningButton();
-        };
-        option.addEventListener("pointerdown", applyModelSelection);
-        option.addEventListener("click", applyModelSelection);
-        modelMenu.appendChild(option);
+        if (selectedWebChatTarget?.id) {
+          relaySetActiveTarget(selectedWebChatTarget.id);
+        }
+      } catch {
+        /* async preload path will retry when entering webchat */
       }
+    }
+
+    // Auto-correct PDF mode for models that don't support native full-PDF
+    // input. Downgrade to text/mineru so the user doesn't end up with a
+    // broken send.
+    const shouldDowngrade = shouldDowngradePdfSourceForConversation({
+      basePdfSupport: getModelPdfSupport(
+        entry.model,
+        entry.providerProtocol,
+        entry.authMode,
+        entry.apiBase,
+        entry.advanced?.inputMode,
+      ),
+      runtimeSystem: getRuntimeConversationSystem(),
+    });
+    if (shouldDowngrade) {
+      const papers = getManualPaperContextsForItem(
+        item.id,
+        resolveAutoLoadedPaperContext(),
+      );
+      let didDowngrade = false;
+      for (const pc of papers) {
+        if (resolvePaperContentSourceMode(item.id, pc) === "pdf") {
+          const mineruAvailable = isPaperContextMineru(pc);
+          setPaperContentSourceOverride(
+            item.id,
+            pc,
+            mineruAvailable ? "mineru" : "text",
+          );
+          didDowngrade = true;
+        }
+      }
+      if (didDowngrade) {
+        updatePaperPreviewPreservingScroll();
+        if (status) {
+          setStatus(
+            status,
+            t("Your current model provider doesn't support direct PDF upload."),
+            "warning",
+          );
+        }
+      }
+    }
+
+    // [webchat] Entering webchat mode → fresh session, then apply webchat UI AFTER re-render
+    if (entry.authMode === "webchat" && !wasWebChat) {
+      // Clear cached images so stale screenshots don't auto-attach to ChatGPT
+      if (item) {
+        selectedImageCache.delete(item.id);
+        updateImagePreviewPreservingScroll();
+      }
+      // Apply webchat UI immediately so model button is disabled during preload
+      applyWebChatModeUI();
+      void (async () => {
+        // Anchor on the paper's dedicated webchat session row (hidden
+        // from history, swept at startup) — never a normal draft.
+        const anchored = await ensureWebChatSessionPaperConversation();
+        if (!isWebChatMode()) return;
+        if (!anchored) {
+          // Fail closed: webchat must never bind to the paper's real
+          // conversation. Leave webchat (restores the remembered
+          // non-webchat entry) and keep the conversation on screen.
+          await leaveWebChatMode({ restoreConversation: false });
+          if (status) {
+            setStatus(status, t("Failed to create paper chat"), "error");
+          }
+          return;
+        }
+        resetCurrentWebChatConversation();
+        refreshChatPreservingScroll();
+
+        // Show preloading screen to verify connectivity before enabling webchat
+        const chatShellEl = body.querySelector(
+          ".llm-chat-shell",
+        ) as HTMLElement | null;
+        if (chatShellEl) {
+          try {
+            const token = webChatFeature.beginPreload();
+            const { showWebChatPreloadScreen } =
+              await import("../../webchat/preloadScreen");
+            const { getWebChatTargetByModelName } =
+              await import("../../webchat/types");
+            const { relaySetActiveTarget } =
+              await import("../../webchat/relayServer");
+            const webchatProfile = getSelectedProfile();
+            const webchatTargetEntry = getWebChatTargetByModelName(
+              webchatProfile?.model || "",
+            );
+            // Tell the relay (and thereby the extension) which site to use
+            if (webchatTargetEntry?.id)
+              relaySetActiveTarget(webchatTargetEntry.id);
+            await showWebChatPreloadScreen(
+              chatShellEl,
+              token,
+              webchatTargetEntry?.label,
+              webchatTargetEntry?.modelName,
+            );
+          } catch {
+            // Preload failed or was aborted — still apply UI (dot will show status)
+          } finally {
+            webChatFeature.clearPreload();
+          }
+        }
+
+        // If user exited webchat during preload, don't re-apply webchat UI
+        if (!isWebChatMode()) return;
+        // Re-apply after conversation switch re-renders (refreshes connection dot etc.)
+        applyWebChatModeUI();
+      })();
+    } else {
+      applyWebChatModeUI();
+    }
+
+    // WebChat changes the whole panel. Other picks keep the menu open.
+    if (entry.authMode === "webchat") {
+      closeModelMenu();
+      updateModelButton();
+    } else {
+      refreshOpenRuntimeModelMenus();
     }
   };
 
-  const rebuildRetryModelMenu = () => {
+  /** Only the list scrolls. Catalog changes and selections update the same page. */
+  const refreshOpenModelMenu = () => {
+    if (!item || !modelMenu || !modelBtn) return;
+    const doc = modelMenu.ownerDocument;
+    const page = readerMenu.getPage();
+    openCardSignature = currentCardSignature();
+    const position = () =>
+      positionModelPicker(modelMenu, modelBtn, { panel: body });
+    const dismiss = () => {
+      closeModelMenu();
+      modelBtn.focus({ preventScroll: true });
+    };
+    renderModelPicker({
+      menu: modelMenu,
+      page,
+      position,
+      escape: () =>
+        page === "subagent" ? readerMenu.setPage("main") : dismiss(),
+      populate(stack, list, appendProvider) {
+        if (page === "subagent") {
+          readerMenu.appendSubagentPage(
+            stack,
+            list,
+            appendProvider,
+            modelBtn,
+            getSelectedModelInfo().selectedEntryId,
+          );
+          return;
+        }
+        // Catalog refreshes start on open, never from their own notifications.
+        const { groupedChoices, selectedEntryId } = getSelectedModelInfo();
+        appendClaudeModelCatalogStatus(list);
+        appendCodexModelCatalogStatus(list);
+        appendAntigravityModelCatalogStatus(list);
+        codexDirectController?.appendCatalogStatus({
+          menu: list,
+          renderStatus: appendModelCatalogStatus,
+          appendEmptyState: appendModelMenuEmptyState,
+        });
+        if (!groupedChoices.length) {
+          if (!list.childElementCount)
+            appendModelMenuEmptyState(list, t("No models configured yet."));
+          return;
+        }
+
+        const runtime = readerRuntimeKeyForSystem(getConversationSystem());
+        for (const group of groupedChoices) {
+          const models = appendProvider(group, runtime);
+          for (const entry of group.entries) {
+            const selected = entry.entryId === selectedEntryId;
+            const disabled = entry.catalogAvailability === "saved-unavailable";
+            appendModelRow(models, {
+              name: entry.displayModelLabel || entry.model || "default",
+              title: disabled
+                ? t(
+                    "This saved model is not present in the current Codex Direct catalog.",
+                  )
+                : getModelOptionTitle(entry),
+              selected,
+              disabled,
+              data: { entryId: entry.entryId },
+              pick: () => {
+                if (!selected) selectMainModel(entry);
+              },
+            });
+          }
+        }
+        const control = getEffortControl();
+        if (!control) return;
+        const onChange = () => {
+          updateModelButton();
+          openCardSignature = currentCardSignature();
+          position();
+        };
+        appendModelLevels(stack, control, {
+          trigger: modelBtn,
+          modelKey: runtime + ":" + selectedEntryId,
+          onEnter: dismiss,
+          onChange,
+        });
+        const footer = createElement(doc, "div", "llm-model-picker-footer");
+        if (control.speeds) {
+          appendSpeedToggles({
+            doc,
+            container: footer,
+            speeds: control.speeds,
+            onChange,
+          });
+        }
+        readerMenu.appendSubagentRow(footer);
+        stack.append(footer);
+      },
+    });
+  };
+
+  const rebuildRetryModelMenu = (anchor: HTMLButtonElement) => {
     if (!item || !retryModelMenu) return;
     const { groupedChoices } = getModelChoices();
     // Show checkmark on the model that generated the current response, not the currently selected model
@@ -4679,73 +6440,170 @@ export function setupHandlers(
       latestPair?.assistantMessage?.modelEntryId?.trim() || "";
     const latestAssistantProviderLabel =
       latestPair?.assistantMessage?.modelProviderLabel?.trim() || "";
-    const matchingModelOnlyEntries = latestAssistantModelName
+    const matchingLegacyEntries = latestAssistantModelName
       ? groupedChoices.flatMap((group) =>
           group.entries.filter(
             (entry) => entry.model === latestAssistantModelName,
           ),
         )
       : [];
-    retryModelMenu.innerHTML = "";
-    if (!groupedChoices.length) {
-      appendModelMenuEmptyState(retryModelMenu, t("No models configured yet."));
-      return;
-    }
-    for (const group of groupedChoices) {
-      appendModelProviderSection(retryModelMenu, group.providerLabel);
-      for (const entry of group.entries) {
-        const isSelected = latestAssistantModelEntryId
-          ? entry.entryId === latestAssistantModelEntryId
-          : latestAssistantModelName
-            ? entry.model === latestAssistantModelName &&
-              (latestAssistantProviderLabel
-                ? entry.providerLabel === latestAssistantProviderLabel
-                : matchingModelOnlyEntries.length === 1)
-            : false;
-        const option = createElement(
-          body.ownerDocument as Document,
-          "button",
-          "llm-response-menu-item llm-model-option",
-          {
-            type: "button",
-            textContent: isSelected
-              ? `\u2713 ${entry.displayModelLabel || "default"}`
-              : entry.displayModelLabel || "default",
-            title: `${entry.providerLabel} · ${entry.model}`,
-          },
-        );
-        const runRetry = async (e: Event) => {
-          if (!isPrimaryPointerEvent(e)) return;
-          e.preventDefault();
-          e.stopPropagation();
-          if (!item) return;
-          closeRetryModelMenu();
-          const retryReasoning = getSelectedReasoningForItem(
-            item.id,
-            entry.model,
-            entry.apiBase,
-            entry.authMode,
+    renderModelPicker({
+      menu: retryModelMenu,
+      page: "retry",
+      position: () =>
+        positionFloatingMenu(body, retryModelMenu, anchor, {
+          maxHeightPx: MODEL_PICKER_DEFAULT_HEIGHT,
+        }),
+      escape: () => {
+        closeRetryModelMenu();
+        anchor.focus({ preventScroll: true });
+      },
+      populate(_stack, list, appendProvider) {
+        const runtime = readerRuntimeKeyForSystem(getConversationSystem());
+        for (const group of groupedChoices) {
+          // [webchat] Retries never route through the browser-relay pipeline, so
+          // webchat entries must not be offered as retry targets.
+          const retryEntries = group.entries.filter(
+            (entry) => entry.authMode !== "webchat",
           );
-          const retryAdvanced = getAdvancedModelParams(entry.entryId);
-          await retryLatestAssistantResponse(body, item, {
-            model: entry.model,
-            apiBase: entry.apiBase,
-            apiKey: entry.apiKey,
-            authMode: entry.authMode,
-            providerProtocol: entry.providerProtocol,
-            modelEntryId: entry.entryId,
-            modelProviderLabel: entry.providerLabel,
-            reasoning: retryReasoning,
-            advanced: retryAdvanced,
-          });
-        };
-        option.addEventListener("click", (e: Event) => {
-          void runRetry(e);
-        });
-        retryModelMenu.appendChild(option);
-      }
-    }
+          if (!retryEntries.length) continue;
+          const models = appendProvider(group, runtime);
+          for (const entry of retryEntries) {
+            const isSelected = latestAssistantModelEntryId
+              ? entry.entryId === latestAssistantModelEntryId
+              : latestAssistantModelName
+                ? entry.model === latestAssistantModelName &&
+                  (latestAssistantProviderLabel
+                    ? entry.providerLabel === latestAssistantProviderLabel
+                    : matchingLegacyEntries.length === 1)
+                : false;
+            const runRetry = async () => {
+              if (!item) return;
+              closeRetryModelMenu();
+              const retryReasoning =
+                entry.authMode === "codex_auth"
+                  ? codexDirectController?.getRetryReasoning(entry)
+                  : getSelectedReasoningForItem(
+                      item.id,
+                      entry.model,
+                      entry.apiBase,
+                      entry.providerProtocol,
+                      entry.advanced?.profileOverride,
+                      selectionSurface(),
+                    );
+              const retryAdvanced = getAdvancedModelParams(entry.entryId);
+              await retryLatestAssistantResponse(
+                body,
+                item,
+                entry.model,
+                entry.apiBase,
+                entry.apiKey,
+                entry.authMode,
+                entry.providerProtocol,
+                entry.entryId,
+                entry.providerLabel,
+                retryReasoning,
+                retryAdvanced,
+              );
+            };
+            appendModelRow(models, {
+              name: entry.displayModelLabel || entry.model || "default",
+              title: getModelOptionTitle(entry),
+              data: { entryId: entry.entryId },
+              selected: isSelected,
+              disabled: entry.catalogAvailability === "saved-unavailable",
+              pick: () => void runRetry(),
+            });
+          }
+        }
+        if (!list.childElementCount)
+          appendModelMenuEmptyState(list, t("No models configured yet."));
+      },
+    });
   };
+
+  type ClaudeReasoningDisplayMode =
+    | "auto"
+    | "low"
+    | "medium"
+    | "high"
+    | "xhigh"
+    | "max";
+
+  let claudeReasoningDisplayOverride: {
+    mode: ClaudeReasoningDisplayMode;
+    modelKey: string;
+  } | null = null;
+
+  const getClaudeReasoningDisplayScopeKey = () => {
+    const { selectedEntryId, currentModel } = getSelectedModelInfo();
+    return `${selectedEntryId || "claude-runtime"}::${currentModel}`;
+  };
+
+  const normalizeClaudeReasoningDisplayMode = (
+    value: unknown,
+  ): ClaudeReasoningDisplayMode | null => {
+    if (typeof value !== "string") return null;
+    const normalized = value.trim().toLowerCase();
+    if (normalized === "default" || normalized === "none") return "auto";
+    if (
+      normalized === "auto" ||
+      normalized === "low" ||
+      normalized === "medium" ||
+      normalized === "high" ||
+      normalized === "xhigh" ||
+      normalized === "max"
+    ) {
+      return normalized;
+    }
+    return null;
+  };
+
+  const getClaudeReasoningDisplayMode = (): ClaudeReasoningDisplayMode => {
+    if (claudeReasoningDisplayOverride) {
+      if (
+        claudeReasoningDisplayOverride.modelKey ===
+        getClaudeReasoningDisplayScopeKey()
+      ) {
+        return claudeReasoningDisplayOverride.mode;
+      }
+      claudeReasoningDisplayOverride = null;
+    }
+    return panelChoices.getClaudeReasoningMode();
+  };
+
+  const buildClaudeReasoningConfigForDisplayMode = (
+    mode: ClaudeReasoningDisplayMode,
+  ): LLMReasoningConfig | undefined => {
+    if (mode === "auto") return undefined;
+    return {
+      provider: "anthropic",
+      level: mode === "max" ? "xhigh" : mode,
+    };
+  };
+
+  const clearClaudeReasoningDisplayOverride = () => {
+    claudeReasoningDisplayOverride = null;
+  };
+
+  const applyClaudeResolvedReasoningDisplay = (effort: unknown) => {
+    if (!isClaudeConversationSystem()) return;
+    const mode = normalizeClaudeReasoningDisplayMode(effort);
+    if (!mode) return;
+    if (mode === panelChoices.getClaudeReasoningMode()) {
+      claudeReasoningDisplayOverride = null;
+    } else {
+      claudeReasoningDisplayOverride = {
+        mode,
+        modelKey: getClaudeReasoningDisplayScopeKey(),
+      };
+    }
+    updateModelButton();
+    if (isFloatingMenuOpen(modelMenu)) refreshOpenModelMenu();
+  };
+
+  /** Why the effort fell back to Auto, for the button's tooltip; or "". */
+  let reasoningAdjustmentNote = "";
 
   const getReasoningState = () => {
     if (!item) {
@@ -4758,93 +6616,184 @@ export function setupHandlers(
       };
     }
     const { currentModel } = getSelectedModelInfo();
-    const selectedProfile = getSelectedModelEntryForItem(item.id);
+    if (isClaudeConversationSystem()) {
+      const selectedMode = getClaudeReasoningDisplayMode();
+      const options: ReasoningOption[] = [
+        { level: "low", enabled: true, label: "Low" },
+        { level: "medium", enabled: true, label: "Medium" },
+        { level: "high", enabled: true, label: "High" },
+        { level: "xhigh", enabled: true, label: "XHigh" },
+        {
+          level: "xhigh",
+          enabled: true,
+          label: "Max",
+        },
+      ];
+      const selectedLevel =
+        selectedMode === "auto"
+          ? "none"
+          : selectedMode === "max"
+            ? ("xhigh" as ReasoningLevelSelection)
+            : (selectedMode as ReasoningLevelSelection);
+      return {
+        provider: "anthropic" as const,
+        currentModel,
+        options,
+        enabledLevels: options.map((option) => option.level),
+        selectedLevel,
+      };
+    }
+    if (isCodexConversationSystem()) {
+      const selectedMode = panelChoices.getCodexReasoningMode();
+      const options: ReasoningOption[] = getCodexReasoningChoices()
+        .filter((choice) => choice.value !== "auto")
+        .map((choice) => ({
+          level: choice.value as LLMReasoningLevel,
+          enabled: true,
+          label: choice.label,
+        }));
+      return {
+        provider: "openai" as const,
+        currentModel,
+        options,
+        enabledLevels: options.map((option) => option.level),
+        selectedLevel:
+          selectedMode === "auto"
+            ? "none"
+            : (selectedMode as ReasoningLevelSelection),
+      };
+    }
+    if (isAntigravityConversationSystem()) {
+      const selectedLevel = panelChoices.getAntigravityThoughtLevel();
+      const options: ReasoningOption[] = getAntigravityThoughtLevelChoices()
+        .filter((choice) => choice.value !== "")
+        .map((choice) => ({
+          level: choice.value as LLMReasoningLevel,
+          enabled: true,
+          label: choice.label,
+        }));
+      return {
+        provider: "unsupported" as const,
+        currentModel,
+        options,
+        enabledLevels: options.map((option) => option.level),
+        selectedLevel: (selectedLevel || "none") as ReasoningLevelSelection,
+      };
+    }
+    const directSelection =
+      codexDirectController?.resolveReasoningSelection() || {
+        mode: "auto",
+        choices: [] as CodexReasoningChoice[],
+      };
+    if (directSelection.choices.length) {
+      const options: ReasoningOption[] = directSelection.choices
+        .filter((choice) => choice.value !== "auto")
+        .map((choice) => ({
+          level: choice.value as LLMReasoningLevel,
+          enabled: true,
+          label: choice.label,
+        }));
+      return {
+        provider: "openai" as const,
+        currentModel,
+        options,
+        enabledLevels: options.map((option) => option.level),
+        selectedLevel:
+          directSelection.mode === "auto"
+            ? "none"
+            : (directSelection.mode as ReasoningLevelSelection),
+      };
+    }
+    const selectedProfile = panelChoices.getSelectedModelEntry();
     const provider = detectReasoningProvider(
       currentModel,
-      selectedProfile?.authMode,
+      selectedProfile?.apiBase,
     );
     const options = getReasoningOptions(
       provider,
       currentModel,
       selectedProfile?.apiBase,
-      selectedProfile?.authMode,
+      selectedProfile?.providerProtocol,
+      selectedProfile?.advanced?.profileOverride,
     );
     const enabledLevels = options
       .filter((option) => option.enabled)
       .map((option) => option.level);
-    let selectedLevel =
-      selectedReasoningCache.get(item.id) ||
-      getLastUsedReasoningLevel() ||
-      "none";
-    if (enabledLevels.length > 0) {
-      if (
-        selectedLevel === "none" ||
-        !enabledLevels.includes(selectedLevel as LLMReasoningLevel)
-      ) {
-        selectedLevel = enabledLevels[0];
-      }
-    } else {
-      selectedLevel = "none";
+    const previousLevel =
+      selectedReasoningCache.get(
+        reasoningCacheKey(selectionSurface(), item.id),
+      ) ||
+      panelChoices.getLastUsedReasoningLevelForProvider(provider) ||
+      panelChoices.getLastUsedReasoningLevel();
+    const resolved = getSelectedReasoningForItem(
+      item.id,
+      currentModel,
+      selectedProfile?.apiBase,
+      selectedProfile?.providerProtocol,
+      selectedProfile?.advanced?.profileOverride,
+      selectionSurface(),
+    );
+    const selectedLevel = resolved?.level || "auto";
+    if (
+      previousLevel &&
+      previousLevel !== "auto" &&
+      previousLevel !== "default" &&
+      selectedLevel === "auto"
+    ) {
+      reasoningAdjustmentNote =
+        "The previous reasoning level is unavailable for this model. Using Auto.";
     }
-    selectedReasoningCache.set(item.id, selectedLevel);
-    return { provider, currentModel, options, enabledLevels, selectedLevel };
+    return {
+      provider,
+      currentModel,
+      options,
+      enabledLevels,
+      selectedLevel,
+    };
   };
 
-  // [webchat] ChatGPT mode options: maps reasoning levels to ChatGPT modes
-  const WEBCHAT_MODES: Array<{
-    level: string;
-    label: string;
-    chatgptMode: string | undefined;
-  }> = [
-    { level: "none", label: "Instant", chatgptMode: "instant" },
-    {
-      level: "medium",
-      label: "Standard Thinking",
-      chatgptMode: "thinking_standard",
-    },
-    {
-      level: "high",
-      label: "Extended Thinking",
-      chatgptMode: "thinking_extended",
-    },
-  ];
-
-  const isWebChatMode = () => {
+  isWebChatMode = () => {
     const { selectedEntry } = getSelectedModelInfo();
     return selectedEntry?.authMode === "webchat";
   };
-
-  // [webchat] Remember the previous model so "Exit" can restore it
-  let previousNonWebchatModelId: string | null = null;
-  let webchatForceNewChatOnNextSend = false;
-  let webchatPdfUploadedInCurrentConversation = false;
-  let webchatConnectionTimer: ReturnType<typeof setInterval> | null = null;
-  // Simple abort token — Zotero's Gecko context lacks AbortController.
-  let webchatPreloadAbort: { aborted: boolean } | null = null;
-
-  const abortWebChatPreload = () => {
-    if (webchatPreloadAbort) {
-      webchatPreloadAbort.aborted = true;
-      webchatPreloadAbort = null;
+  isWebChatModeActive = () => {
+    try {
+      return isWebChatMode();
+    } catch (_err) {
+      void _err;
+      return panelRoot.dataset.webchatMode === "true";
     }
   };
 
-  const markNextWebChatSendAsNewChat = () => {
-    webchatForceNewChatOnNextSend = true;
-    webchatPdfUploadedInCurrentConversation = false;
+  // Panel features register their teardown here. cleanupSetupHandlers stays
+  // explicitly ordered, so it calls the handle returned by add() at the exact
+  // position the feature's undo used to sit; dispose() is the safety net for
+  // any feature that is registered but not listed there.
+  const webChatFeature = createWebChatFeature({
+    isWebChatMode: () => isWebChatMode(),
+    hasExistingWebChatSession: () => hasExistingWebChatSessionForCurrentItem(),
+    getCurrentModelName: () => getSelectedModelInfo().currentModel,
+  });
+  const disposeWebChatFeature = panelLifecycle.add(() =>
+    webChatFeature.unmount(),
+  );
+
+  markNextWebChatSendAsNewChat = () => {
+    if (!item) return;
+    markWebChatConversationForceNewChat(getConversationKey(item));
   };
 
   const clearNextWebChatNewChatIntent = () => {
-    webchatForceNewChatOnNextSend = false;
+    if (!item) return;
+    clearWebChatConversationForceNewChat(getConversationKey(item));
   };
 
   const consumeWebChatForceNewChatIntent = () => {
-    const shouldForce = webchatForceNewChatOnNextSend;
-    webchatForceNewChatOnNextSend = false;
-    return shouldForce;
+    if (!item) return false;
+    return consumeWebChatConversationForceNewChat(getConversationKey(item));
   };
 
-  const primeFreshWebChatPaperChipState = () => {
+  primeFreshWebChatPaperChipState = () => {
     if (!item) return;
     const autoLoadedPaperContext = resolveAutoLoadedPaperContext();
     if (autoLoadedPaperContext) {
@@ -4856,234 +6805,691 @@ export function setupHandlers(
     updatePaperPreviewPreservingScroll();
   };
 
-  const hasUploadedPdfInCurrentWebChatConversation = () =>
-    webchatPdfUploadedInCurrentConversation;
-
-  const markWebChatPdfUploadedForCurrentConversation = () => {
-    webchatPdfUploadedInCurrentConversation = true;
+  const resetCurrentWebChatConversation = () => {
+    if (!item) return;
+    const key = getConversationKey(item);
+    clearTransientComposeStateForItem(item.id);
+    webChatIsolatedConversationKeys.add(key);
+    chatHistory.set(key, []);
+    loadedConversationKeys.add(key);
+    markNextWebChatSendAsNewChat();
+    primeFreshWebChatPaperChipState();
+    if (inputBox && !getInlineEditTarget(body)) {
+      inputBox.value = "";
+      resizeTextareaToContent(inputBox);
+    }
   };
 
-  const resetWebChatPdfUploadedForCurrentConversation = () => {
-    webchatPdfUploadedInCurrentConversation = false;
+  // In WebChat a paper chat panel is only ever on the paper's WebChat session,
+  // never on its ordinary chat: WebChat empties the chat it is on, and the
+  // other surface (on an API model) may show that chat. A panel that opens in
+  // WebChat on an ordinary chat moves to the WebChat session, as picking a
+  // WebChat model does.
+  let movingToOwnWebChatSession = false;
+  async function moveToOwnWebChatSession(): Promise<void> {
+    // The move itself switches the panel; it never starts a second move.
+    if (movingToOwnWebChatSession) return;
+    movingToOwnWebChatSession = true;
+    let anchored = false;
+    try {
+      anchored = (await ensureWebChatSessionPaperConversation()) === true;
+    } finally {
+      movingToOwnWebChatSession = false;
+    }
+    if (!isWebChatMode()) return;
+    if (!anchored) {
+      await leaveWebChatMode({ restoreConversation: false });
+      if (status) setStatus(status, t("Failed to create paper chat"), "error");
+      return;
+    }
+    resetCurrentWebChatConversation();
+    refreshChatPreservingScroll();
+  }
+
+  const initializeWebChatConversationForCurrentItem = () => {
+    if (!item) return;
+    const key = getConversationKey(item);
+    const hadWebChatSession =
+      webChatIsolatedConversationKeys.has(key) && chatHistory.has(key);
+    if (
+      shouldMoveToOwnWebChatSession({
+        conversationKey: key,
+        paperMode: isPaperMode(),
+        body,
+      })
+    ) {
+      void moveToOwnWebChatSession().catch((err) => {
+        appLogger.warn("LLM: Failed to open the WebChat session", err);
+      });
+      return;
+    }
+    webChatIsolatedConversationKeys.add(key);
+    if (!hadWebChatSession) {
+      chatHistory.set(key, []);
+    }
+    loadedConversationKeys.add(key);
+    if (!hadWebChatSession) {
+      webChatDraftInputCache.delete(key);
+      markNextWebChatSendAsNewChat();
+      primeFreshWebChatPaperChipState();
+      if (inputBox && !getInlineEditTarget(body)) {
+        inputBox.value = "";
+        resizeTextareaToContent(inputBox);
+      }
+    }
   };
 
-  // Expose webchat intent clearing via hooks for consumers that switch
-  // conversations outside the primary send flow.
+  const hasExistingWebChatSessionForCurrentItem = () => {
+    if (!item) return false;
+    const key = getConversationKey(item);
+    return webChatIsolatedConversationKeys.has(key) && chatHistory.has(key);
+  };
+
+  // Expose webchat intent clearing via hooks so standalone can call it
+  // when loading a conversation from its own sidebar/popup.
+  const webChatModeController = createWebChatModeController({
+    getItem: () => item,
+    isWebChatMode: () => isWebChatMode(),
+    getConversationKey,
+    getAvailableModelEntries,
+    getSelectedModelEntryId: () =>
+      getSelectedModelInfo().selectedEntryId || null,
+    setSelectedModelEntry: panelChoices.setSelectedModelEntry,
+    abortPreload: () => webChatFeature.abortPreload(),
+    removePreloadOverlay: () => {
+      body.querySelector(".llm-webchat-preload")?.remove();
+    },
+    stopConnectionCheck: () => webChatFeature.stopConnectionCheck(),
+    clearNewChatIntent: clearNextWebChatNewChatIntent,
+    applyWebChatModeUI: () => applyWebChatModeUI(),
+    updateModelButton: () => updateModelButton(),
+    readComposerText: () => inputBox?.value || "",
+    writeComposerText: (text) => {
+      if (!inputBox) return;
+      inputBox.value = text;
+      resizeTextareaToContent(inputBox);
+    },
+    switchPaperConversation: async () =>
+      (await switchPaperConversation()) === true,
+    refreshChatPreservingScroll: () => refreshChatPreservingScroll(),
+    resetComposePreviewUI: () => resetComposePreviewUI(),
+    log: (message, ...args) => appLogger.warn(message, ...args),
+  });
+  leaveWebChatMode = webChatModeController.leaveWebChatMode;
   if (hooks) {
     hooks.clearWebChatNewChatIntent = () => {
       clearNextWebChatNewChatIntent();
-      resetWebChatPdfUploadedForCurrentConversation();
     };
     hooks.getCurrentModelName = () =>
       getSelectedModelInfo().currentModel || null;
+    hooks.leaveWebChatMode = () =>
+      leaveWebChatMode({ restoreConversation: false });
   }
 
-  const startWebChatConnectionCheck = (dot: HTMLElement) => {
-    stopWebChatConnectionCheck();
-    const check = async () => {
-      try {
-        // Always use dynamic port — saved apiBase may be stale
-        const { getRelayBaseUrl } = await import("../../webchat/relayServer");
-        const host = getRelayBaseUrl();
-        const { testConnection } = await import("../../webchat/client");
-        const alive = await testConnection(host);
-        dot.className = alive
-          ? "llm-webchat-dot llm-webchat-dot-connected"
-          : "llm-webchat-dot llm-webchat-dot-disconnected";
-      } catch {
-        dot.className = "llm-webchat-dot llm-webchat-dot-disconnected";
-      }
+  // Claude Code's effort levels, least first; Auto lets Claude Code decide.
+  const CLAUDE_EFFORT_CHOICES: EffortChoice[] = [
+    { value: "auto", label: "Auto" },
+    { value: "low", label: "Low" },
+    { value: "medium", label: "Medium" },
+    { value: "high", label: "High" },
+    { value: "xhigh", label: "XHigh" },
+    { value: "max", label: "Max" },
+  ];
+
+  /**
+   * The selected model's effort, described the same way for every runtime:
+   * the button and the picker card read only this.
+   */
+  getEffortControl = (): EffortControl | null => {
+    // WebChat uses the website's own thinking settings.
+    if (!item || isWebChatMode()) return null;
+    const autoHint = t("The model decides how hard to think");
+    /** A runtime's list, whose Auto (or Default) choice is `autoValue`. */
+    const fromChoices = (params: {
+      choices: EffortChoice[];
+      autoValue: string;
+      current: string;
+      select: (value: string) => void;
+      speeds?: EffortControl["speeds"];
+      autoHint?: string;
+    }): EffortControl => {
+      const auto =
+        params.choices.find((choice) =>
+          sameEffortValue(choice.value, params.autoValue),
+        ) || null;
+      return {
+        auto,
+        autoHint: params.autoHint || autoHint,
+        levels: params.choices.filter((choice) => choice !== auto),
+        current: params.current,
+        select: params.select,
+        speeds: params.speeds || null,
+      };
     };
-    void check(); // immediate first check
-    webchatConnectionTimer = setInterval(check, 5000);
-  };
-
-  const stopWebChatConnectionCheck = () => {
-    if (webchatConnectionTimer !== null) {
-      clearInterval(webchatConnectionTimer);
-      webchatConnectionTimer = null;
+    if (isClaudeConversationSystem()) {
+      return fromChoices({
+        choices: CLAUDE_EFFORT_CHOICES,
+        autoValue: "auto",
+        current: getClaudeReasoningDisplayMode(),
+        select: (value) => {
+          clearClaudeReasoningDisplayOverride();
+          panelChoices.setClaudeReasoningMode(
+            value as ClaudeReasoningDisplayMode,
+          );
+        },
+        speeds: {
+          tiers: getClaudeFastModeTiers(),
+          unavailable: claudeModelCatalogModels.some((m) => m.supportsFastMode)
+            ? t(CLAUDE_FAST_MODE_TIER.name)
+            : undefined,
+          getActive: () =>
+            panelChoices.getClaudeFastMode() ? CLAUDE_FAST_MODE_TIER.id : "",
+          setActive: (id) => panelChoices.setClaudeFastMode(Boolean(id)),
+        },
+      });
     }
-  };
-
-  const updateReasoningButton = () => {
-    if (!item || !reasoningBtn) return;
-    withScrollGuard(chatBox, conversationKey, () => {
-      // [webchat] Hide reasoning dropdown — users control thinking mode on chatgpt.com
-      if (isWebChatMode()) {
-        reasoningBtn.style.display = "none";
-        applyResponsiveActionButtonsLayout();
-        return;
-      }
-      reasoningBtn.style.display = "";
-
-      const { provider, currentModel, options, enabledLevels, selectedLevel } =
-        getReasoningState();
-      const available = enabledLevels.length > 0;
-      const resolvedReasoningLabel = available
-        ? getReasoningLevelDisplayLabel(
-            selectedLevel as LLMReasoningLevel,
+    if (isCodexConversationSystem()) {
+      return fromChoices({
+        choices: getCodexReasoningChoices(),
+        autoValue: "auto",
+        current: panelChoices.getCodexReasoningMode(),
+        select: (value) => panelChoices.setCodexReasoningMode(value),
+        speeds: {
+          tiers: getCodexServiceTiers(),
+          unavailable: codexModelCatalogModels.find(
+            (m) => m.serviceTiers?.length,
+          )?.serviceTiers?.[0]?.name,
+          getActive: getActiveCodexServiceTier,
+          setActive: (id) =>
+            panelChoices.setCodexServiceTier(id || CODEX_STANDARD_SERVICE_TIER),
+        },
+      });
+    }
+    if (isAntigravityConversationSystem()) {
+      return fromChoices({
+        choices: getAntigravityThoughtLevelChoices(),
+        autoValue: "",
+        current: panelChoices.getAntigravityThoughtLevel(),
+        select: (value) => panelChoices.setAntigravityThoughtLevel(value),
+        autoHint: t("Uses the model's own default"),
+      });
+    }
+    const direct = codexDirectController;
+    if (direct?.getSelectedEntry()) {
+      const selection = direct.resolveReasoningSelection();
+      return fromChoices({
+        choices: selection.choices,
+        autoValue: "auto",
+        current: selection.mode,
+        select: direct.selectReasoning,
+        speeds: {
+          tiers: direct.getServiceTiers(),
+          unavailable: direct.getCatalogSpeedName(),
+          getActive: direct.getActiveServiceTier,
+          setActive: direct.setServiceTier,
+        },
+      });
+    }
+    // The plugin's own agent: the levels the model registry lists.
+    const { provider, currentModel, options, selectedLevel } =
+      getReasoningState();
+    return fromChoices({
+      choices: options
+        .filter((option) => option.enabled)
+        .map((option) => ({
+          value: option.level,
+          label: getReasoningLevelDisplayLabel(
+            option.level,
             provider,
             currentModel,
             options,
-          )
-        : "off";
-      const active =
-        available && isReasoningDisplayLabelActive(resolvedReasoningLabel);
-      const reasoningLabel = resolvedReasoningLabel;
-      reasoningBtn.disabled = !item;
-      reasoningBtn.classList.toggle(
-        "llm-reasoning-btn-unavailable",
-        !available,
-      );
-      reasoningBtn.classList.toggle("llm-reasoning-btn-active", active);
-      reasoningBtn.style.background = "";
-      reasoningBtn.style.borderColor = "";
-      reasoningBtn.style.color = "";
-      const reasoningHint = "Click to adjust reasoning level";
-      reasoningBtn.dataset.reasoningLabel = reasoningLabel;
-      reasoningBtn.dataset.reasoningHint = reasoningHint;
-      applyResponsiveActionButtonsLayout();
+          ),
+        })),
+      autoValue: "auto",
+      current: selectedLevel,
+      select: (value) => {
+        if (!item) return;
+        const level = value as LLMReasoningLevel;
+        reasoningAdjustmentNote = "";
+        const reasoningKey = reasoningCacheKey(selectionSurface(), item.id);
+        clearSelectedReasoningForSurface(selectionSurface());
+        selectedReasoningCache.set(reasoningKey, level);
+        selectedReasoningProviderCache.set(
+          reasoningKey,
+          provider === "unsupported" ? "customized" : provider,
+        );
+        panelChoices.setLastUsedReasoningLevelForProvider(provider, level);
+        if (provider !== "anthropic") {
+          panelChoices.setLastUsedReasoningLevel(level);
+        }
+      },
     });
   };
 
-  const rebuildReasoningMenu = () => {
-    if (!item || !reasoningMenu) return;
-    const { provider, currentModel, options, selectedLevel, enabledLevels } =
-      getReasoningState();
-    reasoningMenu.innerHTML = "";
+  /** What the open card shows; a sync that changes none of it skips the rebuild. */
+  let openCardSignature = "";
+  const currentCardSignature = () =>
+    [
+      modelBtn?.dataset.modelLabel || "",
+      modelBtn?.dataset.effortLabel || "",
+      modelBtn?.dataset.fast || "",
+      readerMenu.getPage(),
+    ].join("\u0001");
 
-    // [webchat] Show dedicated ChatGPT mode options
-    if (isWebChatMode()) {
-      reasoningMenu.innerHTML = "";
-      appendDropdownInstruction(
-        reasoningMenu,
-        "Webchat mode",
-        "llm-reasoning-menu-section",
-      );
-      const currentSel = selectedReasoningCache.get(item.id) || "none";
-      for (const mode of WEBCHAT_MODES) {
-        const isSelected = currentSel === mode.level;
-        const option = createElement(
-          body.ownerDocument as Document,
-          "button",
-          "llm-response-menu-item llm-reasoning-option",
-          {
-            type: "button",
-            textContent: isSelected ? `\u2713 ${mode.label}` : mode.label,
-          },
-        );
-        const applyMode = (e: Event) => {
-          if (!isPrimaryPointerEvent(e)) return;
-          e.preventDefault();
-          e.stopPropagation();
-          if (!item) return;
-          selectedReasoningCache.clear();
-          selectedReasoningCache.set(item.id, mode.level as any);
-          setLastUsedReasoningLevel(mode.level as any);
-          setFloatingMenuOpen(reasoningMenu, REASONING_MENU_OPEN_CLASS, false);
-          updateReasoningButton();
-        };
-        option.addEventListener("pointerdown", applyMode);
-        option.addEventListener("click", applyMode);
-        reasoningMenu.appendChild(option);
-      }
-      return;
-    }
-
-    appendDropdownInstruction(
-      reasoningMenu,
-      t("Reasoning level"),
-      "llm-reasoning-menu-section",
-    );
-    if (!enabledLevels.length) {
-      const offOption = createElement(
-        body.ownerDocument as Document,
-        "button",
-        "llm-response-menu-item llm-reasoning-option",
-        {
-          type: "button",
-          textContent: "\u2713 off",
-        },
-      );
-      const applyOffSelection = (e: Event) => {
-        if (!isPrimaryPointerEvent(e)) return;
-        e.preventDefault();
-        e.stopPropagation();
-        if (!item) return;
-        selectedReasoningCache.clear();
-        selectedReasoningCache.set(item.id, "none");
-        setLastUsedReasoningLevel("none");
-        setFloatingMenuOpen(reasoningMenu, REASONING_MENU_OPEN_CLASS, false);
-        updateReasoningButton();
-      };
-      offOption.addEventListener("pointerdown", applyOffSelection);
-      offOption.addEventListener("click", applyOffSelection);
-      reasoningMenu.appendChild(offOption);
-      return;
-    }
-    for (const optionState of options) {
-      const level = optionState.level;
-      const option = createElement(
-        body.ownerDocument as Document,
-        "button",
-        "llm-response-menu-item llm-reasoning-option",
-        {
-          type: "button",
-          textContent:
-            selectedLevel === level
-              ? `\u2713 ${getReasoningLevelDisplayLabel(level, provider, currentModel, options)}`
-              : getReasoningLevelDisplayLabel(
-                  level,
-                  provider,
-                  currentModel,
-                  options,
-                ),
-        },
-      );
-      if (optionState.enabled) {
-        const applyReasoningSelection = (e: Event) => {
-          if (!isPrimaryPointerEvent(e)) return;
-          e.preventDefault();
-          e.stopPropagation();
-          if (!item) return;
-          selectedReasoningCache.clear();
-          selectedReasoningCache.set(item.id, level);
-          setLastUsedReasoningLevel(level);
-          setFloatingMenuOpen(reasoningMenu, REASONING_MENU_OPEN_CLASS, false);
-          updateReasoningButton();
-        };
-        option.addEventListener("pointerdown", applyReasoningSelection);
-        option.addEventListener("click", applyReasoningSelection);
-      } else {
-        option.disabled = true;
-        option.classList.add("llm-reasoning-option-disabled");
-      }
-      reasoningMenu.appendChild(option);
-    }
+  const syncModelFromPrefs = (onlyIfChanged = false) => {
+    updateModelButton(onlyIfChanged);
+    if (!isFloatingMenuOpen(modelMenu)) return;
+    // Settings sync and pointer re-entry pass onlyIfChanged; the card's own
+    // choices already updated it in place (a rebuild would end a drag).
+    if (onlyIfChanged && openCardSignature === currentCardSignature()) return;
+    refreshOpenModelMenu();
   };
 
-  const syncModelFromPrefs = () => {
-    updateModelButton();
-    updateReasoningButton();
-    if (isFloatingMenuOpen(modelMenu)) {
-      rebuildModelMenu();
-    }
-    if (isFloatingMenuOpen(reasoningMenu)) {
-      rebuildReasoningMenu();
-    }
-  };
+  cleanupModelCapabilitySubscription = subscribeModelCapabilities(() => {
+    if (setupHandlersCleaned) return;
+    syncModelFromPrefs();
+  });
+  // Settings edits to the saved providers: update the model and reasoning
+  // controls in place (chat.ts rebuilds the chat only when needed).
+  cleanupModelProviderSync = registerContextPanelModelSync(body, () => {
+    if (setupHandlersCleaned) return;
+    syncModelFromPrefs(true);
+  });
+  codexDirectController = createCodexDirectModelReasoningController({
+    getSelectedEntry: () =>
+      item ? panelChoices.getSelectedModelEntry() : null,
+    isRuntimeConversationSystem,
+    onStateChange: syncModelFromPrefs,
+    getReasoningSelection: panelChoices.getCodexDirectReasoningSelection,
+    setReasoningSelection: panelChoices.setCodexDirectReasoningSelection,
+    getServiceTierChoice: panelChoices.getCodexDirectServiceTier,
+    setServiceTierChoice: panelChoices.setCodexDirectServiceTier,
+  });
 
-  if (
-    getAvailableModelEntries().some(
-      (entry) => entry.authMode === "codex_app_server",
-    )
-  ) {
-    void refreshCodexModels()
-      .then(syncModelFromPrefs)
-      .catch((error) => {
-        ztoolkit.log("LLM: Codex model discovery failed", error);
+  let setupHandlersCleaned = false;
+  // Set once the panel's context actions are wired, further below.
+  let addItemsAsDefaultContextForHandle: (
+    zoteroItems: Zotero.Item[],
+  ) => Promise<void> = async () => undefined;
+  // Latest in-place paper switch; only it may re-enable the chat box.
+  let paperItemSwitchToken = 0;
+  let conversationInPlaceSwitchToken = 0;
+  const conversationSwitchInputLock = chatBox
+    ? createChatInputLock(chatBox)
+    : null;
+  /** See standaloneConversationSwitch.ts. */
+  const resolveConversationSwitchForPanel = (
+    nextItem: Zotero.Item,
+  ): StandaloneConversationSwitchDecision => {
+    const currentKind = item ? resolveDisplayConversationKind(item) : null;
+    const nextKind = resolveDisplayConversationKind(nextItem);
+    const panelAlive =
+      !setupHandlersCleaned && Boolean(item) && panelRoot.isConnected;
+    if (panelAlive && (!currentKind || !nextKind)) {
+      return { inPlace: false, reason: "mode-changed" };
+    }
+    const kindOrGlobal = (kind: "global" | "paper" | null) =>
+      kind === "paper" ? "paper" : "global";
+    const nextBasePaper =
+      nextKind === "paper" ? resolveConversationBaseItem(nextItem) : null;
+    const currentBasePaper =
+      currentKind === "paper" ? resolveCurrentPaperBaseItem() : null;
+    return resolveStandaloneConversationSwitch({
+      panelAlive,
+      standalonePanel: isStandalonePanel,
+      sidePanel: isSidePanel,
+      ownershipBlocked: Boolean(panelRoot.dataset.ownershipBlocked),
+      webChat: isWebChatModeActive(),
+      runtimeSwitchInFlight: runtimeSystemSwitchInFlight,
+      inlineEditOpen: Boolean(getInlineEditTarget(body)),
+      current: {
+        system: currentConversationSystem,
+        kind: kindOrGlobal(currentKind),
+        libraryID: getCurrentLibraryID(),
+        basePaperItemID: Number(currentBasePaper?.id || 0),
+      },
+      next: {
+        system: resolveConversationSystemForItem(nextItem) || "upstream",
+        kind: kindOrGlobal(nextKind),
+        libraryID: Number(nextItem.libraryID || 0),
+        basePaperItemID: Number(nextBasePaper?.id || 0),
+      },
+    });
+  };
+  const panelHandle: PanelHandle = {
+    addItemsAsDefaultContext: (zoteroItems) =>
+      addItemsAsDefaultContextForHandle(zoteroItems),
+    addTextContext: (text, options) => {
+      const textContextKey = getTextContextConversationKey();
+      if (setupHandlersCleaned || !item || !textContextKey) return false;
+      let outcome = "empty" as ReturnType<typeof addSelectedTextContext>;
+      withScrollGuard(chatBox, conversationKey, () => {
+        outcome = addSelectedTextContext(body, textContextKey, text, {
+          source: options.source,
+          focusInput: options.focusInput,
+          answerWords: options.answerWords,
+        });
       });
-  }
+      const question = String(options.question || "").trim();
+      const questionSet =
+        Boolean(question) &&
+        (outcome === "added" || outcome === "duplicate") &&
+        updateSelectedTextContextQueryForItem(
+          textContextKey,
+          text,
+          options.source,
+          null,
+          question,
+        );
+      if (outcome !== "added" && !questionSet) return false;
+      updateSelectedTextPreviewPreservingScroll();
+      return outcome === "added";
+    },
+    refreshContextSourceForCurrentItem: () => {
+      withScrollGuard(chatBox, conversationKey, () => {
+        refreshAutoLoadedPaperContextForCurrentItem();
+        updatePaperPreviewPreservingScroll();
+        syncModelFromPrefs();
+        flushResponsiveLayoutSyncNow();
+        flushPanelStateRefreshNow();
+        if (item && chatBox && !chatBox.childElementCount) {
+          refreshChat(body, item);
+        }
+      });
+    },
+    applyResolvedClaudeEffort: applyClaudeResolvedReasoningDisplay,
+    switchToPaperItem: (nextItem, nextBasePaperItem, rebuild) => {
+      // Only the plain paper-chat case moves in place. WebChat, the
+      // standalone window, an open inline edit, a runtime switch in flight,
+      // or a change of mode or runtime all keep the full remount.
+      if (
+        setupHandlersCleaned ||
+        isStandalonePanel ||
+        isSidePanel ||
+        !item ||
+        !panelRoot.isConnected ||
+        panelRoot.dataset.ownershipBlocked ||
+        !isPaperMode() ||
+        isWebChatModeActive() ||
+        runtimeSystemSwitchInFlight ||
+        getInlineEditTarget(body) ||
+        resolveDisplayConversationKind(nextItem) !== "paper" ||
+        (resolveConversationSystemForItem(nextItem) || "upstream") !==
+          currentConversationSystem
+      ) {
+        return false;
+      }
+      const lease = capturePanelOperationLease(body);
+      if (!lease) return false;
+      persistDraftInputForCurrentConversation({ resize: false });
+      // The host is already bound to the next paper, so the mounted scope is
+      // written before syncConversationIdentity runs its ownership check.
+      item = nextItem;
+      basePaperItem =
+        nextBasePaperItem || resolveConversationBaseItem(nextItem);
+      const nextKey = getConversationKey(nextItem);
+      panelRoot.dataset.itemId = nextKey > 0 ? `${nextKey}` : "";
+      panelRoot.dataset.libraryId = nextItem.libraryID
+        ? `${nextItem.libraryID}`
+        : "";
+      panelRoot.dataset.conversationKind = "paper";
+      panelRoot.dataset.conversationSystem = currentConversationSystem;
+      const nextBaseId = Number(basePaperItem?.id || 0);
+      panelRoot.dataset.basePaperItemId = nextBaseId > 0 ? `${nextBaseId}` : "";
+      clearAutoLoadedContextSnapshot();
+      syncConversationIdentity();
+      // Before switchPaperConversation persists the composer as this paper's
+      // draft, the composer must hold this paper's draft, not the last one's.
+      restoreDraftInputForCurrentConversation();
+      // The composer's chips are per paper: show this paper's at once, so
+      // send and chip removal never act on chips the last paper left behind.
+      resetComposePreviewUI();
+      flushPanelStateRefreshNow();
+      syncRequestUiForCurrentConversation();
+      if (status) setStatus(status, t("Ready"), "ready");
+      // The previous paper's messages stay on screen until the next paper's
+      // chat is drawn; they must not take input meanwhile.
+      const switchToken = ++paperItemSwitchToken;
+      const chatDrawsAtSwitch = chatDrawCount;
+      chatBox?.setAttribute("inert", "");
+      void runInPlacePaperSwitch({
+        isLatest: () =>
+          switchToken === paperItemSwitchToken &&
+          !setupHandlersCleaned &&
+          body.querySelector("#llm-main") === panelRoot,
+        switchConversation: async () =>
+          (await switchPaperConversation()) === true,
+        canDrawFallback: () =>
+          item === nextItem && isPanelOperationLeaseCurrent(lease),
+        drawFallback: async () => {
+          await ensureConversationLoaded(nextItem, { body });
+          if (item !== nextItem || !isPanelOperationLeaseCurrent(lease)) {
+            return false;
+          }
+          restoreDraftInputForCurrentConversation();
+          refreshChatPreservingScroll();
+          resetComposePreviewUI();
+          return true;
+        },
+        // The user opened another conversation (history, Library chat) and
+        // it was drawn; leave it alone.
+        movedToOtherConversation: () =>
+          item !== nextItem && chatDrawCount !== chatDrawsAtSwitch,
+        // Nothing drew this paper's chat, so the last paper's messages must
+        // not stay under this paper's identity. Show the same restoring state
+        // a full rebuild starts from, then rebuild: Zotero already rendered
+        // this paper and sends no further render that would.
+        clearUndrawn: () => {
+          renderPanelOwnershipBlocked(
+            body,
+            "paper-switch-in-place",
+            "unresolved",
+          );
+          clearCompletedPanelLifecycleSignature(body);
+        },
+        rebuild,
+        release: () => {
+          chatBox?.removeAttribute("inert");
+        },
+        onError: (err) => {
+          appLogger.warn("LLM: in-place paper switch failed", err);
+        },
+      });
+      return true;
+    },
+    resolveConversationSwitch: (nextItem) =>
+      resolveConversationSwitchForPanel(nextItem),
+    switchConversationInPlace: async (nextItem) => {
+      if (!resolveConversationSwitchForPanel(nextItem).inPlace) return false;
+      const nextKey = getConversationKey(nextItem);
+      if (!Number.isFinite(nextKey) || nextKey <= 0) return false;
+      const isGlobal = resolveDisplayConversationKind(nextItem) === "global";
+      // The last conversation's messages stay on screen until the next one is
+      // drawn; they must not take input meanwhile (retry/edit would act on
+      // the next conversation's history). Only the latest switch clears it.
+      // (Not `inert`: that restyles every message of a long chat.)
+      const switchToken = ++conversationInPlaceSwitchToken;
+      conversationSwitchInputLock?.lock();
+      try {
+        const switched = isGlobal
+          ? await switchGlobalConversation(nextKey, { quietHistory: true })
+          : (await switchPaperConversation(nextKey, {
+              paperItem:
+                resolveConversationBaseItem(nextItem) ||
+                resolveCurrentPaperBaseItem(),
+              quietHistory: true,
+            })) === true;
+        if (
+          switched &&
+          status &&
+          switchToken === conversationInPlaceSwitchToken
+        ) {
+          // Status writes reach only panels showing the request's
+          // conversation, so the last conversation's status would linger.
+          // Start from the text a fresh mount shows, then let this
+          // conversation's own request state (if any) take over.
+          setStatus(
+            status,
+            isGlobal
+              ? t("No active paper context. Type / to add papers.")
+              : t("Ready"),
+            "ready",
+          );
+          syncRequestUiForCurrentConversation();
+        }
+        return switched;
+      } finally {
+        if (switchToken === conversationInPlaceSwitchToken) {
+          conversationSwitchInputLock?.unlock();
+        }
+      }
+    },
+    takeComposerContext: () => {
+      const textKey = getTextContextConversationKey();
+      if (setupHandlersCleaned || !item || !textKey) return null;
+      const itemId = item.id;
+      const handoff = readComposerContextHandoff({ itemId, textKey });
+      withScrollGuard(chatBox, conversationKey, () => {
+        retainPinnedImageState(itemId);
+        retainPinnedFileState(itemId);
+        composeContextStore.attachedConversations.delete(itemId);
+        retainPinnedTextState(textKey);
+        updateImagePreviewPreservingScroll();
+        updateFilePreviewPreservingScroll();
+        updatePaperPreviewPreservingScroll();
+        updateSelectedTextPreviewPreservingScroll();
+      });
+      return handoff;
+    },
+    sendQuestion: async (text, context) => {
+      const question = String(text || "").trim();
+      if (setupHandlersCleaned || !item || !question) return false;
+      const currentItem = item;
+      // Load first: a first load restores the composer's chips and must not
+      // run over the handed-over ones.
+      await ensureConversationLoaded(currentItem, { body });
+      if (setupHandlersCleaned || item !== currentItem) return false;
+      const textKey = getTextContextConversationKey();
+      if (context && textKey) {
+        withScrollGuard(chatBox, conversationKey, () => {
+          addComposerContextHandoff(
+            { itemId: currentItem.id, textKey },
+            context,
+          );
+          updateImagePreviewPreservingScroll();
+          updateFilePreviewPreservingScroll();
+          updatePaperPreviewPreservingScroll();
+          updateSelectedTextPreviewPreservingScroll();
+        });
+      }
+      inputBox.value = question;
+      const EventCtor =
+        (body.ownerDocument?.defaultView as any)?.Event ?? Event;
+      inputBox.dispatchEvent(new EventCtor("input", { bubbles: true }));
+      await executeSend();
+      return true;
+    },
+    deleteCurrentConversation: async () => {
+      if (setupHandlersCleaned || !item) return false;
+      return historyLifecycleController.queueCurrentConversationDeletion();
+    },
+    startConversationWithTurns: async (input) => {
+      const refusal = seedConversationRefusal({
+        panelAlive: !setupHandlersCleaned && Boolean(item),
+        runtimeSwitchInFlight: runtimeSystemSwitchInFlight,
+        webChat: isWebChatModeActive(),
+        answering: item ? isRequestPending(getConversationKey(item)) : false,
+      });
+      if (refusal) return { ok: false, reason: refusal };
+      const turns = normalizeSeededTurns(input.turns);
+      if (!turns.length) return { ok: false, reason: "failed" };
+      const created = await historyLifecycleController.createSeededConversation(
+        {
+          kind: input.kind,
+          paperItemID: input.paperItemId,
+          messages: buildSeededConversationMessages(
+            { ...input, turns },
+            Date.now(),
+          ),
+          forkSourceConversationKey: input.forkSourceConversationKey,
+        },
+      );
+      if (!created.ok) return created;
+      const shown =
+        !setupHandlersCleaned &&
+        Boolean(item) &&
+        getConversationKey(item as Zotero.Item) === created.conversationKey;
+      let handover = false;
+      if (shown && seededConversationNeedsHandover(created.system)) {
+        // A fresh provider session gets no stored history: the turns go
+        // with the next message as a transcript chip.
+        const chip = buildSeededConversationHandover({ ...input, turns });
+        handover = panelHandle.addTextContext(chip.text, {
+          source: chip.source,
+          focusInput: true,
+        });
+      } else if (shown) {
+        inputBox.focus({ preventScroll: true });
+      }
+      if (shown && item && input.images?.length) {
+        // The next message sends the picture again: no runtime replays an
+        // earlier message's images.
+        const itemId = item.id;
+        const nextImages = [
+          ...composeContextStore.images.list(itemId),
+          ...input.images,
+        ].slice(0, MAX_SELECTED_IMAGES);
+        composeContextStore.images.set(itemId, nextImages);
+        composeContextStore.imagePreviewActiveIndex.set(
+          itemId,
+          nextImages.length - 1,
+        );
+        updateImagePreviewPreservingScroll();
+      }
+      return { ok: true, conversationKey: created.conversationKey, handover };
+    },
+  };
+  publishPanelHandle(body, panelHandle);
+
+  const webChatHistoryController = createWebChatHistoryController({
+    body,
+    historyMenu,
+    getItem: () => item,
+    getSelectedModelInfo,
+    closeHistoryMenu,
+    getConversationKey,
+    setConversationHistory: (conversationKey, messages) => {
+      webChatIsolatedConversationKeys.add(conversationKey);
+      chatHistory.set(conversationKey, messages);
+      loadedConversationKeys.add(conversationKey);
+    },
+    refreshChatPreservingScroll,
+    isWebChatMode,
+    clearNextWebChatNewChatIntent,
+    setSelectedReasoningLevel: (itemId, level) => {
+      selectedReasoningCache.set(
+        reasoningCacheKey(selectionSurface(), itemId),
+        level,
+      );
+    },
+    setSelectedReasoningProvider: (itemId, provider) => {
+      selectedReasoningProviderCache.set(
+        reasoningCacheKey(selectionSurface(), itemId),
+        provider,
+      );
+    },
+    updateModelButton: () => updateModelButton(),
+    setStatusMessage: status
+      ? (message, level) => {
+          setStatus(status, message, level);
+        }
+      : undefined,
+    log: (message, ...args) => {
+      appLogger.debug(message, ...args);
+    },
+  });
+  const { warmUpWebChatHistory } = webChatHistoryController;
+  renderWebChatHistoryMenu = webChatHistoryController.renderWebChatHistoryMenu;
 
   // [webchat] Apply webchat-specific UI changes. Safe to call any time —
   // only modifies UI when actually in webchat mode, restores defaults otherwise.
@@ -5096,7 +7502,7 @@ export function setupHandlers(
       // getSelectedModelInfo may not be ready during initial render —
       // fall back to checking the last-used model entry directly.
       try {
-        const lastId = getLastUsedModelEntryId();
+        const lastId = panelChoices.getModelEntryId();
         const entry = lastId ? getModelEntryById(lastId) : null;
         isWebChat = entry?.authMode === "webchat";
       } catch {
@@ -5104,41 +7510,83 @@ export function setupHandlers(
       }
     }
 
-    stopWebChatConnectionCheck();
+    panelRoot.dataset.webchatMode = isWebChat ? "true" : "false";
+    syncQueuedFollowUpRegistration();
+    // WebChat keeps the Stacked header out of the "full" stage.
+    scheduleResponsiveLayoutSync();
 
-    // Model dropdown: fully disabled in webchat (model is ChatGPT, use Exit to change)
-    if (modelBtn) {
-      (modelBtn as HTMLButtonElement).disabled = isWebChat;
-      modelBtn.style.opacity = isWebChat ? "0.5" : "";
-      modelBtn.style.cursor = isWebChat ? "default" : "";
-      modelBtn.style.pointerEvents = isWebChat ? "none" : "";
+    // Mode controls: WebChat takes the paper slot, with its connection dot,
+    // in the Independent tab and the Stacked chip (which names the site), and
+    // both stay static until WebChat exits.
+    if (paperChatTabBtn) {
+      if (isWebChat) {
+        let webchatTabTitle = "WebChat Sync";
+        let webchatChipLabel = "chatgpt";
+        try {
+          const { currentModel } = getSelectedModelInfo();
+          const { getWebChatTargetByModelName } =
+            require("../../webchat/types") as typeof import("../../webchat/types");
+          const entry = getWebChatTargetByModelName(currentModel || "");
+          if (entry) {
+            webchatTabTitle = `${entry.label} Web Sync (${entry.modelName})`;
+            webchatChipLabel = entry.displayName;
+          }
+        } catch {
+          /* fallback to defaults */
+        }
+        webChatModeTabTitle = webchatTabTitle;
+        webChatModeChipLabel = webchatChipLabel;
+
+        let dot = paperChatTabBtn.querySelector(
+          ".llm-webchat-dot",
+        ) as HTMLElement | null;
+        if (!dot) {
+          dot = (paperChatTabBtn.ownerDocument as Document).createElement(
+            "span",
+          );
+          dot.className = "llm-webchat-dot llm-webchat-dot-disconnected";
+        }
+        paperChatTabBtn.prepend(dot);
+        const modeSwitchDot = showSidebarModeSwitchDot(modeSwitch);
+        syncChatModeTabs();
+        webChatFeature.startConnectionCheck(dot, modeSwitchDot);
+      } else {
+        webChatModeTabTitle = "";
+        webChatModeChipLabel = "";
+        const oldDot = paperChatTabBtn.querySelector(".llm-webchat-dot");
+        if (oldDot) {
+          oldDot.remove();
+        }
+        removeSidebarModeSwitchDot(modeSwitch);
+        webChatFeature.stopConnectionCheck();
+        syncChatModeTabs();
+      }
     }
 
     // [webchat] Pre-fetch history in background so it's ready when user clicks
-    if (isWebChat) {
-      const statusDot = body.querySelector(
-        ".llm-webchat-dot",
-      ) as HTMLElement | null;
-      if (statusDot) {
-        startWebChatConnectionCheck(statusDot);
-      }
+    if (isWebChat && !hasExistingWebChatSessionForCurrentItem()) {
       void warmUpWebChatHistory();
     }
 
-    // Clear button → "Exit" in webchat, restore "Clear" otherwise
+    // The conversation trash action becomes "Exit" only in WebChat.
     if (clearBtn) {
       if (isWebChat) {
         clearBtn.textContent = "Exit";
         (clearBtn as HTMLButtonElement).disabled = false;
         clearBtn.style.opacity = "";
-        clearBtn.title = "Exit webchat and return to previous model";
+        clearBtn.title = t("Exit webchat and return to previous model");
+        clearBtn.setAttribute(
+          "aria-label",
+          t("Exit webchat and return to previous model"),
+        );
       } else {
-        clearBtn.textContent = "Clear";
-        clearBtn.title = "";
+        clearBtn.textContent = "";
+        clearBtn.title = t("Delete conversation");
+        clearBtn.setAttribute("aria-label", t("Delete conversation"));
       }
     }
 
-    // [webchat] Hide the "+" action button — context menu is disabled in webchat
+    // [webchat] Hide the "/" action button — slash menu is disabled in webchat
     if (uploadBtn) {
       uploadBtn.style.display = isWebChat ? "none" : "";
     }
@@ -5148,515 +7596,204 @@ export function setupHandlers(
       updatePaperPreviewPreservingScroll();
     }
 
-    // Notify external listeners of webchat mode change
+    updateRuntimeModeButton();
+    updateRuntimeSwitchControls();
+
+    // Notify standalone window (or other listeners) of webchat mode change
     hooks?.onWebChatModeChanged?.(isWebChat);
+    syncRequestUiForCurrentConversation();
   };
 
-  // [webchat] Pre-fetch history in background — triggers a scrape command then polls
-  let historyWarmUpRunning = false;
-  const warmUpWebChatHistory = async () => {
-    if (historyWarmUpRunning) return;
-    historyWarmUpRunning = true;
-    try {
-      const { getWebChatTargetByModelName } =
-        await import("../../webchat/types");
-      const { currentModel: warmupModel } = getSelectedModelInfo();
-      const warmupTargetEntry = getWebChatTargetByModelName(warmupModel || "");
-      const targetHostname = warmupTargetEntry?.modelName || null;
-      const requestedAt = Date.now();
-
-      // Tell the extension to scrape history NOW via a relay command
-      const { relaySetCommand } = await import("../../webchat/relayServer");
-      relaySetCommand({ type: "SCRAPE_HISTORY" });
-
-      const { waitForFreshChatHistorySnapshot } =
-        await import("../../webchat/client");
-      await waitForFreshChatHistorySnapshot(
-        "",
-        targetHostname,
-        requestedAt,
-        25_000,
-      );
-    } catch {
-      /* ignore */
-    }
-    historyWarmUpRunning = false;
-  };
-
-  // [webchat] Render ChatGPT conversation history in the history menu
-  const renderWebChatHistoryMenu = async () => {
-    if (!historyMenu) return;
-    historyMenu.innerHTML = "";
-
-    const doc = body.ownerDocument as Document;
-
-    // Section header
-    const header = createElement(
-      doc,
-      "div",
-      "llm-history-menu-section-block",
-      {},
-    );
-    const title = createElement(doc, "div", "llm-history-menu-section", {
-      textContent: "WebChat Conversations",
-    });
-    title.style.padding = "6px 10px";
-    title.style.fontSize = "10px";
-    title.style.fontWeight = "600";
-    title.style.textTransform = "uppercase";
-    title.style.letterSpacing = "0.5px";
-    title.style.opacity = "0.6";
-    header.appendChild(title);
-
-    // Show loading indicator while fetching
-    const loadingEl = createElement(doc, "div", "", {
-      textContent: "Fetching chat history…",
-    });
-    loadingEl.style.padding = "12px 10px";
-    loadingEl.style.fontSize = "11px";
-    loadingEl.style.opacity = "0.5";
-    header.appendChild(loadingEl);
-    historyMenu.appendChild(header);
-
-    // Trigger a fresh history scrape from the extension, then poll for results
-    const { getRelayBaseUrl: getHost } =
-      await import("../../webchat/relayServer");
-    const host = getHost();
-    const { relaySetCommand } = await import("../../webchat/relayServer");
-    const {
-      filterWebChatHistorySessionsForHostname,
-      getWebChatHistorySiteSyncEntry,
-      isWebChatHistorySiteFailure,
-      waitForFreshChatHistorySnapshot,
-    } = await import("../../webchat/client");
-
-    // Tell the extension to scrape history NOW
-    const requestedAt = Date.now();
-    relaySetCommand({ type: "SCRAPE_HISTORY" });
-
-    // Resolve active webchat target for filtering
-    const { getWebChatTargetByModelName } = await import("../../webchat/types");
-    const { currentModel: historyModel } = getSelectedModelInfo();
-    const historyTargetEntry = getWebChatTargetByModelName(historyModel || "");
-    const targetHostname = historyTargetEntry?.modelName || null; // e.g. "chatgpt.com" or "chat.deepseek.com"
-
-    // Wait for a fresh update for the active site before deciding the list is empty.
-    let sessions: Array<{ id: string; title: string; chatUrl: string | null }> =
-      [];
-    let historyFetchFailed = false;
-    try {
-      const snapshot = await waitForFreshChatHistorySnapshot(
-        host,
-        targetHostname,
-        requestedAt,
-      );
-      sessions = filterWebChatHistorySessionsForHostname(
-        snapshot.sessions,
-        targetHostname,
-      );
-      historyFetchFailed = isWebChatHistorySiteFailure(
-        getWebChatHistorySiteSyncEntry(snapshot, targetHostname),
-      );
-    } catch {
-      /* relay not reachable */
-    }
-
-    // Remove loading indicator
-    loadingEl.remove();
-
-    if (!sessions.length) {
-      const empty = createElement(doc, "div", "", {
-        textContent: historyFetchFailed
-          ? "Failed to fetch history"
-          : "No conversations yet",
-      });
-      empty.style.padding = "12px 10px";
-      empty.style.fontSize = "11px";
-      empty.style.opacity = "0.5";
-      header.appendChild(empty);
-      return;
-    }
-
-    await renderHistorySessions(doc, header, sessions, host);
-  };
-
-  // Helper: render session list into a history menu header container
-  const renderHistorySessions = async (
-    doc: Document,
-    container: HTMLElement,
-    sessions: Array<{ id: string; title: string; chatUrl: string | null }>,
-    host: string,
-  ) => {
-    // Scrollable viewport
-    const viewport = createElement(
-      doc,
-      "div",
-      "llm-history-menu-section-viewport",
-      {},
-    );
-    viewport.style.maxHeight = "300px";
-    viewport.style.overflowY = "auto";
-
-    const rows = createElement(doc, "div", "llm-history-menu-section-rows", {});
-
-    for (const session of sessions) {
-      const row = createElement(doc, "div", "llm-history-menu-row", {});
-      const btn = createElement(doc, "button", "llm-history-menu-row-main", {
-        type: "button",
-      });
-      const titleDiv = createElement(doc, "div", "llm-history-menu-row-title", {
-        textContent: session.title || "Untitled",
-      });
-      titleDiv.title = session.title || "";
-      // Determine site label from the chat URL
-      let siteLabel = "webchat";
-      try {
-        if (session.chatUrl) {
-          const url = new URL(session.chatUrl);
-          siteLabel = url.hostname;
-        }
-      } catch {
-        /* use default */
-      }
-      const subtitle = createElement(
-        doc,
-        "div",
-        "llm-history-menu-row-subtitle",
-        {
-          textContent: siteLabel,
-        },
-      );
-      btn.appendChild(titleDiv);
-      btn.appendChild(subtitle);
-
-      btn.addEventListener("click", () => {
-        closeHistoryMenu();
-        if (!item) return;
-        // Navigate ChatGPT to this conversation and load messages
-        void (async () => {
-          const key = getConversationKey(item);
-          const isDeepSeekSession =
-            typeof session.chatUrl === "string" &&
-            /chat\.deepseek\.com/i.test(session.chatUrl);
-          try {
-            // Clear current chat and show loading indicator in the chat panel
-            // Derive model name from the session's chat URL
-            let loadModelName = "chatgpt.com";
-            try {
-              if (session.chatUrl) {
-                const loadUrl = new URL(session.chatUrl);
-                const { WEBCHAT_TARGETS: targets } =
-                  await import("../../webchat/types");
-                const matched = targets.find(
-                  (wt) =>
-                    loadUrl.hostname === wt.modelName ||
-                    loadUrl.hostname === `www.${wt.modelName}`,
-                );
-                if (matched) loadModelName = matched.modelName;
-              }
-            } catch {
-              /* default */
-            }
-            chatHistory.set(key, [
-              {
-                role: "assistant" as const,
-                text: `Loading conversation: **${session.title || "Untitled"}**\n\nFetching messages…`,
-                timestamp: Date.now(),
-                modelName: loadModelName,
-                modelProviderLabel: "WebChat",
-                streaming: true,
-              },
-            ]);
-            refreshChatPreservingScroll();
-            if (status) setStatus(status, "Loading conversation…", "sending");
-
-            const { loadChatSession } = await import("../../webchat/client");
-            resetWebChatPdfUploadedForCurrentConversation();
-            clearNextWebChatNewChatIntent();
-            const result = await loadChatSession(host, session.id);
-            // The embedded relay now waits for the extension to confirm the
-            // ChatGPT thread is loaded, transcript-stable, and composer-ready.
-
-            const messages: Message[] = [];
-
-            if (
-              result?.messages &&
-              Array.isArray(result.messages) &&
-              result.messages.length > 0
-            ) {
-              for (const m of result.messages) {
-                messages.push({
-                  role: m.kind === "user" ? "user" : "assistant",
-                  text: m.text || "",
-                  timestamp: m.timestamp
-                    ? new Date(m.timestamp).getTime()
-                    : Date.now(),
-                  modelName: m.kind === "bot" ? loadModelName : undefined,
-                  modelProviderLabel: m.kind === "bot" ? "WebChat" : undefined,
-                  reasoningDetails: m.thinking || undefined,
-                });
-              }
-              if (status)
-                setStatus(
-                  status,
-                  `Loaded ${result.messages.length} messages`,
-                  "ready",
-                );
-            } else {
-              if (status) {
-                setStatus(
-                  status,
-                  "No messages found in the selected conversation",
-                  "ready",
-                );
-              }
-            }
-
-            // If the user exited webchat while we were fetching, discard results
-            if (!isWebChatMode()) return;
-
-            chatHistory.set(key, messages);
-
-            // [webchat] Restore thinking mode from loaded conversation
-            const lastAssistant = messages
-              .filter(
-                (m: { role: string; reasoningDetails?: string }) =>
-                  m.role === "assistant",
-              )
-              .pop();
-            if (lastAssistant?.reasoningDetails) {
-              // Conversation used thinking — default to "high" (Extended)
-              selectedReasoningCache.set(item.id, "high");
-            } else {
-              selectedReasoningCache.set(item.id, "none");
-            }
-            updateReasoningButton();
-
-            refreshChatPreservingScroll();
-          } catch (err) {
-            ztoolkit.log("[webchat] Failed to load chat:", err);
-            chatHistory.set(key, [
-              {
-                role: "assistant" as const,
-                text: isDeepSeekSession
-                  ? "Failed to load selected DeepSeek conversation"
-                  : "Failed to load selected conversation",
-                timestamp: Date.now(),
-                modelProviderLabel: "WebChat",
-              },
-            ]);
-            refreshChatPreservingScroll();
-            if (status) {
-              setStatus(
-                status,
-                isDeepSeekSession
-                  ? "Failed to load selected DeepSeek conversation"
-                  : `Error loading chat: ${(err as Error).message || "Unknown error"}`,
-                "error",
-              );
-            }
-          }
-        })();
-      });
-
-      row.appendChild(btn);
-      rows.appendChild(row);
-    }
-
-    viewport.appendChild(rows);
-    container.appendChild(viewport);
-    if (!container.parentElement) historyMenu?.appendChild(container);
-  };
-
-  // Initialize preview state
-  updatePaperPreviewPreservingScroll();
-  updateFilePreviewPreservingScroll();
-  updateImagePreviewPreservingScroll();
-  updateSelectedTextPreviewPreservingScroll();
+  // Initialize model and preview state.  Keep panel-state DOM refresh queued
+  // until setup-local helpers are ready, then flush once.
+  refreshAutoLoadedPaperContextForCurrentItem();
   syncModelFromPrefs();
+  flushResponsiveLayoutSyncNow();
   // Set active_target before applyWebChatModeUI so sidebar filters by the correct site
-  try {
-    if (isWebChatMode()) {
-      const { getWebChatTargetByModelName: getColdTarget } =
-        require("../../webchat/types") as typeof import("../../webchat/types");
-      const { relaySetActiveTarget: setColdTarget } =
-        require("../../webchat/relayServer") as typeof import("../../webchat/relayServer");
-      const { currentModel: coldStartModel } = getSelectedModelInfo();
-      const coldEntry = getColdTarget(coldStartModel || "");
-      if (coldEntry?.id) setColdTarget(coldEntry.id);
-    }
-  } catch {
-    /* isWebChatMode may not be ready */
-  }
+  webChatFeature.primeColdStartTarget();
   applyWebChatModeUI();
+  resetComposePreviewUI();
+  flushPanelStateRefreshNow();
   // [webchat] Cold startup → show preload screen so user knows they're in webchat mode
-  try {
-    if (isWebChatMode()) {
-      const chatShellEl = body.querySelector(
-        ".llm-chat-shell",
-      ) as HTMLElement | null;
-      if (chatShellEl) {
-        void (async () => {
-          try {
-            abortWebChatPreload();
-            const token = { aborted: false };
-            webchatPreloadAbort = token;
-            const { showWebChatPreloadScreen } =
-              await import("../../webchat/preloadScreen");
-            const { getWebChatTargetByModelName } =
-              await import("../../webchat/types");
-            const { relaySetActiveTarget: relaySetTarget2 } =
-              await import("../../webchat/relayServer");
-            const { currentModel: coldModel } = getSelectedModelInfo();
-            const coldTargetEntry = getWebChatTargetByModelName(
-              coldModel || "",
-            );
-            if (coldTargetEntry?.id) relaySetTarget2(coldTargetEntry.id);
-            await showWebChatPreloadScreen(
-              chatShellEl,
-              token,
-              coldTargetEntry?.label,
-              coldTargetEntry?.modelName,
-            );
-          } catch {
-            // Preload failed or was aborted — dot will show connection status
-          } finally {
-            webchatPreloadAbort = null;
-          }
-        })();
-      }
-    }
-  } catch {
-    // isWebChatMode may not be ready during initial render
-  }
+  webChatFeature.mount(handlerContext);
   restoreDraftInputForCurrentConversation();
-  if (item) {
-    void switchPaperConversation().catch((err) => {
-      ztoolkit.log("LLM: Failed to restore paper conversation session", err);
-    });
+  if (isWebChatMode()) {
+    initializeWebChatConversationForCurrentItem();
+    refreshChatPreservingScroll();
+  } else if (isPaperMode()) {
+    // In the standalone window, mountChatPanel's own async IIFE handles
+    // conversation loading.  The parameter-less auto-fire would race with it
+    // and resolve to a different (default) conversation, overwriting the
+    // explicitly targeted one.
+    // A side chat's mount controller owns its ephemeral conversation too.
+    if (!isStandalonePanel && !isSidePanel) {
+      void switchPaperConversation().catch((err) => {
+        appLogger.warn(
+          "LLM: Failed to restore paper conversation session",
+          err,
+        );
+      });
+    }
+  } else {
+    void refreshGlobalHistoryHeader();
   }
 
-  // Preferences can change outside this panel (e.g., settings window).
-  // Re-sync model label when the user comes back (pointerenter).
-  // NOTE: We intentionally do NOT sync on "focusin" because focusin fires
-  // on every internal focus change (e.g. clicking the input box).
-  // syncModelFromPrefs → updateModelButton → applyResponsiveActionButtonsLayout
-  // mutates DOM → changes flex layout → resizes .llm-messages → shifts scroll
-  // position.  pointerenter is sufficient and fires before interaction.
+  // Preferences can change outside this panel. Returning from the paper only
+  // needs to reconcile changed model/reasoning controls: rebuilding unchanged
+  // previews and remeasuring the draft transiently resizes the chat viewport.
+  // In particular, do not apply a stored scroll snapshot on an unchanged hover.
+  // Conversation/context mutations already request their own panel-state sync.
   body.addEventListener("pointerenter", () => {
-    withScrollGuard(chatBox, conversationKey, () => {
-      syncModelFromPrefs();
-      syncConversationPanelState();
-    });
+    syncModelFromPrefs(true);
+    // Another view of this conversation can edit the shared draft. Restore
+    // that change without remeasuring an unchanged composer on every visit.
+    if (item && inputBox && !getInlineEditTarget(body)) {
+      const cache = isWebChatModeActive()
+        ? webChatDraftInputCache
+        : draftInputCache;
+      if (inputBox.value !== (cache.get(getConversationKey(item)) || "")) {
+        runWithChatScrollGuard(restoreDraftInputForCurrentConversation);
+      }
+    }
   });
   const ResizeObserverCtor = body.ownerDocument?.defaultView?.ResizeObserver;
   if (ResizeObserverCtor && panelRoot && modelBtn) {
-    const newObservers: ResizeObserver[] = [];
     const ro = new ResizeObserverCtor(() => {
-      // Wrap layout mutations in scroll guard so that flex-driven
-      // resize of .llm-messages doesn't corrupt the scroll snapshot.
-      withScrollGuard(
-        chatBox,
-        conversationKey,
-        () => {
-          applyResponsiveActionButtonsLayout();
-          syncUserContextAlignmentWidths(body);
-        },
-        "relative",
-      );
+      // Keep layout mutations on the guarded scheduler so resize callbacks
+      // stay cheap during sidebar drags.
+      scheduleResponsiveLayoutSync();
     });
-    newObservers.push(ro);
+    panelLifecycle.add(() => ro.disconnect());
     ro.observe(panelRoot);
     if (actionsRow) ro.observe(actionsRow);
     if (actionsLeft) ro.observe(actionsLeft);
-    if (chatBox) {
-      const chatBoxResizeObserver = new ResizeObserverCtor(() => {
-        if (!chatBox) return;
-        if (!isChatViewportVisible(chatBox)) return;
-        const previous = chatBoxViewportState;
-        const current = buildChatBoxViewportState();
-        if (!current) return;
-        const viewportChanged = Boolean(
-          previous &&
-          (current.width !== previous.width ||
-            current.height !== previous.height),
-        );
-        if (viewportChanged && previous && previous.nearBottom) {
-          const targetBottom = Math.max(
-            0,
-            chatBox.scrollHeight - chatBox.clientHeight,
-          );
-          if (Math.abs(chatBox.scrollTop - targetBottom) > 1) {
-            chatBox.scrollTop = chatBox.scrollHeight;
-          }
-          captureChatBoxViewportState();
-          if (item && chatBox.childElementCount) {
-            persistChatScrollSnapshot(item, chatBox);
-          }
-          return;
-        }
-        if (
-          viewportChanged &&
-          previous &&
-          !previous.nearBottom &&
-          previous.maxScrollTop > 0
-        ) {
-          const progress = Math.max(
-            0,
-            Math.min(1, previous.scrollTop / previous.maxScrollTop),
-          );
-          const targetScrollTop = Math.round(current.maxScrollTop * progress);
-          if (Math.abs(chatBox.scrollTop - targetScrollTop) > 1) {
-            chatBox.scrollTop = targetScrollTop;
-          }
-          captureChatBoxViewportState();
-          if (item && chatBox.childElementCount) {
-            persistChatScrollSnapshot(item, chatBox);
-          }
-          return;
-        }
-        chatBoxViewportState = current;
-      });
-      newObservers.push(chatBoxResizeObserver);
-      chatBoxResizeObserver.observe(chatBox);
-    }
-    // Store observers on body so they can be disconnected on next
-    // setupHandlers call (prevents accumulation across tab switches).
-    (body as any).__llmResizeObservers = newObservers;
+    if (headerTop) ro.observe(headerTop);
+    for (const element of Array.from(
+      headerTop?.querySelectorAll(
+        ".llm-header-nav-row, .llm-header-runtime-controls, .llm-header-actions",
+      ) || [],
+    ))
+      ro.observe(element as Element);
   }
 
-  const getSelectedProfile = () => {
+  function getSelectedProfile() {
     if (!item) return null;
-    return getSelectedModelEntryForItem(item.id);
-  };
+    const selected = isClaudeConversationSystem()
+      ? getSelectedClaudeRuntimeEntry()
+      : isCodexConversationSystem()
+        ? getSelectedCodexRuntimeEntry()
+        : isAntigravityConversationSystem()
+          ? getSelectedAntigravityRuntimeEntry()
+          : panelChoices.getSelectedModelEntry();
+    if (!selected) return null;
+    return {
+      ...selected,
+      profileOverride: selected.advanced?.profileOverride as
+        | ModelProfileOverride
+        | undefined,
+    };
+  }
 
   const getAdvancedModelParams = (
     entryId: string | undefined,
   ): AdvancedModelParams | undefined => {
     if (!entryId) return undefined;
+    if (isClaudeConversationSystem()) {
+      return getSelectedClaudeRuntimeEntry().advanced;
+    }
+    if (isCodexConversationSystem()) {
+      return getSelectedCodexRuntimeEntry().advanced;
+    }
+    if (isAntigravityConversationSystem()) {
+      return getSelectedAntigravityRuntimeEntry().advanced;
+    }
     return getAdvancedModelParamsForEntry(entryId);
   };
 
   const getSelectedReasoning = (): LLMReasoningConfig | undefined => {
     if (!item) return undefined;
+    if (isClaudeConversationSystem()) {
+      return buildClaudeReasoningConfigForDisplayMode(
+        getClaudeReasoningDisplayMode(),
+      );
+    }
+    if (isCodexConversationSystem()) {
+      const mode =
+        codexModelCatalogStatus === "ready"
+          ? reconcileSelectedCodexReasoningMode()
+          : panelChoices.getCodexReasoningMode();
+      return buildCodexAppServerReasoningConfig(mode);
+    }
+    // The turn carries this surface's level; the runtime applies it to the
+    // agy session. No level means agy's own.
+    if (isAntigravityConversationSystem()) {
+      const level = reconcileSelectedAntigravityThoughtLevel();
+      return level ? { provider: "customized", level } : undefined;
+    }
+    const directEntry = codexDirectController?.getSelectedEntry();
+    if (directEntry) {
+      return codexDirectController?.getSendReasoning();
+    }
     const { provider, enabledLevels, selectedLevel } = getReasoningState();
-    if (provider === "unsupported" || selectedLevel === "none")
-      return undefined;
+    if (!enabledLevels.length) return undefined;
     if (!enabledLevels.includes(selectedLevel as LLMReasoningLevel)) {
       return undefined;
     }
-    return { provider, level: selectedLevel as LLMReasoningLevel };
+    return {
+      provider: provider === "unsupported" ? "customized" : provider,
+      level: selectedLevel as LLMReasoningLevel,
+    };
   };
 
   const { processIncomingFiles } = createFileIntakeController({
     body,
     getItem: () => item,
+    captureOwnership: (ownedItem, operation) => {
+      if (!requireCurrentPanelOwnership(body, ownedItem, operation)) {
+        return null;
+      }
+      const lease = capturePanelOperationLease(body);
+      if (!lease) return null;
+      return () =>
+        isPanelOperationLeaseCurrent(lease) &&
+        requireCurrentPanelOwnership(body, ownedItem, `${operation}-commit`);
+    },
     getCurrentModel: () => getSelectedModelInfo().currentModel,
-    isImageContextUnsupportedModel,
+    getCurrentPdfSupport: () => {
+      const profile = getSelectedProfile();
+      const modelName = (
+        profile?.model ||
+        getSelectedModelInfo().currentModel ||
+        ""
+      ).trim();
+      const inputMode = getAdvancedModelParamsForEntry(
+        profile?.entryId,
+      )?.inputMode;
+      return getModelPdfSupport(
+        modelName,
+        profile?.providerProtocol,
+        profile?.authMode,
+        profile?.apiBase,
+        inputMode,
+      );
+    },
+    isScreenshotUnsupportedModel: (modelName) => {
+      const profile = getSelectedProfile();
+      const inputMode = getAdvancedModelParamsForEntry(
+        profile?.entryId,
+      )?.inputMode;
+      return isScreenshotUnsupportedModel(
+        (profile?.model || modelName || "").trim(),
+        profile?.providerProtocol,
+        profile?.authMode,
+        profile?.apiBase,
+        inputMode,
+      );
+    },
     optimizeImageDataUrl,
     persistAttachmentBlob,
-    selectedImageCache,
-    selectedFileAttachmentCache,
+    selectedImageCache: composeContextStore.images,
+    selectedFileAttachmentCache: composeContextStore.files,
     updateImagePreview,
     updateFilePreview,
     scheduleAttachmentGc,
@@ -5676,777 +7813,131 @@ export function setupHandlers(
     }
   };
 
-  type ActiveAtToken = PaperSearchToken;
-  type PaperPickerRow =
-    | {
-        kind: "paper";
-        itemId: number;
-        depth: number;
-      }
-    | {
-        kind: "attachment";
-        itemId: number;
-        attachmentIndex: number;
-        depth: number;
-      };
-  let paperPickerGroups: PaperSearchGroupCandidate[] = [];
-  let paperPickerGroupByItemId = new Map<number, PaperSearchGroupCandidate>();
-  let paperPickerExpandedPaperKeys = new Set<number>();
-  let paperPickerRows: PaperPickerRow[] = [];
-  let paperPickerActiveRowIndex = 0;
-  let paperPickerRequestSeq = 0;
-  let paperPickerDebounceTimer: number | null = null;
-  const clearPaperPickerDebounceTimer = () => {
-    if (paperPickerDebounceTimer === null) return;
-    const win = body.ownerDocument?.defaultView;
-    if (win) {
-      win.clearTimeout(paperPickerDebounceTimer);
-    } else {
-      clearTimeout(paperPickerDebounceTimer);
-    }
-    paperPickerDebounceTimer = null;
-  };
-  const resetPaperPickerState = () => {
-    paperPickerGroups = [];
-    paperPickerGroupByItemId = new Map<number, PaperSearchGroupCandidate>();
-    paperPickerExpandedPaperKeys = new Set<number>();
-    paperPickerRows = [];
-    paperPickerActiveRowIndex = 0;
-  };
-  // Paper picker is triggered by '@'; context actions are opened by the + button.
-  const getActiveAtToken = (): ActiveAtToken | null => {
+  const paperPickerController = createPaperPickerController({
+    body,
+    panelRoot,
+    inputBox,
+    paperPicker,
+    paperPickerList,
+    getItem: () => item,
+    getCurrentLibraryID,
+    isWebChatMode,
+    resolveAutoLoadedPaperContext,
+    getManualPaperContextsForItem,
+    isPaperContextMineru,
+    getTextContextConversationKey,
+    persistDraftInputForCurrentConversation,
+    updatePaperPreviewPreservingScroll,
+    updateSelectedTextPreviewPreservingScroll,
+    setStatusMessage: status
+      ? (message, level) => {
+          setStatus(status, message, level);
+        }
+      : undefined,
+    log: (message, ...args) => {
+      appLogger.debug(message, ...args);
+    },
+  });
+  const {
+    getActiveAtToken,
+    isPaperPickerOpen,
+    closePaperPicker: closePaperPickerFromController,
+    schedulePaperPickerSearch,
+    moveActiveRow: movePaperPickerActiveRow,
+    selectActiveRow: selectActivePaperPickerRow,
+    handleArrowRight: handlePaperPickerArrowRight,
+    handleArrowLeft: handlePaperPickerArrowLeft,
+    addZoteroItemsAsPaperContext,
+  } = paperPickerController;
+  closePaperPicker = closePaperPickerFromController;
+  const getActiveActionToken = (): ActiveActionToken | null => {
     const caretEnd =
       typeof inputBox.selectionStart === "number"
         ? inputBox.selectionStart
         : inputBox.value.length;
-    return parseAtSearchToken(inputBox.value, caretEnd);
-  };
-  const isPaperPickerOpen = () =>
-    Boolean(paperPicker && paperPicker.style.display !== "none");
-  const closePaperPicker = (opts: { consumeToken?: boolean } = {}) => {
-    if (opts.consumeToken === true) {
-      consumeActiveAtToken();
+    const slashToken = parsePaperSearchSlashToken(inputBox.value, caretEnd);
+    const dollarToken = parseSkillSearchDollarToken(inputBox.value, caretEnd);
+    if (slashToken && dollarToken) {
+      return slashToken.slashStart > dollarToken.slashStart
+        ? { ...slashToken, trigger: "/" }
+        : { ...dollarToken, trigger: "$" };
     }
-    paperPickerRequestSeq += 1;
-    clearPaperPickerDebounceTimer();
-    resetPaperPickerState();
-    if (paperPicker) {
-      paperPicker.style.display = "none";
-    }
-    if (paperPickerList) {
-      paperPickerList.innerHTML = "";
-    }
+    if (dollarToken) return { ...dollarToken, trigger: "$" };
+    if (slashToken) return { ...slashToken, trigger: "/" };
+    return null;
   };
-  // ── Context action menu keyboard navigation ───────────────────────────────
-  let addMenuActiveIndex = -1;
-  const getVisibleAddItems = (): HTMLButtonElement[] => {
-    if (!addMenu) return [];
-    const win = body.ownerDocument?.defaultView;
-    return Array.from(
-      addMenu.querySelectorAll(".llm-action-picker-item"),
-    ).filter((el) => {
-      const style = win?.getComputedStyle(el as Element);
-      return style ? style.display !== "none" : true;
-    }) as HTMLButtonElement[];
-  };
-  const updateAddMenuSelection = () => {
-    const items = getVisibleAddItems();
-    items.forEach((item, idx) => {
-      item.setAttribute(
-        "aria-selected",
-        idx === addMenuActiveIndex ? "true" : "false",
-      );
-    });
-    if (addMenuActiveIndex >= 0 && items[addMenuActiveIndex] && addMenu) {
-      const activeItem = items[addMenuActiveIndex];
-      // Walk offsetParent chain to get offset relative to the scroll container
-      let offsetTop = 0;
-      let el: HTMLElement | null = activeItem;
-      while (el && el !== addMenu) {
-        offsetTop += el.offsetTop;
-        el = el.offsetParent as HTMLElement | null;
-      }
-      const itemBottom = offsetTop + activeItem.offsetHeight;
-      if (offsetTop < addMenu.scrollTop) {
-        addMenu.scrollTop = offsetTop;
-      } else if (itemBottom > addMenu.scrollTop + addMenu.clientHeight) {
-        addMenu.scrollTop = itemBottom - addMenu.clientHeight;
-      }
-    }
-  };
-  const openAddMenuWithSelection = () => {
-    addMenuActiveIndex = 0;
-    if (!addMenu || !uploadBtn) return;
-    positionFloatingMenu(body, addMenu, uploadBtn, "above");
-    setFloatingMenuOpen(addMenu, ADD_MENU_OPEN_CLASS, true);
-    updateAddMenuSelection();
-  };
-  const selectActiveAddMenuItem = () => {
-    const items = getVisibleAddItems();
-    if (addMenuActiveIndex >= 0 && items[addMenuActiveIndex]) {
-      items[addMenuActiveIndex].click();
-    }
-  };
+  let doSend: (options?: SendFlowOptions) => Promise<void> = async () => {};
 
-  function buildPaperMetaText(paper: {
-    citationKey?: string;
-    firstCreator?: string;
-    year?: string;
-  }): string {
-    const parts = [
-      paper.firstCreator || "",
-      paper.year || "",
-      paper.citationKey || "",
-    ].filter(Boolean);
-    return parts.join(" · ");
-  }
-  function resolvePickerItemKind(
-    contentType?: string,
-  ): "pdf" | "figure" | "other" {
-    if (!contentType) return "other";
-    if (contentType === "application/pdf") return "pdf";
-    if (contentType.startsWith("image/")) return "figure";
-    return "other";
-  }
-  function resolvePickerKindIcon(kind: "pdf" | "figure" | "other"): string {
-    if (kind === "pdf") return "📚";
-    if (kind === "figure") return "🖼";
-    return "📎";
-  }
-  function resolvePickerKindLabel(kind: "pdf" | "figure" | "other"): string {
-    if (kind === "pdf") return "PDF";
-    if (kind === "figure") return "Figure";
-    return "File";
-  }
-  function resolveGroupIcon(group: PaperSearchGroupCandidate): string {
-    const hasPdf = group.attachments.some(
-      (a) => resolvePickerItemKind(a.contentType) === "pdf",
-    );
-    if (hasPdf) return "📚";
-    const hasFigure = group.attachments.some(
-      (a) => resolvePickerItemKind(a.contentType) === "figure",
-    );
-    if (hasFigure) return "🖼";
-    if (group.attachments.length > 0) return "📎";
-    return "📄";
-  }
-  const getPaperPickerAttachmentDisplayTitle = (
-    group: PaperSearchGroupCandidate,
-    attachment: PaperSearchAttachmentCandidate,
-    attachmentIndex: number,
-  ): string => {
-    const normalizedTitle = sanitizeText(attachment.title || "").trim();
-    if (normalizedTitle) return normalizedTitle;
-    const kind = resolvePickerItemKind(attachment.contentType);
-    return group.attachments.length > 1
-      ? `${resolvePickerKindLabel(kind)} ${attachmentIndex + 1}`
-      : resolvePickerKindLabel(kind);
-  };
-  const getPaperPickerGroupByItemId = (
-    itemId: number,
-  ): PaperSearchGroupCandidate | null =>
-    paperPickerGroupByItemId.get(itemId) || null;
-  const isPaperPickerGroupExpanded = (itemId: number): boolean => {
-    const group = getPaperPickerGroupByItemId(itemId);
-    if (!group || group.attachments.length <= 1) return false;
-    return paperPickerExpandedPaperKeys.has(itemId);
-  };
-  const togglePaperPickerGroupExpanded = (
-    itemId: number,
-    expanded?: boolean,
-  ): boolean => {
-    const group = getPaperPickerGroupByItemId(itemId);
-    if (!group || group.attachments.length <= 1) return false;
-    const currentlyExpanded = paperPickerExpandedPaperKeys.has(itemId);
-    const nextExpanded = expanded === undefined ? !currentlyExpanded : expanded;
-    if (nextExpanded === currentlyExpanded) return false;
-    if (nextExpanded) {
-      paperPickerExpandedPaperKeys.add(itemId);
-    } else {
-      paperPickerExpandedPaperKeys.delete(itemId);
-    }
-    rebuildPaperPickerRows();
-    return true;
-  };
-  const setPaperPickerSearchGroups = (
-    groups: PaperSearchGroupCandidate[],
-  ): void => {
-    paperPickerGroups = groups;
-    paperPickerGroupByItemId = new Map<number, PaperSearchGroupCandidate>();
-    paperPickerExpandedPaperKeys = new Set<number>();
-    for (const group of groups) {
-      paperPickerGroupByItemId.set(group.itemId, group);
-    }
-  };
-  const rebuildPaperPickerRows = () => {
-    const rows: PaperPickerRow[] = [];
-    const appendPaperRow = (
-      group: PaperSearchGroupCandidate,
-      depth: number,
-    ) => {
-      rows.push({
-        kind: "paper",
-        itemId: group.itemId,
-        depth,
-      });
-      if (group.attachments.length <= 1) return;
-      if (!isPaperPickerGroupExpanded(group.itemId)) return;
-      group.attachments.forEach((_attachment, attachmentIndex) => {
-        rows.push({
-          kind: "attachment",
-          itemId: group.itemId,
-          attachmentIndex,
-          depth: depth + 1,
-        });
-      });
-    };
-    paperPickerGroups.forEach((group) => {
-      appendPaperRow(group, 0);
-    });
-
-    paperPickerRows = rows;
-    if (!paperPickerRows.length) {
-      paperPickerActiveRowIndex = 0;
-      return;
-    }
-    paperPickerActiveRowIndex = Math.max(
-      0,
-      Math.min(paperPickerRows.length - 1, paperPickerActiveRowIndex),
-    );
-  };
-  const getPaperPickerRowAt = (index: number): PaperPickerRow | null =>
-    paperPickerRows[index] || null;
-  const findPaperPickerPaperRowIndex = (itemId: number): number => {
-    for (let index = 0; index < paperPickerRows.length; index += 1) {
-      const row = paperPickerRows[index];
-      if (row.kind === "paper" && row.itemId === itemId) {
-        return index;
-      }
-    }
-    return -1;
-  };
-  const findPaperPickerFirstAttachmentRowIndex = (itemId: number): number => {
-    for (let index = 0; index < paperPickerRows.length; index += 1) {
-      const row = paperPickerRows[index];
-      if (row.kind === "attachment" && row.itemId === itemId) {
-        return index;
-      }
-    }
-    return -1;
-  };
-  const findPaperPickerParentRowIndex = (index: number): number => {
-    const row = getPaperPickerRowAt(index);
-    if (!row || row.depth <= 0) return -1;
-    for (
-      let candidateIndex = index - 1;
-      candidateIndex >= 0;
-      candidateIndex -= 1
-    ) {
-      const candidateRow = paperPickerRows[candidateIndex];
-      if (candidateRow && candidateRow.depth === row.depth - 1) {
-        return candidateIndex;
-      }
-    }
-    return -1;
-  };
-  const upsertPaperContext = (paper: PaperContextRef): boolean => {
-    if (!item) return false;
-    const selectedPapers = normalizePaperContextEntries(
-      selectedPaperContextCache.get(item.id) || [],
-    );
-    const duplicate = selectedPapers.some(
-      (entry) =>
-        entry.itemId === paper.itemId &&
-        entry.contextItemId === paper.contextItemId,
-    );
-    if (duplicate) {
-      if (status) setStatus(status, t("Paper already selected"), "warning");
-      return false;
-    }
-    if (selectedPapers.length >= MAX_SELECTED_PAPER_CONTEXTS) {
-      if (status) {
-        setStatus(
-          status,
-          `Paper Context up to ${MAX_SELECTED_PAPER_CONTEXTS}`,
-          "error",
-        );
-      }
-      return false;
-    }
-    const metadata = resolvePaperContextDisplayMetadata(paper);
-    const nextPapers = [
-      ...selectedPapers,
-      {
-        ...paper,
-        firstCreator: metadata.firstCreator || paper.firstCreator,
-        year: metadata.year || paper.year,
-      },
-    ];
-    selectedPaperContextCache.set(item.id, nextPapers);
-    setPaperModeOverride(
-      item.id,
-      nextPapers[nextPapers.length - 1],
-      "full-next",
-    );
-    selectedPaperPreviewExpandedCache.set(item.id, false);
-    updatePaperPreviewPreservingScroll();
-    if (status) {
-      const addedPaper = nextPapers[nextPapers.length - 1];
-      const mineruTag = isPaperContextMineru(addedPaper)
-        ? ` ${t("(MinerU)")}`
-        : "";
-      setStatus(
-        status,
-        `${t("Paper context added. Full text will be sent on the next turn.")}${mineruTag}`,
-        "ready",
-      );
-    }
-    return true;
-  };
-  const addZoteroItemsAsPaperContext = (zoteroItems: Zotero.Item[]): void => {
-    if (!item) return;
-    let added = 0;
-    let skipped = 0;
-    for (const zi of zoteroItems) {
-      const ref = resolvePaperContextRefFromItem(zi);
-      if (!ref) {
-        skipped++;
-        continue;
-      }
-      if (upsertPaperContext(ref)) added++;
-      else skipped++;
-    }
-    if (status && zoteroItems.length > 1) {
-      if (added > 0 && skipped > 0) {
-        setStatus(
-          status,
-          `Added ${added} paper(s), ${skipped} skipped`,
-          "warning",
-        );
-      } else if (added > 0) {
-        setStatus(status, `Added ${added} paper(s) as context`, "ready");
-      }
-    }
-  };
-  const upsertOtherRefContext = (ref: OtherContextRef): boolean => {
-    if (!item) return false;
-    const existing = selectedOtherRefContextCache.get(item.id) || [];
-    const duplicate = existing.some(
-      (e) => e.contextItemId === ref.contextItemId,
-    );
-    if (duplicate) {
-      if (status) setStatus(status, t("File already selected"), "warning");
-      return false;
-    }
-    selectedOtherRefContextCache.set(item.id, [...existing, ref]);
-    updatePaperPreviewPreservingScroll();
-    if (status)
-      setStatus(
-        status,
-        `${ref.refKind === "figure" ? "Figure" : "File"} context added.`,
-        "ready",
-      );
-    return true;
-  };
-  const consumeActiveAtToken = (): boolean => {
-    const token = getActiveAtToken();
-    if (!token) return false;
-    const beforeAt = inputBox.value.slice(0, token.tokenStart);
-    const afterCaret = inputBox.value.slice(token.caretEnd);
-    inputBox.value = `${beforeAt}${afterCaret}`;
-    persistDraftInputForCurrentConversation();
-    const nextCaret = beforeAt.length;
-    inputBox.setSelectionRange(nextCaret, nextCaret);
-    return true;
-  };
-  const selectPaperPickerAttachment = (
-    itemId: number,
-    attachmentIndex: number,
-  ): boolean => {
-    const selectedGroup = getPaperPickerGroupByItemId(itemId);
-    if (!selectedGroup) return false;
-    const selectedAttachment = selectedGroup.attachments[attachmentIndex];
-    if (!selectedAttachment) return false;
-    const contentType = selectedAttachment.contentType;
-    const kind = resolvePickerItemKind(contentType);
-    if (kind === "pdf") {
-      upsertPaperContext({
-        itemId: selectedGroup.itemId,
-        contextItemId: selectedAttachment.contextItemId,
-        title: selectedGroup.title,
-        attachmentTitle: selectedAttachment.title,
-        citationKey: selectedGroup.citationKey,
-        firstCreator: selectedGroup.firstCreator,
-        year: selectedGroup.year,
-      });
-    } else {
-      upsertOtherRefContext({
-        contextItemId: selectedAttachment.contextItemId,
-        parentItemId:
-          selectedGroup.itemId !== selectedAttachment.contextItemId
-            ? selectedGroup.itemId
-            : undefined,
-        title: selectedAttachment.title || selectedGroup.title,
-        contentType: contentType || "application/octet-stream",
-        refKind: kind === "figure" ? "figure" : "other",
-      });
-    }
-    closePaperPicker({ consumeToken: true });
-    inputBox.focus({ preventScroll: true });
-    return true;
-  };
-  const selectPaperPickerRowAt = (index: number): boolean => {
-    const row = getPaperPickerRowAt(index);
-    if (!row) return false;
-    if (row.kind === "attachment") {
-      return selectPaperPickerAttachment(row.itemId, row.attachmentIndex);
-    }
-    const group = getPaperPickerGroupByItemId(row.itemId);
-    if (!group) return false;
-    if (group.attachments.length <= 1) {
-      return selectPaperPickerAttachment(row.itemId, 0);
-    }
-    if (!isPaperPickerGroupExpanded(row.itemId)) {
-      togglePaperPickerGroupExpanded(row.itemId, true);
-      renderPaperPicker();
-      return true;
-    }
-    const firstChildIndex = findPaperPickerFirstAttachmentRowIndex(row.itemId);
-    if (firstChildIndex >= 0) {
-      paperPickerActiveRowIndex = firstChildIndex;
-      renderPaperPicker();
-      return true;
-    }
-    return false;
-  };
-  const handlePaperPickerArrowRight = (): boolean => {
-    const activeRow = getPaperPickerRowAt(paperPickerActiveRowIndex);
-    if (!activeRow) return false;
-    if (activeRow.kind !== "paper") return false;
-    const group = getPaperPickerGroupByItemId(activeRow.itemId);
-    if (!group || group.attachments.length <= 1) return false;
-    if (!isPaperPickerGroupExpanded(activeRow.itemId)) {
-      togglePaperPickerGroupExpanded(activeRow.itemId, true);
-      renderPaperPicker();
-      return true;
-    }
-    const firstChildIndex = findPaperPickerFirstAttachmentRowIndex(
-      activeRow.itemId,
-    );
-    if (firstChildIndex >= 0 && firstChildIndex !== paperPickerActiveRowIndex) {
-      paperPickerActiveRowIndex = firstChildIndex;
-      renderPaperPicker();
-      return true;
-    }
-    return false;
-  };
-  const handlePaperPickerArrowLeft = (): boolean => {
-    const activeRow = getPaperPickerRowAt(paperPickerActiveRowIndex);
-    if (!activeRow) return false;
-    if (activeRow.kind === "attachment") {
-      const parentIndex = findPaperPickerPaperRowIndex(activeRow.itemId);
-      if (parentIndex >= 0 && parentIndex !== paperPickerActiveRowIndex) {
-        paperPickerActiveRowIndex = parentIndex;
-        renderPaperPicker();
-        return true;
-      }
-      return false;
-    }
-    const group = getPaperPickerGroupByItemId(activeRow.itemId);
-    if (
-      group &&
-      group.attachments.length > 1 &&
-      isPaperPickerGroupExpanded(activeRow.itemId)
-    ) {
-      togglePaperPickerGroupExpanded(activeRow.itemId, false);
-      renderPaperPicker();
-      return true;
-    }
-    const parentIndex = findPaperPickerParentRowIndex(
-      paperPickerActiveRowIndex,
-    );
-    if (parentIndex >= 0) {
-      paperPickerActiveRowIndex = parentIndex;
-      renderPaperPicker();
-      return true;
-    }
-    return false;
-  };
-  const renderPaperPicker = () => {
-    if (!paperPicker || !paperPickerList) return;
-    const ownerDoc = body.ownerDocument;
-    if (!ownerDoc) return;
-    rebuildPaperPickerRows();
-    if (!paperPickerRows.length) {
-      paperPickerList.innerHTML = "";
-      paperPicker.scrollTop = 0;
-      paperPickerList.appendChild(
-        createElement(ownerDoc, "div", "llm-paper-picker-empty", {
-          textContent: "No papers matched.",
-        }),
-      );
-      paperPicker.style.display = "block";
-      return;
-    }
-    paperPickerList.innerHTML = "";
-    paperPickerRows.forEach((row, rowIndex) => {
-      const option = createElement(
-        ownerDoc,
-        "div",
-        `llm-paper-picker-item ${
-          row.kind === "attachment"
-            ? "llm-paper-picker-attachment-row"
-            : "llm-paper-picker-group-row"
-        }`,
-      );
-      option.setAttribute("role", "option");
-      option.setAttribute(
-        "aria-selected",
-        rowIndex === paperPickerActiveRowIndex ? "true" : "false",
-      );
-      option.tabIndex = -1;
-      option.style.paddingLeft = `${9 + row.depth * 14}px`;
-
-      // Visual feedback: mark already-selected papers/attachments
-      if (item && (row.kind === "paper" || row.kind === "attachment")) {
-        const selectedPapers = selectedPaperContextCache.get(item.id) || [];
-        const selectedOtherRefs =
-          selectedOtherRefContextCache.get(item.id) || [];
-        const group = getPaperPickerGroupByItemId(row.itemId);
-        if (group) {
-          const attachIdx = row.kind === "attachment" ? row.attachmentIndex : 0;
-          const att = group.attachments[attachIdx];
-          if (att) {
-            const isSelected =
-              selectedPapers.some(
-                (p) => p.contextItemId === att.contextItemId,
-              ) ||
-              selectedOtherRefs.some(
-                (r) => r.contextItemId === att.contextItemId,
-              );
-            if (isSelected) {
-              option.classList.add("llm-paper-picker-selected");
-            }
-          }
+  const actionCommandController = createActionCommandController({
+    body,
+    panelRoot,
+    inputBox,
+    slashMenu,
+    uploadBtn,
+    actionPicker,
+    actionPickerList,
+    actionHitlPanel,
+    chatBox,
+    getItem: () => item,
+    getActiveActionToken,
+    persistDraftInputForCurrentConversation,
+    shouldRenderDynamicSlashMenu:
+      shouldRenderDynamicSlashMenuForCurrentConversation,
+    isWebChatMode,
+    getRuntimeConversationSystem,
+    getCurrentRuntimeMode,
+    setCurrentRuntimeMode,
+    getCurrentLibraryID,
+    resolveCurrentPaperBaseItem,
+    getAllEffectivePaperContexts,
+    getEffectivePdfModePaperContexts,
+    getEffectiveFullTextPaperContexts,
+    getSelectedProfile,
+    // Lets a long batched action publish its abort controller under the
+    // active conversation, so the panel's stop button cancels it.
+    getConversationKey: () => (item ? getConversationKey(item) : null),
+    getDoSend: () => doSend,
+    closeRetryModelMenu,
+    closeModelMenu,
+    closeHistoryNewMenu,
+    closeHistoryMenu,
+    closeResponseMenu,
+    closePromptMenu,
+    closeExportMenu,
+    setStatusMessage: status
+      ? (message, level) => {
+          setStatus(status, message, level);
         }
-      }
-
-      if (row.kind === "paper") {
-        const group = getPaperPickerGroupByItemId(row.itemId);
-        if (!group) return;
-        const isMultiAttachment = group.attachments.length > 1;
-        const expanded = isPaperPickerGroupExpanded(row.itemId);
-        if (isMultiAttachment) {
-          option.setAttribute("aria-expanded", expanded ? "true" : "false");
-        }
-        const rowMain = createElement(
-          ownerDoc,
-          "div",
-          "llm-paper-picker-group-row-main",
-        );
-        const titleLine = createElement(
-          ownerDoc,
-          "div",
-          "llm-paper-picker-group-title-line",
-        );
-        const itemIcon = createElement(
-          ownerDoc,
-          "span",
-          "llm-paper-picker-item-icon",
-          { textContent: resolveGroupIcon(group) },
-        );
-        const title = createElement(
-          ownerDoc,
-          "span",
-          "llm-paper-picker-title",
-          {
-            textContent: group.title,
-            title: group.title,
-          },
-        );
-        titleLine.append(itemIcon, title);
-        if (isMultiAttachment) {
-          const attachmentCount = createElement(
-            ownerDoc,
-            "span",
-            "llm-paper-picker-badge",
-            {
-              textContent: `${group.attachments.length} files`,
-            },
-          );
-          titleLine.appendChild(attachmentCount);
-        }
-        rowMain.appendChild(titleLine);
-        const metaText = buildPaperMetaText(group);
-        if (metaText) {
-          const meta = createElement(
-            ownerDoc,
-            "span",
-            "llm-paper-picker-meta",
-            {
-              textContent: metaText,
-            },
-          );
-          rowMain.appendChild(meta);
-        }
-        option.appendChild(rowMain);
-      } else {
-        const group = getPaperPickerGroupByItemId(row.itemId);
-        if (!group) return;
-        const attachment = group.attachments[row.attachmentIndex];
-        if (!attachment) return;
-        const attachmentTitle = getPaperPickerAttachmentDisplayTitle(
-          group,
-          attachment,
-          row.attachmentIndex,
-        );
-        const attachmentKind = resolvePickerItemKind(attachment.contentType);
-        const indent = createElement(
-          ownerDoc,
-          "span",
-          "llm-paper-picker-attachment-indent",
-        );
-        const attachmentMain = createElement(
-          ownerDoc,
-          "div",
-          "llm-paper-picker-attachment-main",
-        );
-        const attachmentText = createElement(
-          ownerDoc,
-          "div",
-          "llm-paper-picker-attachment-text",
-        );
-        const kindIcon = createElement(
-          ownerDoc,
-          "span",
-          "llm-paper-picker-item-icon",
-          { textContent: resolvePickerKindIcon(attachmentKind) },
-        );
-        const title = createElement(
-          ownerDoc,
-          "span",
-          "llm-paper-picker-title",
-          {
-            textContent: attachmentTitle,
-            title: attachmentTitle,
-          },
-        );
-        const meta = createElement(ownerDoc, "span", "llm-paper-picker-meta", {
-          textContent: `${resolvePickerKindLabel(attachmentKind)} attachment`,
-        });
-        attachmentText.append(title, meta);
-        attachmentMain.append(kindIcon, attachmentText);
-        option.append(indent, attachmentMain);
-      }
-
-      const choosePaperRow = (e: Event) => {
-        const mouse = e as MouseEvent;
-        if (typeof mouse.button === "number" && mouse.button !== 0) return;
-        e.preventDefault();
-        e.stopPropagation();
-        paperPickerActiveRowIndex = rowIndex;
-        if (row.kind === "paper") {
-          const group = getPaperPickerGroupByItemId(row.itemId);
-          if (!group) return;
-          if (group.attachments.length <= 1) {
-            selectPaperPickerAttachment(row.itemId, 0);
-            return;
-          }
-          togglePaperPickerGroupExpanded(row.itemId);
-          const parentIndex = findPaperPickerPaperRowIndex(row.itemId);
-          if (parentIndex >= 0) {
-            paperPickerActiveRowIndex = parentIndex;
-          }
-          renderPaperPicker();
-          return;
-        }
-        selectPaperPickerAttachment(row.itemId, row.attachmentIndex);
-      };
-      option.addEventListener("mousedown", choosePaperRow);
-      option.addEventListener("click", (e: Event) => {
-        e.preventDefault();
-        e.stopPropagation();
-      });
-      paperPickerList.appendChild(option);
-    });
-    paperPicker.style.display = "block";
-    const activeOption = paperPickerList.children[
-      paperPickerActiveRowIndex
-    ] as HTMLElement | null;
-    if (paperPickerActiveRowIndex <= 0) {
-      paperPicker.scrollTop = 0;
-    } else {
-      activeOption?.scrollIntoView({
-        block: "nearest",
-      });
-    }
-  };
-  const schedulePaperPickerSearch = () => {
-    if (!item || !paperPicker || !paperPickerList) {
-      closePaperPicker();
-      return;
-    }
-    // [webchat] Paper picker not available in webchat mode
-    try {
-      if (isWebChatMode()) {
-        closePaperPicker();
-        return;
-      }
-    } catch {
-      /* */
-    }
-    const atToken = getActiveAtToken();
-    if (!atToken) {
-      closePaperPicker();
-      return;
-    }
-    clearPaperPickerDebounceTimer();
-    const requestId = ++paperPickerRequestSeq;
-    const runSearch = async () => {
-      paperPickerDebounceTimer = null;
-      if (!item) return;
-      const activeAtToken = getActiveAtToken();
-      if (!activeAtToken) {
-        closePaperPicker();
-        return;
-      }
-      const libraryID = getCurrentLibraryID();
-      if (!libraryID) {
-        closePaperPicker();
-        return;
-      }
-      const normalizedQuery = normalizePaperSearchText(activeAtToken.query);
-      if (!normalizedQuery) {
-        closePaperPicker({ consumeToken: false });
-        return;
-      }
-      const paperResults = await searchPaperCandidates(
-        libraryID,
-        activeAtToken.query,
-        undefined,
-        20,
-      );
-      if (requestId !== paperPickerRequestSeq) return;
-      if (!getActiveAtToken()) {
-        closePaperPicker();
-        return;
-      }
-      setPaperPickerSearchGroups(paperResults);
-      paperPickerActiveRowIndex = 0;
-      renderPaperPicker();
-    };
-    const win = body.ownerDocument?.defaultView;
-    if (win) {
-      paperPickerDebounceTimer = win.setTimeout(() => {
-        void runSearch();
-      }, 120);
-    } else {
-      paperPickerDebounceTimer =
-        (setTimeout(() => {
-          void runSearch();
-        }, 120) as unknown as number) || 0;
-    }
-  };
+      : undefined,
+    logError: (message, error) => {
+      appLogger.debug(message, error);
+    },
+  });
+  const {
+    isActionPickerOpen,
+    closeActionPicker,
+    moveActionPickerSelection,
+    selectActiveActionPickerItem,
+    renderDynamicSlashMenuSections,
+    scheduleActionPickerTrigger,
+    closeSlashMenu: closeActionSlashMenu,
+    openSlashMenuWithSelection,
+    moveSlashMenuSelection,
+    selectActiveSlashMenuItem,
+    syncHasActionCardAttr,
+    clearForcedSkill: clearForcedSkillFromActionController,
+    clearCommandChip,
+    clearCommandRowSelection,
+    getActiveCommandAction,
+    activateSideQuestion,
+    isSideQuestionActive,
+    consumeForcedSkillIds,
+    handleInlineCommand,
+    consumeActiveActionToken,
+  } = actionCommandController;
+  closeSlashMenu = closeActionSlashMenu;
+  menus.register("slash", closeSlashMenu);
+  clearForcedSkill = clearForcedSkillFromActionController;
 
   if (inputSection && inputBox) {
     let fileDragDepth = 0;
@@ -6529,21 +8020,27 @@ export function setupHandlers(
       inputBox.focus({ preventScroll: true });
     });
 
-    /** Auto-resize the textarea to fit its content, up to max-height. */
-    const autoResizeInput = (): void => {
-      inputBox.style.height = "auto";
-      const max = 220; // matches CSS max-height
-      inputBox.style.height = `${Math.min(inputBox.scrollHeight, max)}px`;
-    };
-
     inputBox.addEventListener("input", () => {
-      autoResizeInput();
+      noteQuoteValidationUserActivity(500);
       persistDraftInputForCurrentConversation();
       schedulePaperPickerSearch();
+      scheduleActionPickerTrigger();
     });
     inputBox.addEventListener("click", () => {
       schedulePaperPickerSearch();
+      scheduleActionPickerTrigger();
     });
+
+    // Command row dismiss button (reuses .llm-paper-context-clear class)
+    const commandRowClearBtn = body.querySelector(
+      "#llm-command-row .llm-paper-context-clear",
+    );
+    if (commandRowClearBtn) {
+      commandRowClearBtn.addEventListener("click", () => {
+        clearCommandRowSelection();
+        inputBox.focus({ preventScroll: true });
+      });
+    }
 
     inputBox.addEventListener("keyup", (e: Event) => {
       const key = (e as KeyboardEvent).key;
@@ -6556,166 +8053,347 @@ export function setupHandlers(
         return;
       if (key === "Enter" || key === "Tab" || key === "Escape") return;
       schedulePaperPickerSearch();
+      scheduleActionPickerTrigger();
     });
+
+    // Draft restoration happens before handlers are attached.
+    resizeTextareaToContent(inputBox);
   }
 
-  const encodeBytesBase64 = (bytes: Uint8Array): string => {
-    let binaryStr = "";
-    const chunkSize = 0x8000;
-    for (let i = 0; i < bytes.length; i += chunkSize) {
-      binaryStr += String.fromCharCode(
-        ...bytes.subarray(i, Math.min(bytes.length, i + chunkSize)),
+  const resetComposerInputHeight = (): void => {
+    resizeTextareaToContent(inputBox);
+  };
+
+  let queuedFollowUpDrainTimer: number | null = null;
+
+  const getQueuedFollowUpInputs = () =>
+    getQueuedFollowUps(getQueuedFollowUpThreadKey());
+
+  const getActiveConversationKey = (): number | null => {
+    const key = item ? getConversationKey(item) : null;
+    return key !== null && Number.isFinite(key) ? key : null;
+  };
+
+  /**
+   * Steers a queued message into the running turn. Delivered, the turn shows
+   * it and it leaves the queue; otherwise it stays queued and is sent when
+   * the turn ends, which the status line says.
+   */
+  const steerQueuedFollowUpInput = async (id: number): Promise<void> => {
+    const result = await steerQueuedFollowUp(getQueuedFollowUpThreadKey(), id);
+    renderQueuedFollowUpInputs();
+    if (!status) return;
+    if (result.status === "delivered") {
+      setStatus(status, t("Steered into the running turn"), "sending");
+    } else if (result.reason === "failed") {
+      setStatus(
+        status,
+        result.message
+          ? `${t("Could not steer; it stays queued")}: ${result.message}`
+          : t("Could not steer; it stays queued"),
+        "warning",
+      );
+    } else {
+      setStatus(status, t("The turn ended first; it will send next"), "ready");
+    }
+  };
+
+  /** Puts a queued message back in the composer to change it. */
+  const editQueuedFollowUpInput = (entry: QueuedFollowUpInput): void => {
+    removeQueuedFollowUp(getQueuedFollowUpThreadKey(), entry.id);
+    const draft = inputBox.value.trim();
+    inputBox.value = draft ? `${entry.text}\n\n${draft}` : entry.text;
+    const EvtCtor =
+      (inputBox.ownerDocument?.defaultView as any)?.Event ?? Event;
+    inputBox.dispatchEvent(new EvtCtor("input", { bubbles: true }));
+    persistDraftInputForCurrentConversation();
+    renderQueuedFollowUpInputs();
+    inputBox.focus();
+  };
+
+  renderQueuedFollowUpInputs = () => {
+    if (!queueBar) return;
+    const queuedFollowUpInputs = getQueuedFollowUpInputs();
+    if (!queuedFollowUpInputs.length) {
+      queueBar.textContent = "";
+      queueBar.style.display = "none";
+      return;
+    }
+
+    const ownerDoc = body.ownerDocument!;
+    queueBar.textContent = "";
+    queueBar.style.display = "flex";
+    const steerable = canSteerTurn(getActiveConversationKey());
+
+    const list = ownerDoc.createElement("div") as HTMLDivElement;
+    list.className = "llm-queued-input-list";
+    for (const entry of queuedFollowUpInputs) {
+      const row = ownerDoc.createElement("div") as HTMLDivElement;
+      row.className = "llm-queued-input-item";
+      row.classList.toggle("llm-queued-input-item-steering", !!entry.steering);
+
+      const tag = ownerDoc.createElement("span") as HTMLSpanElement;
+      tag.className = "llm-queued-input-tag";
+      tag.textContent = entry.steering ? t("Steering") : t("Queued");
+
+      const text = ownerDoc.createElement("span") as HTMLSpanElement;
+      text.className = "llm-queued-input-chip";
+      text.textContent = entry.text;
+      text.title = entry.text;
+
+      const steerBtn = ownerDoc.createElement("button") as HTMLButtonElement;
+      steerBtn.type = "button";
+      steerBtn.className = "llm-queued-input-steer";
+      steerBtn.textContent = t("Steer");
+      steerBtn.disabled = !steerable || !!entry.steering;
+      steerBtn.title = steerable
+        ? t("Send into the running turn now (⌘/Ctrl+Enter)")
+        : t("Sends when the current turn ends");
+      steerBtn.addEventListener("click", (event: Event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        void steerQueuedFollowUpInput(entry.id);
+      });
+
+      const editBtn = ownerDoc.createElement("button") as HTMLButtonElement;
+      editBtn.type = "button";
+      editBtn.className = "llm-queued-input-icon llm-queued-input-edit";
+      editBtn.textContent = "\u270e";
+      editBtn.title = t("Edit queued message");
+      editBtn.setAttribute("aria-label", t("Edit queued message"));
+      editBtn.disabled = !!entry.steering;
+      editBtn.addEventListener("click", (event: Event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        editQueuedFollowUpInput(entry);
+      });
+
+      const removeBtn = ownerDoc.createElement("button") as HTMLButtonElement;
+      removeBtn.type = "button";
+      removeBtn.className = "llm-queued-input-icon llm-queued-input-remove";
+      removeBtn.textContent = "×";
+      removeBtn.title = t("Remove queued message");
+      removeBtn.setAttribute("aria-label", t("Remove queued message"));
+      removeBtn.disabled = !!entry.steering;
+      removeBtn.addEventListener("click", (event: Event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        removeQueuedFollowUp(getQueuedFollowUpThreadKey(), entry.id);
+        renderQueuedFollowUpInputs();
+      });
+
+      row.append(tag, text, steerBtn, editBtn, removeBtn);
+      list.appendChild(row);
+    }
+
+    const hint = ownerDoc.createElement("div") as HTMLDivElement;
+    hint.className = "llm-queued-input-hint";
+    hint.textContent = steerable
+      ? t("Enter queues · ⌘/Ctrl+Enter steers now")
+      : t("Queued messages send when the turn ends");
+
+    queueBar.append(list, hint);
+  };
+
+  scheduleQueuedFollowUpDrain = () => {
+    const threadKey = getQueuedFollowUpThreadKey();
+    if (!threadKey) return;
+    if (queuedFollowUpDrainTimer !== null) return;
+    const win = body.ownerDocument?.defaultView;
+    if (!win) return;
+    queuedFollowUpDrainTimer = win.setTimeout(() => {
+      queuedFollowUpDrainTimer = null;
+      void drainQueuedFollowUpInput();
+    }, 220) as unknown as number;
+  };
+  (body as any)[SCHEDULE_QUEUED_FOLLOW_UP_DRAIN_PROPERTY] =
+    scheduleQueuedFollowUpDrain;
+  (body as any)[SCHEDULE_QUEUED_FOLLOW_UP_THREAD_DRAIN_PROPERTY] = () => {
+    scheduleQueuedFollowUpDrainForThread(getQueuedFollowUpThreadKey());
+  };
+
+  isQueuedFollowUpSendAvailable = () => {
+    const activeConversationKey = item ? getConversationKey(item) : null;
+    return Boolean(
+      getQueuedFollowUpThreadKey() &&
+      activeConversationKey !== null &&
+      isRequestPending(activeConversationKey),
+    );
+  };
+
+  /**
+   * Cmd/Ctrl+Enter while a turn runs: the draft is queued and steered into
+   * the turn at once, or with an empty draft the oldest queued message is.
+   * Returns false when no turn is running, so the key sends as usual.
+   */
+  steerComposerInput = () => {
+    if (!isQueuedFollowUpSendAvailable()) return false;
+    const draft = inputBox?.value?.trim() ?? "";
+    if (draft && getActiveCommandAction()) return false;
+    let id: number | undefined;
+    if (draft) {
+      if (!queueFollowUpInput(draft)) return false;
+      const queued = getQueuedFollowUpInputs();
+      id = queued[queued.length - 1]?.id;
+    } else {
+      id = getQueuedFollowUpInputs().find((entry) => !entry.steering)?.id;
+    }
+    if (id === undefined) return draft.length > 0;
+    void steerQueuedFollowUpInput(id);
+    return true;
+  };
+
+  queueFollowUpInput = (text, options) => {
+    const nextQueue = enqueueQueuedFollowUp(getQueuedFollowUpThreadKey(), text);
+    if (!nextQueue.length) return false;
+    // Text that did not come from the composer must not erase its draft.
+    if (!options?.preserveInputDraft) {
+      inputBox.value = "";
+      persistDraftInputForCurrentConversation();
+    }
+    renderQueuedFollowUpInputs();
+    if (status) {
+      setStatus(
+        status,
+        nextQueue.length === 1
+          ? t("Queued 1 follow-up")
+          : t(`Queued ${nextQueue.length} follow-ups`),
+        "ready",
       );
     }
-    return btoa(binaryStr);
+    return true;
   };
 
-  const resolvePdfFilePath = async (
-    paperContext: PaperContextRef,
-  ): Promise<string> => {
-    const attachment = Zotero.Items.get(paperContext.contextItemId);
-    if (
-      !attachment?.isAttachment?.() ||
-      attachment.attachmentContentType !== "application/pdf"
-    ) {
-      throw new Error("Not a PDF attachment");
-    }
-    const asyncPath = await (
-      attachment as unknown as {
-        getFilePathAsync?: () => Promise<string | false>;
-      }
-    ).getFilePathAsync?.();
-    if (asyncPath) return asyncPath as string;
-    if (
-      typeof (attachment as { getFilePath?: () => string | undefined })
-        .getFilePath === "function"
-    ) {
-      const filePath = (
-        attachment as { getFilePath: () => string | undefined }
-      ).getFilePath();
-      if (filePath) return filePath;
-    }
-    const attachmentPath = (
-      attachment as unknown as { attachmentPath?: string }
-    ).attachmentPath;
-    if (!attachmentPath) throw new Error("Could not locate PDF file");
-    return attachmentPath;
-  };
+  syncRequestUiForCurrentConversation();
+  const pdfPaperResolver = createPdfPaperAttachmentResolver({
+    logError: (message, ...args) => {
+      appLogger.debug(message, ...args);
+    },
+  });
+  const localPdfResourceResolver = createLocalPdfResourceResolver();
 
-  const resolvePdfBytes = async (
-    paperContext: PaperContextRef,
-  ): Promise<Uint8Array> =>
-    readAttachmentBytes(await resolvePdfFilePath(paperContext));
-
-  const resolvePdfPaperAttachments = async (
-    paperContexts: PaperContextRef[],
-  ): Promise<ChatAttachment[]> => {
-    const results: ChatAttachment[] = [];
-    for (const pc of paperContexts) {
-      try {
-        const filePath = await resolvePdfFilePath(pc);
-        const bytes = await readAttachmentBytes(filePath);
-        if (bytes.byteLength > MAX_UPLOAD_PDF_SIZE_BYTES) continue;
-        const fileName = filePath.split(/[\\/]/).pop() || "document.pdf";
-        const persisted = await persistAttachmentBlob(
-          fileName,
-          new Uint8Array(bytes),
-        );
-        results.push({
-          id: `pdf-paper-${pc.contextItemId}-${Date.now()}`,
-          name: fileName,
-          mimeType: "application/pdf",
-          sizeBytes: bytes.byteLength,
-          category: "pdf",
-          storedPath: persisted.storedPath,
-          contentHash: persisted.contentHash,
-        });
-      } catch (err) {
-        ztoolkit.log("LLM: Failed to resolve PDF paper attachment", err);
-      }
-    }
-    return results;
-  };
-
-  const renderPdfPagesAsImages = async (
-    paperContexts: PaperContextRef[],
-  ): Promise<string[]> => {
-    const dataUrls: string[] = [];
-    for (const pc of paperContexts) {
-      try {
-        const pages = await renderAllPdfPages(pc.contextItemId);
-        for (const page of pages) {
-          const bytes = await readAttachmentBytes(page.storedPath);
-          if (bytes.byteLength > 0) {
-            dataUrls.push(`data:image/png;base64,${encodeBytesBase64(bytes)}`);
-          }
-        }
-      } catch (err) {
-        ztoolkit.log(
-          "LLM: Failed to render PDF pages for",
-          pc.contextItemId,
-          err,
-        );
-      }
-    }
-    return dataUrls;
-  };
-
-  const uploadPdfForProvider = async (params: {
-    apiBase: string;
-    apiKey: string;
-    pdfBytes: Uint8Array;
-    fileName: string;
-  }) => {
-    const pdfUpload = await import("../../utils/pdfUploadPreprocessor");
-    const provider = pdfUpload.detectPdfUploadProvider(params.apiBase);
-    return pdfUpload.uploadPdfForProvider({ provider, ...params });
-  };
-
-  const { doSend } = createSendFlowController({
+  const sendFlowController = createSendFlowController({
     body,
     inputBox,
     getItem: () => item,
-    closeAddMenu,
+    requireCurrentOwnership: (candidateItem, operation) =>
+      requireCurrentPanelOwnership(body, candidateItem, operation),
+    beginRequest: beginPanelRequest,
+    isRequestOwner,
+    finishRequest: finishPanelRequest,
+    queueFollowUpInput: (text, options) => queueFollowUpInput(text, options),
+    resolveContextSource: resolveAutoLoadedContextSourceAsync,
+    closeSlashMenu,
     closePaperPicker,
     getSelectedTextContextEntries,
+    resolveSelectedTextAnchors,
     getSelectedPaperContexts: (itemId) =>
-      normalizePaperContextEntries(selectedPaperContextCache.get(itemId) || []),
+      getManualPaperContextsForItem(
+        itemId,
+        item && item.id === itemId ? resolveAutoLoadedPaperContext() : null,
+      ).map((paperContext) =>
+        withResolvedPaperContentSourceMode(itemId, paperContext),
+      ),
+    getSelectedCollectionContexts: (itemId) =>
+      selectedCollectionContextCache.get(itemId) || [],
+    getSelectedTagContexts: (itemId) =>
+      selectedTagContextCache.get(itemId) || [],
+    getAttachedConversations: (itemId) =>
+      composeContextStore.attachedConversations.list(itemId),
+    clearAttachedConversations: (itemId) => {
+      composeContextStore.attachedConversations.delete(itemId);
+    },
     getFullTextPaperContexts: (currentItem, selectedPaperContexts) =>
       getEffectiveFullTextPaperContexts(currentItem, selectedPaperContexts),
     getPdfModePaperContexts: (currentItem, selectedPaperContexts) =>
       getEffectivePdfModePaperContexts(currentItem, selectedPaperContexts),
     hasActivePdfFullTextPapers: (
       currentItem: Zotero.Item,
-      selectedPaperContexts?: PaperContextRef[],
+      selectedPaperContexts?: any[],
     ) => hasActivePdfFullTextPapers(currentItem, selectedPaperContexts),
-    hasUploadedPdfInCurrentWebChatConversation,
-    markWebChatPdfUploadedForCurrentConversation,
-    resolvePdfPaperAttachments,
-    renderPdfPagesAsImages,
-    getModelPdfSupport: (modelName, protocol, authMode, apiBase) =>
-      getModelPdfSupport(modelName, protocol, authMode, apiBase),
-    uploadPdfForProvider,
-    resolvePdfBytes,
-    encodeBytesBase64,
+    getActiveWebChatPdfPaperContexts: (
+      currentItem: Zotero.Item,
+      selectedPaperContexts?: PaperContextRef[],
+    ) => getActiveWebChatPdfPaperContexts(currentItem, selectedPaperContexts),
+    resolvePaperContextNextSendMode,
+    setPaperModeOverride,
+    resolvePdfPaperAttachments: pdfPaperResolver.resolvePdfPaperAttachments,
+    resolveLocalPdfResources: localPdfResourceResolver.resolve,
+    preflightLocalPdfCapability: async () => {
+      const { preflightClaudeBridgeLocalPdfCapability } =
+        await import("../../agent/externalBackendBridge");
+      await preflightClaudeBridgeLocalPdfCapability();
+    },
+    renderPdfPagesAsImages: pdfPaperResolver.renderPdfPagesAsImages,
+    getModelPdfSupport: (modelName, protocol, authMode, apiBase, inputMode) =>
+      resolvePaperPdfSupportForConversation({
+        basePdfSupport: getModelPdfSupport(
+          modelName,
+          protocol,
+          authMode,
+          apiBase,
+          inputMode,
+        ),
+        runtimeSystem: getRuntimeConversationSystem(),
+      }),
+    uploadPdfForProvider: pdfPaperResolver.uploadPdfForProvider,
+    resolvePdfBytes: pdfPaperResolver.resolvePdfBytes,
     getSelectedFiles: (itemId) => selectedFileAttachmentCache.get(itemId) || [],
     getSelectedImages: (itemId) => selectedImageCache.get(itemId) || [],
     resolvePromptText,
     buildQuestionWithSelectedTextContexts,
     buildModelPromptWithFileContext,
-    normalizeConversationTitleSeed,
+    isAgentMode: () => getCurrentRuntimeMode() === "agent",
+    isGlobalMode,
+    isClaudeConversationSystem,
+    isCodexConversationSystem,
+    getRuntimeConversationSystem,
+    finishPendingRuntimeSessionResets: (conversationKey, system) =>
+      finishPendingRuntimeSessionResets({
+        conversationKey,
+        storageSystem: system,
+      }),
     getConversationKey,
-    touchPaperConversationTitle,
     getSelectedProfile,
     getCurrentModelName: () => getSelectedModelInfo().currentModel,
-    isImageContextUnsupportedModel,
+    isScreenshotUnsupportedModel,
     getSelectedReasoning,
     getAdvancedModelParams,
-    sendQuestion,
+    getActiveEditSession: () => activeEditSession,
+    setActiveEditSession: (nextEditSession) => {
+      activeEditSession = nextEditSession;
+    },
+    getLatestEditablePair,
+    editLatestUserMessageAndRetry,
+    runAutoCompactCommand: ({ item: commandItem, text, profile, advanced }) =>
+      runAutoCompactCommandInChat({
+        body,
+        item: commandItem,
+        text,
+        model: profile?.model,
+        apiBase: profile?.apiBase,
+        authMode: profile?.authMode,
+        providerProtocol: profile?.providerProtocol,
+        modelEntryId: profile?.entryId,
+        modelProviderLabel: profile?.providerLabel,
+        advanced,
+      }),
+    sendQuestion: async (opts) => {
+      const workflowTestSendInterceptor = getWorkflowTestSendInterceptor();
+      if (workflowTestSendInterceptor) {
+        const continueToModelBoundary = await workflowTestSendInterceptor(opts);
+        if (continueToModelBoundary !== true) return;
+      }
+      await sendQuestion(opts);
+    },
+    retainClaudeRuntime: async (sendBody, sendItem) => {
+      await retainClaudeRuntimeForBody(sendBody, sendItem);
+    },
     retainPinnedImageState,
     retainPaperState,
     consumePaperModeState,
     consumeWebChatForceNewChatIntent,
+    markWebChatForceNewChatIntent: () => markNextWebChatSendAsNewChat(),
     retainPinnedFileState,
     retainPinnedTextState,
     updatePaperPreviewPreservingScroll,
@@ -6723,74 +8401,154 @@ export function setupHandlers(
     updateImagePreviewPreservingScroll,
     updateSelectedTextPreviewPreservingScroll,
     scheduleAttachmentGc,
-    refreshPaperHistoryHeader: () => {
-      void refreshPaperHistoryHeader("mutation");
+    refreshGlobalHistoryHeader: () => {
+      void refreshGlobalHistoryHeader();
     },
     persistDraftInput: persistDraftInputForCurrentConversation,
-    setStatusMessage: status
-      ? (message, level) => {
-          setStatus(status, message, level);
-        }
-      : undefined,
-  });
-  const { clearCurrentConversation } = createClearConversationController({
-    getConversationKey: () => (item ? getConversationKey(item) : null),
-    getCurrentItemID: () =>
-      item && Number.isFinite(item.id) && item.id > 0 ? item.id : null,
-    clearPendingTurnDeletion: (conversationKey) => {
-      if (pendingTurnDeletion?.conversationKey === conversationKey) {
-        clearPendingTurnDeletion();
+    // The library lock keeps the sidebar panels on a Library chat while it
+    // answers. The standalone window does not follow the selection in Library
+    // chat, so its sends neither take nor release that lock.
+    autoLockGlobalChat: () => {
+      if (isRuntimeConversationSystem()) return;
+      if (isStandaloneSelectionSurface()) return;
+      if (!item || !isGlobalMode()) return;
+      const ck = conversationKey;
+      if (ck === null) return;
+      const libraryID = getCurrentLibraryID();
+      const existingLock = getLockedGlobalConversationKey(libraryID);
+      if (existingLock) return; // already manually locked — don't override
+      setLockedGlobalConversationKey(libraryID, ck);
+      addAutoLockedGlobalConversationKey(ck);
+      syncConversationIdentity();
+    },
+    autoUnlockGlobalChat: () => {
+      if (isRuntimeConversationSystem()) return;
+      if (isStandaloneSelectionSurface()) return;
+      const ck = conversationKey;
+      if (ck === null || !isAutoLockedGlobalConversation(ck)) return;
+      removeAutoLockedGlobalConversationKey(ck);
+      const libraryID = getCurrentLibraryID();
+      const currentLock = getLockedGlobalConversationKey(libraryID);
+      if (currentLock === ck) {
+        setLockedGlobalConversationKey(libraryID, null);
+        syncConversationIdentity();
       }
     },
-    clearTransientComposeStateForItem,
-    resetComposePreviewUI,
-    resetConversationHistory: (conversationKey) => {
-      chatHistory.set(conversationKey, []);
-    },
-    markConversationLoaded: (conversationKey) => {
-      loadedConversationKeys.add(conversationKey);
-    },
-    clearStoredConversation,
-    resetConversationTitle: clearConversationTitle,
-    clearConversationAttachmentRefs,
-    removeConversationAttachmentFiles,
-    refreshChatPreservingScroll,
-    refreshPaperHistoryHeader: () => {
-      return refreshPaperHistoryHeader("mutation");
-    },
-    scheduleAttachmentGc,
+    onSendSettled:
+      __env__ === "test" ? notifyWorkflowTestSendSettled : undefined,
     setStatusMessage: status
       ? (message, level) => {
           setStatus(status, message, level);
         }
       : undefined,
-    logError: (message, err) => {
-      ztoolkit.log(message, err);
-    },
+    editStaleStatusText: EDIT_STALE_STATUS_TEXT,
+    onComposerDraftCleared: resetComposerInputHeight,
+    onComposerDraftRestored: resetComposerInputHeight,
+    consumeForcedSkillIds,
   });
+  doSend = sendFlowController.doSend;
+  // The header trash action uses the same durable, undoable deletion
+  // lifecycle as Delete in conversation history.
   const executeSend = async () => {
     // If the inline edit widget is active, route through editUserTurnAndRetry
     // instead of the normal send flow.
-    if (inlineEditTarget && item) {
+    const panelEditTarget = getInlineEditTarget(body);
+    if (panelEditTarget && item) {
       const currentItem = item;
-      const editTarget = inlineEditTarget;
-      const newText = inputBox?.value.trim() ?? "";
+      const editTarget = panelEditTarget;
+      const composerText = inputBox?.value.trim() ?? "";
+      // Read the chips now: endInlineEdit strips their questions below.
       const textContextKey = getTextContextConversationKey();
       const selectedContexts = textContextKey
         ? getSelectedTextContextEntries(textContextKey)
         : [];
-      const selectedTexts = selectedContexts.map((entry) => entry.text);
-      const selectedTextSources = selectedContexts.map((entry) => entry.source);
-      const selectedTextPaperContexts = selectedContexts.map(
-        (entry) => entry.paperContext,
+      // An empty composer still edits the turn when the chips carry questions.
+      const newText = resolveInlineEditSubmitText(
+        composerText,
+        selectedContexts,
       );
-      const allPaperContexts = normalizePaperContextEntries(
-        selectedPaperContextCache.get(currentItem.id) || [],
+      if (!newText && isRequestPending(getConversationKey(currentItem))) return;
+      const inlineRequest = newText
+        ? beginPanelRequest(body, currentItem, "Preparing edited retry...")
+        : null;
+      if (newText && !inlineRequest) return;
+      let providerDispatchStarted = false;
+      if (inlineRequest) {
+        inputBox.value = "";
+        persistDraftInputForCurrentConversation();
+        resetComposerInputHeight();
+      }
+      const finishInlineRequest = () => {
+        if (!inlineRequest) return;
+        // The conversation key can change mid-flight (editUserTurnAndRetry
+        // transfers the claim after ensureConversationLoaded). Mirror the
+        // send controller's finally: finish under the current key, then fall
+        // back to the key the claim was taken under so it never strands.
+        const currentConversationKey = getConversationKey(currentItem);
+        const finished = finishPanelRequest(
+          body,
+          currentItem,
+          currentConversationKey,
+          inlineRequest.requestId,
+        );
+        if (
+          !finished &&
+          currentConversationKey !== inlineRequest.conversationKey
+        ) {
+          finishPanelRequest(
+            body,
+            currentItem,
+            inlineRequest.conversationKey,
+            inlineRequest.requestId,
+          );
+        }
+        if (!providerDispatchStarted) {
+          inputBox.value = composerText;
+          persistDraftInputForCurrentConversation();
+          resetComposerInputHeight();
+          // A refused chip-question edit gets its questions back: endInlineEdit
+          // stripped them, and the composer holds nothing to retry with.
+          if (!composerText && textContextKey) {
+            setSelectedTextContextEntries(textContextKey, selectedContexts);
+            updateSelectedTextPreviewPreservingScroll();
+          }
+        }
+      };
+      const {
+        selectedTexts,
+        selectedTextSources,
+        selectedTextPaperContexts,
+        selectedTextNoteContexts,
+        selectedCollectionContexts,
+        selectedTagContexts,
+        attachedConversations,
+      } = buildInlineEditRetryContextSnapshot({
+        selectedContexts,
+        selectedCollectionContexts: selectedCollectionContextCache.get(
+          currentItem.id,
+        ),
+        selectedTagContexts: selectedTagContextCache.get(currentItem.id),
+        attachedConversations: composeContextStore.attachedConversations.list(
+          currentItem.id,
+        ),
+      });
+      const contextSource = await resolveAutoLoadedContextSourceAsync().catch(
+        (error) => {
+          finishInlineRequest();
+          throw error;
+        },
       );
-      const pdfModePapers = getEffectivePdfModePaperContexts(
-        currentItem,
-        allPaperContexts,
+      const allPaperContexts = getManualPaperContextsForItem(
+        currentItem.id,
+        currentItem.id === item?.id ? resolveAutoLoadedPaperContext() : null,
       );
+      // The original plugin agent keeps text/MinerU behavior; Claude Code can
+      // explicitly receive raw PDF paths.
+      const isAgent = getCurrentRuntimeMode() === "agent";
+      const pdfModePapers =
+        isAgent && !isClaudeConversationSystem()
+          ? []
+          : getEffectivePdfModePaperContexts(currentItem, allPaperContexts);
       const pdfModeKeys = new Set(
         pdfModePapers.map((p) => `${p.itemId}:${p.contextItemId}`),
       );
@@ -6807,118 +8565,163 @@ export function setupHandlers(
         getSelectedModelInfo().currentModel ||
         ""
       ).trim();
-      const pdfSupport = getModelPdfSupport(
-        activeModelName,
-        selectedProfile?.providerProtocol,
-        selectedProfile?.authMode,
-        selectedProfile?.apiBase,
-      );
-      let pdfAttachments: ChatAttachment[] = [];
-      const pdfPageImageDataUrls: string[] = [];
-      const pdfUploadSystemMessages: string[] = [];
-      if (pdfModePapers.length) {
-        if (
-          pdfSupport === "upload" &&
-          selectedProfile?.apiBase &&
-          selectedProfile?.apiKey
-        ) {
-          for (const pc of pdfModePapers) {
-            try {
-              const result = await uploadPdfForProvider({
-                apiBase: selectedProfile.apiBase,
-                apiKey: selectedProfile.apiKey,
-                pdfBytes: await resolvePdfBytes(pc),
-                fileName: (() => {
-                  const raw = pc.attachmentTitle || pc.title || "document";
-                  return /\.pdf$/i.test(raw) ? raw : `${raw}.pdf`;
-                })(),
-              });
-              if (result) {
-                pdfUploadSystemMessages.push(result.systemMessageContent);
-              }
-            } catch (err) {
-              ztoolkit.log(
-                "LLM: Failed to upload PDF paper for edit",
-                pc.contextItemId,
-                err,
-              );
-            }
-          }
-        } else if (pdfSupport === "image_url") {
-          for (const pc of pdfModePapers) {
-            try {
-              const bytes = await resolvePdfBytes(pc);
-              pdfPageImageDataUrls.push(
-                `data:application/pdf;base64,${encodeBytesBase64(bytes)}`,
-              );
-            } catch (err) {
-              ztoolkit.log(
-                "LLM: Failed to encode PDF paper for edit",
-                pc.contextItemId,
-                err,
-              );
-            }
-          }
-        } else if (pdfSupport === "vision") {
-          pdfPageImageDataUrls.push(
-            ...(await renderPdfPagesAsImages(pdfModePapers)),
-          );
-        } else if (pdfSupport === "native") {
-          pdfAttachments = await resolvePdfPaperAttachments(pdfModePapers);
-        }
-      }
-      const selectedFiles = [
-        ...(selectedFileAttachmentCache.get(currentItem.id) || []),
-        ...pdfAttachments,
-      ];
+      const advancedParams = getAdvancedModelParams(selectedProfile?.entryId);
+      const baseSelectedFiles =
+        selectedFileAttachmentCache.get(currentItem.id) || [];
       const selectedImages = (
         selectedImageCache.get(currentItem.id) || []
       ).slice(0, MAX_SELECTED_IMAGES);
+      const pdfInputs = await resolvePdfModeModelInputs({
+        deps: {
+          setInputDisabled: (disabled) => {
+            inputBox.disabled = disabled;
+          },
+          setStatusMessage: status
+            ? (message, level) => {
+                setStatus(status, message, level);
+              }
+            : undefined,
+          logError: (message, ...args) => {
+            appLogger.debug(message, ...args);
+          },
+          isScreenshotUnsupportedModel,
+          getModelPdfSupport: (
+            modelName,
+            protocol,
+            authMode,
+            apiBase,
+            inputMode,
+          ) =>
+            resolvePaperPdfSupportForConversation({
+              basePdfSupport: getModelPdfSupport(
+                modelName,
+                protocol,
+                authMode,
+                apiBase,
+                inputMode,
+              ),
+              runtimeSystem: getRuntimeConversationSystem(),
+            }),
+          resolvePdfPaperAttachments:
+            pdfPaperResolver.resolvePdfPaperAttachments,
+          resolveLocalPdfResources: localPdfResourceResolver.resolve,
+          renderPdfPagesAsImages: pdfPaperResolver.renderPdfPagesAsImages,
+          uploadPdfForProvider: pdfPaperResolver.uploadPdfForProvider,
+          resolvePdfBytes: pdfPaperResolver.resolvePdfBytes,
+        },
+        paperContexts: pdfModePapers,
+        selectedBaseFiles: baseSelectedFiles,
+        selectedImageCountForBudget: isScreenshotUnsupportedModel(
+          activeModelName,
+          selectedProfile?.providerProtocol,
+          selectedProfile?.authMode,
+          selectedProfile?.apiBase,
+          advancedParams?.inputMode,
+        )
+          ? 0
+          : selectedImages.length,
+        profile: selectedProfile
+          ? { ...selectedProfile, inputMode: advancedParams?.inputMode }
+          : null,
+        currentModelName: activeModelName,
+        isWebChat: isWebChatMode(),
+      }).catch((error) => {
+        finishInlineRequest();
+        throw error;
+      });
+      if (!pdfInputs.ok) {
+        finishInlineRequest();
+        return;
+      }
+      const {
+        selectedFiles,
+        modelFiles,
+        pdfPageImageDataUrls,
+        pdfUploadSystemMessages,
+        localDocuments,
+      } = pdfInputs;
+      if (localDocuments.length && isClaudeConversationSystem()) {
+        try {
+          const { preflightClaudeBridgeLocalPdfCapability } =
+            await import("../../agent/externalBackendBridge");
+          await preflightClaudeBridgeLocalPdfCapability();
+        } catch (error) {
+          if (status) {
+            setStatus(
+              status,
+              error instanceof Error && error.message.trim()
+                ? error.message
+                : "Claude bridge does not support raw local PDF paths.",
+              "error",
+            );
+          }
+          finishInlineRequest();
+          return;
+        }
+      }
       const images = [
-        ...(isImageContextUnsupportedModel(activeModelName)
+        ...(isScreenshotUnsupportedModel(
+          activeModelName,
+          selectedProfile?.providerProtocol,
+          selectedProfile?.authMode,
+          selectedProfile?.apiBase,
+          advancedParams?.inputMode,
+        )
           ? []
           : selectedImages),
         ...pdfPageImageDataUrls,
       ].slice(0, MAX_SELECTED_IMAGES);
       const selectedReasoning = getSelectedReasoning();
-      const advancedParams = getAdvancedModelParams(selectedProfile?.entryId);
-      inlineEditCleanup?.();
-      setInlineEditCleanup(null);
-      setInlineEditInputSection(null, null, null);
-      setInlineEditSavedDraft("");
-      setInlineEditTarget(null);
+      const targetRuntimeMode = getCurrentRuntimeMode();
+      endInlineEdit(body);
       if (newText) {
-        consumePaperModeState(currentItem.id, {
-          webchatGreyOut: isWebChatMode(),
-        });
-        retainPaperState(currentItem.id);
-        updatePaperPreviewPreservingScroll();
-        void editUserTurnAndRetry({
-          body,
-          item: currentItem,
-          userTimestamp: editTarget.userTimestamp,
-          assistantTimestamp: editTarget.assistantTimestamp,
-          newText,
-          selectedTexts,
-          selectedTextSources,
-          selectedTextPaperContexts,
-          screenshotImages: images,
-          paperContexts: selectedPaperContexts,
-          fullTextPaperContexts,
-          attachments: selectedFiles,
-          pdfUploadSystemMessages: pdfUploadSystemMessages.length
-            ? pdfUploadSystemMessages
-            : undefined,
-          model: selectedProfile?.model,
-          apiBase: selectedProfile?.apiBase,
-          apiKey: selectedProfile?.apiKey,
-          authMode: selectedProfile?.authMode,
-          providerProtocol: selectedProfile?.providerProtocol,
-          modelEntryId: selectedProfile?.entryId,
-          modelProviderLabel: selectedProfile?.providerLabel,
-          reasoning: selectedReasoning,
-          advanced: advancedParams,
-        });
+        const webchatGreyOut = isWebChatMode();
+        let retrySucceeded = false;
+        try {
+          retrySucceeded = await editUserTurnAndRetry({
+            body,
+            item: currentItem,
+            requestId: inlineRequest!.requestId,
+            onProviderDispatch: () => {
+              providerDispatchStarted = true;
+            },
+            contextSource,
+            userTimestamp: editTarget.userTimestamp,
+            assistantTimestamp: editTarget.assistantTimestamp,
+            newText,
+            selectedTextContexts: selectedContexts,
+            selectedTexts,
+            selectedTextSources,
+            selectedTextPaperContexts,
+            selectedTextNoteContexts,
+            selectedCollectionContexts,
+            selectedTagContexts,
+            attachedConversations,
+            screenshotImages: images,
+            paperContexts: selectedPaperContexts,
+            pdfPaperContexts: pdfModePapers,
+            fullTextPaperContexts,
+            attachments: selectedFiles,
+            modelAttachments: modelFiles,
+            localDocuments,
+            pdfUploadSystemMessages: pdfUploadSystemMessages.length
+              ? pdfUploadSystemMessages
+              : undefined,
+            targetRuntimeMode,
+            model: selectedProfile?.model,
+            apiBase: selectedProfile?.apiBase,
+            apiKey: selectedProfile?.apiKey,
+            reasoning: selectedReasoning,
+            advanced: advancedParams,
+          });
+        } finally {
+          finishInlineRequest();
+        }
+        if (retrySucceeded) {
+          consumePaperModeState(currentItem.id, { webchatGreyOut });
+          retainPaperState(currentItem.id);
+          updatePaperPreviewPreservingScroll();
+        }
       } else {
         // Nothing to submit — refresh the chat to remove the stale inline
         // edit widget (the "Editing" header div) that cleanup left in chatBox.
@@ -6926,9 +8729,123 @@ export function setupHandlers(
       }
       return;
     }
+    // "/btw": the question goes to a new side chat with the composer's
+    // context; the main chat sends nothing. An empty composer keeps the chip.
+    // Typed out in full ("/btw question") it does the same. Checked before
+    // the follow-up queue: a side question is for while the main chat works.
+    const askSideQuestion = (question: string) => {
+      const asked = askSideQuestionFromSlashItem(body, question, () =>
+        panelHandle.takeComposerContext(),
+      );
+      if (asked) {
+        clearCommandChip();
+        inputBox.value = "";
+        const EvtCtor =
+          (inputBox.ownerDocument?.defaultView as any)?.Event ?? Event;
+        inputBox.dispatchEvent(new EvtCtor("input", { bubbles: true }));
+        persistDraftInputForCurrentConversation();
+      } else if (status) {
+        setStatus(status, t("Side chats are not available here"), "error");
+      }
+    };
+    if (isSideQuestionActive()) {
+      const question = inputBox?.value?.trim() ?? "";
+      if (question) askSideQuestion(question);
+      return;
+    }
+    const typedSideQuestion = isSideQuestionAvailable(body)
+      ? parseSideQuestionCommand(inputBox?.value ?? "")
+      : null;
+    if (typedSideQuestion !== null) {
+      closeSlashMenu();
+      if (typedSideQuestion) {
+        askSideQuestion(typedSideQuestion);
+      } else {
+        // A bare "/btw" becomes the chip.
+        inputBox.value = "";
+        activateSideQuestion();
+        persistDraftInputForCurrentConversation();
+      }
+      return;
+    }
+    if (isQueuedFollowUpSendAvailable()) {
+      const queuedText = inputBox?.value?.trim() ?? "";
+      if (queuedText) {
+        queueFollowUpInput(queuedText);
+        return;
+      }
+    }
+    closeActionPicker();
+    const clearSubmittedCommandDraft = () => {
+      inputBox.value = "";
+      const EvtCtor =
+        (inputBox.ownerDocument?.defaultView as any)?.Event ?? Event;
+      inputBox.dispatchEvent(new EvtCtor("input", { bubbles: true }));
+      persistDraftInputForCurrentConversation();
+    };
+    // Intercept command chip: if a command chip is active, route to action execution
+    const chipAction = getActiveCommandAction();
+    if (chipAction) {
+      const params = inputBox?.value?.trim() ?? "";
+      clearCommandChip(); // also restores placeholder
+      clearSubmittedCommandDraft();
+      void handleInlineCommand(chipAction.name, params);
+      return;
+    }
+    // The natural-language action interceptor used to run here, matching
+    // phrases like "reorganize all items in my library" and diverting them to
+    // a slash-command action before the agent turn began. That is exactly the
+    // request `library_batch` exists to handle, and the agent can now chain a
+    // batch job with other steps in one turn — which the interceptor could
+    // never do, because it replaced the turn entirely.
+    //
+    // Explicit slash commands and the action picker are untouched: those are
+    // deterministic user gestures, and they remain the surface that reviews
+    // each page before applying it.
+    const inlineCommand = parseInlineActionCommand(inputBox?.value ?? "");
+    if (inlineCommand) {
+      closeSlashMenu();
+      clearSubmittedCommandDraft();
+      void handleInlineCommand(inlineCommand.actionName, inlineCommand.params);
+      return;
+    }
     await doSend();
     persistDraftInputForCurrentConversation();
+    scheduleQueuedFollowUpDrainForThread(getQueuedFollowUpThreadKey());
   };
+
+  async function drainQueuedFollowUpInput(): Promise<void> {
+    const queuedFollowUpInputs = getQueuedFollowUpInputs();
+    if (!queuedFollowUpInputs.length) {
+      renderQueuedFollowUpInputs();
+      return;
+    }
+    const activeConversationKey = item ? getConversationKey(item) : null;
+    const threadKey = getQueuedFollowUpThreadKey();
+    if (!threadKey || activeConversationKey === null) {
+      return;
+    }
+    if (isRequestPending(activeConversationKey)) {
+      scheduleQueuedFollowUpDrain();
+      return;
+    }
+    const next = shiftQueuedFollowUp(threadKey);
+    renderQueuedFollowUpInputs();
+    if (!next) return;
+    let queuedInputRestored = false;
+    await doSend({
+      overrideText: next.text,
+      preserveInputDraft: true,
+      restoreQueuedInput: () => {
+        queuedInputRestored = true;
+        restoreQueuedFollowUp(threadKey, next);
+      },
+    });
+    persistDraftInputForCurrentConversation();
+    if (!queuedInputRestored) {
+      scheduleQueuedFollowUpDrainForThread(getQueuedFollowUpThreadKey());
+    }
+  }
 
   // Send button - use addEventListener
   sendBtn.addEventListener("click", (e: Event) => {
@@ -6937,41 +8854,193 @@ export function setupHandlers(
     void executeSend();
   });
 
-  // Enter key (Shift+Enter for newline)
+  // The runtime badge opens a small menu above it; picking a runtime switches
+  // to it with a fresh draft, like the header buttons.
+  const pickRuntimeFromBadgeMenu = (system: ConversationSystem) => {
+    closeRuntimeMenu();
+    if (system === getConversationSystem()) return;
+    if (hooks?.requestConversationSystem) {
+      hooks.requestConversationSystem(system);
+      return;
+    }
+    void switchRuntimeSystemFromControl(system);
+  };
+  const renderRuntimeMenu = () => {
+    if (!runtimeMenu) return;
+    runtimeMenu.replaceChildren();
+    const state = getRuntimeBadgeState();
+    const currentSystem = getConversationSystem();
+    for (const entry of state.items) {
+      const selected = entry.system === currentSystem;
+      const row = runtimeMenu.ownerDocument.createElement("button");
+      row.type = "button";
+      row.className = "llm-permission-option";
+      row.dataset.runtimeSystem = entry.system;
+      row.setAttribute("role", "menuitemradio");
+      row.setAttribute("aria-checked", String(selected));
+      row.classList.toggle("llm-permission-option-selected", selected);
+      row.classList.add("llm-runtime-menu-row");
+      const icon = runtimeMenu.ownerDocument.createElement("span");
+      icon.className = "llm-runtime-icon";
+      icon.dataset.system = entry.system;
+      icon.setAttribute("aria-hidden", "true");
+      const text = runtimeMenu.ownerDocument.createElement("span");
+      text.textContent = entry.label;
+      row.append(icon, text);
+      row.addEventListener("click", (event: Event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        pickRuntimeFromBadgeMenu(entry.system);
+        runtimeModeBtn?.focus();
+      });
+      runtimeMenu.appendChild(row);
+    }
+    if (state.showAddRuntime) {
+      const separator = runtimeMenu.ownerDocument.createElement("div");
+      separator.className = "llm-runtime-menu-separator";
+      separator.setAttribute("role", "separator");
+      const add = runtimeMenu.ownerDocument.createElement("button");
+      add.type = "button";
+      add.className =
+        "llm-permission-option llm-runtime-menu-row llm-runtime-menu-add";
+      add.setAttribute("role", "menuitem");
+      add.dataset.runtimeAction = state.settingsRowKind;
+      add.textContent =
+        state.settingsRowKind === "configure"
+          ? t("Configure runtimes…")
+          : t("+ Add runtime…");
+      add.addEventListener("click", (event: Event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        closeRuntimeMenu();
+        openPluginPreferencesTab(PREFERENCES_PANE_ID, "agent");
+      });
+      runtimeMenu.append(separator, add);
+    }
+  };
+  const stopRuntimeMenuPointerEvent = (event: Event) => event.stopPropagation();
+  const onRuntimeMenuOutsidePointerDown = (event: Event) => {
+    if (!runtimeMenu || !isFloatingMenuOpen(runtimeMenu)) return;
+    const target = event.target as Node | null;
+    if (
+      target &&
+      (runtimeMenu.contains(target) || runtimeModeBtn?.contains(target))
+    ) {
+      return;
+    }
+    closeRuntimeMenu();
+  };
+  const onRuntimeMenuEscape = (event: Event) => {
+    const keyboardEvent = event as KeyboardEvent;
+    if (
+      keyboardEvent.key !== "Escape" ||
+      !runtimeMenu ||
+      !isFloatingMenuOpen(runtimeMenu)
+    ) {
+      return;
+    }
+    closeRuntimeMenu();
+    runtimeModeBtn?.focus();
+    keyboardEvent.preventDefault();
+    keyboardEvent.stopPropagation();
+  };
+  const runtimeMenuDoc = body.ownerDocument;
+  if (runtimeModeBtn && runtimeMenu) {
+    runtimeModeBtn.addEventListener("click", (e: Event) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (runtimeModeBtn.disabled) return;
+      if (runtimeModeBtn.getAttribute("aria-expanded") === "true") {
+        closeRuntimeMenu();
+        return;
+      }
+      // Same contract as the runtime-system toggles: the fence delivers this
+      // click even on a drifted panel, so the handler repairs the drift instead
+      // of refusing the only control that can end it.
+      recoverDriftedPanelScopeForRuntimeToggle();
+      if (
+        !item ||
+        !requireCurrentPanelOwnership(body, item, "switch-runtime-mode")
+      ) {
+        return;
+      }
+      if (!getRuntimeBadgeState().clickable) return;
+      renderRuntimeMenu();
+      positionFloatingMenu(body, runtimeMenu, runtimeModeBtn, {
+        horizontalAlignment: "center",
+        verticalPlacement: "above",
+      });
+      if (runtimeMenu.scrollHeight <= runtimeMenu.clientHeight) {
+        runtimeMenu.style.overflowY = "hidden";
+      }
+      setFloatingMenuOpen(runtimeMenu, FOOTER_PERMISSION_MENU_OPEN_CLASS, true);
+      runtimeModeBtn.setAttribute("aria-expanded", "true");
+    });
+    runtimeMenu.addEventListener("pointerdown", stopRuntimeMenuPointerEvent);
+    runtimeMenu.addEventListener("mousedown", stopRuntimeMenuPointerEvent);
+    runtimeMenuDoc.addEventListener(
+      "pointerdown",
+      onRuntimeMenuOutsidePointerDown,
+      true,
+    );
+    runtimeMenuDoc.addEventListener("keydown", onRuntimeMenuEscape, true);
+  }
+
+  // Enter key (Shift+Enter for newline).
+  // Every key this handler binds is declared in `composerKeyBindings.ts`; the
+  // panel ownership fence reads that declaration to keep these keys behind the
+  // fence, so a binding added here must be added there too.
   inputBox.addEventListener("keydown", (e: Event) => {
     const ke = e as KeyboardEvent;
-    if (isFloatingMenuOpen(addMenu)) {
+    if (isFloatingMenuOpen(slashMenu)) {
       if (ke.key === "ArrowDown") {
         e.preventDefault();
         e.stopPropagation();
-        const items = getVisibleAddItems();
-        if (items.length) {
-          addMenuActiveIndex = (addMenuActiveIndex + 1) % items.length;
-          updateAddMenuSelection();
-        }
+        moveSlashMenuSelection(1);
         return;
       }
       if (ke.key === "ArrowUp") {
         e.preventDefault();
         e.stopPropagation();
-        const items = getVisibleAddItems();
-        if (items.length) {
-          addMenuActiveIndex =
-            (addMenuActiveIndex - 1 + items.length) % items.length;
-          updateAddMenuSelection();
-        }
+        moveSlashMenuSelection(-1);
         return;
       }
       if (ke.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
-        closeAddMenu();
+        closeSlashMenu();
         return;
       }
       if (ke.key === "Enter" || ke.key === "Tab") {
         e.preventDefault();
         e.stopPropagation();
-        selectActiveAddMenuItem();
+        selectActiveSlashMenuItem();
+        return;
+      }
+    }
+    if (isActionPickerOpen()) {
+      if (ke.key === "ArrowDown") {
+        e.preventDefault();
+        e.stopPropagation();
+        moveActionPickerSelection(1);
+        return;
+      }
+      if (ke.key === "ArrowUp") {
+        e.preventDefault();
+        e.stopPropagation();
+        moveActionPickerSelection(-1);
+        return;
+      }
+      if (ke.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        closeActionPicker();
+        return;
+      }
+      if (ke.key === "Enter" || ke.key === "Tab") {
+        e.preventDefault();
+        e.stopPropagation();
+        void selectActiveActionPickerItem();
         return;
       }
     }
@@ -6979,22 +9048,13 @@ export function setupHandlers(
       if (ke.key === "ArrowDown") {
         e.preventDefault();
         e.stopPropagation();
-        if (paperPickerRows.length) {
-          paperPickerActiveRowIndex =
-            (paperPickerActiveRowIndex + 1) % paperPickerRows.length;
-          renderPaperPicker();
-        }
+        movePaperPickerActiveRow(1);
         return;
       }
       if (ke.key === "ArrowUp") {
         e.preventDefault();
         e.stopPropagation();
-        if (paperPickerRows.length) {
-          paperPickerActiveRowIndex =
-            (paperPickerActiveRowIndex - 1 + paperPickerRows.length) %
-            paperPickerRows.length;
-          renderPaperPicker();
-        }
+        movePaperPickerActiveRow(-1);
         return;
       }
       if (ke.key === "ArrowRight") {
@@ -7018,9 +9078,27 @@ export function setupHandlers(
       if (ke.key === "Enter" || ke.key === "Tab") {
         e.preventDefault();
         e.stopPropagation();
-        selectPaperPickerRowAt(paperPickerActiveRowIndex);
+        selectActivePaperPickerRow();
         return;
       }
+    }
+    // Backspace at position 0 with active badge: remove it
+    if (
+      ke.key === "Backspace" &&
+      inputBox.selectionStart === 0 &&
+      inputBox.selectionEnd === 0
+    ) {
+      if (clearCommandRowSelection()) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+    }
+    // Escape with active command/skill badge: remove the badge
+    if (ke.key === "Escape" && clearCommandRowSelection()) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
     }
     // Up-arrow prompt recall: when input is empty or cursor is at position 0,
     // recall the last user message from the current conversation.
@@ -7044,1628 +9122,531 @@ export function setupHandlers(
         }
       }
     }
-    if (ke.key === "Escape" && inlineEditTarget) {
+    if (ke.key === "Escape" && getInlineEditTarget(body)) {
       e.preventDefault();
       e.stopPropagation();
-      inlineEditCleanup?.();
-      setInlineEditCleanup(null);
-      setInlineEditInputSection(null, null, null);
-      setInlineEditSavedDraft("");
-      setInlineEditTarget(null);
+      endInlineEdit(body);
       refreshConversationPanels(body, item);
       return;
     }
     if (ke.key === "Enter" && !ke.shiftKey) {
       e.preventDefault();
       e.stopPropagation();
+      // A held Enter that started in an inline selection prompt lands here
+      // as auto-repeat after that box closes; it must not send the draft.
+      if (ke.repeat) return;
+      // While a turn runs, Cmd/Ctrl+Enter steers instead of queueing.
+      if ((ke.metaKey || ke.ctrlKey) && steerComposerInput()) return;
       void executeSend();
     }
   });
 
-  if (
-    panelDoc &&
-    !(panelDoc as unknown as { __llmFontScaleShortcut?: boolean })
-      .__llmFontScaleShortcut
-  ) {
-    const isEventWithinActivePanel = (event: Event) => {
-      const panel = panelDoc.querySelector("#llm-main") as HTMLElement | null;
-      if (!panel) return null;
-      const target = event.target as Node | null;
-      const activeEl = panelDoc.activeElement;
-      const inPanel = Boolean(
-        (target && panel.contains(target)) ||
-        (activeEl && panel.contains(activeEl)),
-      );
-      if (!inPanel) return null;
-      return panel;
-    };
+  const releaseFontScaleShortcut = attachFontScaleShortcutController(panelDoc);
+  attachComposerTextSizeController({
+    panelDoc,
+    button: textSizeBtn,
+    container: (textSizeBtn?.closest(".llm-compose-area") ??
+      null) as HTMLElement | null,
+    menus,
+    // The column the window's stretch handles widen; not its side chats.
+    chatWidth: Boolean(body.closest(".llm-standalone-content-wrapper")),
+  });
 
-    const applyDelta = (
-      event: Event,
-      delta: number | null,
-      reset: boolean = false,
-    ) => {
-      if (!reset && delta === null) return;
-      const panel = isEventWithinActivePanel(event);
-      if (!panel) return;
-      setPanelFontScalePercent(
-        reset
-          ? FONT_SCALE_DEFAULT_PERCENT
-          : clampNumber(
-              panelFontScalePercent + (delta || 0),
-              FONT_SCALE_MIN_PERCENT,
-              FONT_SCALE_MAX_PERCENT,
-            ),
-      );
-      event.preventDefault();
-      event.stopPropagation();
-      applyPanelFontScale(panel);
-    };
-
-    panelDoc.addEventListener(
-      "keydown",
-      (e: Event) => {
-        const ke = e as KeyboardEvent;
-        if (!(ke.metaKey || ke.ctrlKey) || ke.altKey) return;
-
-        if (
-          ke.key === "+" ||
-          ke.key === "=" ||
-          ke.code === "Equal" ||
-          ke.code === "NumpadAdd"
-        ) {
-          applyDelta(ke, FONT_SCALE_STEP_PERCENT);
-        } else if (
-          ke.key === "-" ||
-          ke.key === "_" ||
-          ke.code === "Minus" ||
-          ke.code === "NumpadSubtract"
-        ) {
-          applyDelta(ke, -FONT_SCALE_STEP_PERCENT);
-        } else if (
-          ke.key === "0" ||
-          ke.code === "Digit0" ||
-          ke.code === "Numpad0"
-        ) {
-          applyDelta(ke, null, true);
+  // "Add past conversation": the history popup, listing chats of every system
+  // for this library. Picking a row attaches a reference chip to the composer.
+  const pastConversationPicker = createHistorySearchPopupController({
+    parent: panelRoot,
+    searchPlaceholder: t("Search past chats"),
+    showRuntimeLabel: true,
+    loadEntries: async () =>
+      await listPastConversationEntries({
+        libraryID: getCurrentLibraryID(),
+        excludeConversationKey: item ? getConversationKey(item) : null,
+      }),
+    loadPage: async (limit) =>
+      await listPastConversationPage({
+        libraryID: getCurrentLibraryID(),
+        excludeConversationKey: item ? getConversationKey(item) : null,
+        limit,
+      }),
+    loadDocument: async (entry) => createHistorySearchDocument(entry, []),
+    searchEntries: async (query) =>
+      await searchPastConversationEntries({
+        libraryID: getCurrentLibraryID(),
+        query,
+        excludeConversationKey: item ? getConversationKey(item) : null,
+      }),
+    onSelect: (entry) => {
+      if (!item || !isPastConversationEntry(entry)) return false;
+      const ref = buildAttachedConversationRef(entry, getCurrentLibraryID());
+      if (!ref) return false;
+      const current = composeContextStore.attachedConversations.list(item.id);
+      if (current.length >= MAX_ATTACHED_CONVERSATIONS) {
+        if (status) {
+          setStatus(status, t("Up to 3 past chats per message"), "warning");
         }
-      },
-      true,
-    );
-
-    // Some platforms route Cmd/Ctrl +/- through zoom commands instead of keydown.
-    panelDoc.addEventListener(
-      "command",
-      (e: Event) => {
-        const target = e.target as Element | null;
-        const commandId = target?.id || "";
-        if (
-          commandId === "cmd_fullZoomEnlarge" ||
-          commandId === "cmd_textZoomEnlarge"
-        ) {
-          applyDelta(e, FONT_SCALE_STEP_PERCENT);
-        } else if (
-          commandId === "cmd_fullZoomReduce" ||
-          commandId === "cmd_textZoomReduce"
-        ) {
-          applyDelta(e, -FONT_SCALE_STEP_PERCENT);
-        } else if (
-          commandId === "cmd_fullZoomReset" ||
-          commandId === "cmd_textZoomReset"
-        ) {
-          applyDelta(e, null, true);
-        }
-      },
-      true,
-    );
-
-    (
-      panelDoc as unknown as { __llmFontScaleShortcut?: boolean }
-    ).__llmFontScaleShortcut = true;
-  }
-
-  const openReferenceAtSearchFromMenu = () => {
-    if (!item) return;
-    // Paper picker is now triggered by '@'
-    const existingToken = getActiveAtToken();
-    if (!existingToken) {
-      const selectionStart =
-        typeof inputBox.selectionStart === "number"
-          ? inputBox.selectionStart
-          : inputBox.value.length;
-      const selectionEnd =
-        typeof inputBox.selectionEnd === "number"
-          ? inputBox.selectionEnd
-          : selectionStart;
-      const before = inputBox.value.slice(0, selectionStart);
-      const after = inputBox.value.slice(selectionEnd);
-      const needsLeadingSpace = before.length > 0 && !/\s$/.test(before);
-      const insertion = `${needsLeadingSpace ? " " : ""}@`;
-      inputBox.value = `${before}${insertion}${after}`;
-      persistDraftInputForCurrentConversation();
-      const nextCaret = before.length + insertion.length;
-      inputBox.setSelectionRange(nextCaret, nextCaret);
-    }
-    inputBox.focus({ preventScroll: true });
-    schedulePaperPickerSearch();
-    if (status) {
-      setStatus(status, t("Type after @ to search papers."), "ready");
-    }
-  };
-
-  const openNativeReferencePicker = async () => {
-    if (!item) return;
-    const libraryID = getCurrentLibraryID();
-    const win =
-      Zotero.getMainWindow?.() ||
-      body.ownerDocument?.defaultView?.top ||
-      body.ownerDocument?.defaultView ||
-      null;
-    const openDialog = (
-      win as
-        | (Window & {
-            openDialog?: (
-              url: string,
-              name: string,
-              features: string,
-              io: unknown,
-            ) => unknown;
-          })
-        | null
-    )?.openDialog;
-    if (!win || typeof openDialog !== "function") {
-      openReferenceAtSearchFromMenu();
-      return;
-    }
-
-    let resolveDialog: () => void = () => {};
-    const io: {
-      dataIn: null;
-      dataOut: number[] | null;
-      deferred: { promise: Promise<void>; resolve: () => void };
-      itemTreeID: string;
-      filterLibraryIDs?: number[];
-      onlyRegularItems: boolean;
-      multiSelect: boolean;
-    } = {
-      dataIn: null,
-      dataOut: null,
-      deferred: {
-        promise: new Promise<void>((resolve) => {
-          resolveDialog = resolve;
-        }),
-        resolve: () => resolveDialog(),
-      },
-      itemTreeID: "llm-for-zotero-lite-reference-picker",
-      filterLibraryIDs: libraryID > 0 ? [libraryID] : undefined,
-      onlyRegularItems: true,
-      multiSelect: true,
-    };
-
-    try {
-      openDialog.call(
-        win,
-        "chrome://zotero/content/selectItemsDialog.xhtml",
-        "",
-        "chrome,dialog=no,centerscreen,resizable=yes,width=980,height=760",
-        io,
+        return true;
+      }
+      composeContextStore.attachedConversations.replace(
+        item.id,
+        normalizeAttachedConversationRefs([...current, ref]),
       );
-      await io.deferred.promise;
-    } catch (err) {
-      ztoolkit.log("LLM: native reference picker failed", err);
-      openReferenceAtSearchFromMenu();
-      return;
-    }
+      updatePaperPreview();
+      return true;
+    },
+    translate: t,
+    log: (...args) => appLogger.warn("LLM: past conversation picker", args),
+    // Rows read exactly like the history search: "(Creator, year)" or
+    // "Library chat", the title, the small "Codex"/"Claude" label, and the
+    // paper title underneath.
+    resolveLabel: (entry) =>
+      historyLifecycleController.resolveHistoryScopeChipLabel(entry),
+    resolveScopeLabel: (entry) =>
+      historyLifecycleController.resolveHistoryScopeLabel(entry),
+  });
 
-    const selectedIds = (io.dataOut || [])
-      .map((value) => Number(value))
-      .filter((value) => Number.isFinite(value) && value > 0)
-      .map((value) => Math.floor(value));
-    if (!selectedIds.length) {
-      if (status) setStatus(status, t("Selection cancelled"), "ready");
-      return;
-    }
-    const getAsync = (
-      Zotero.Items as unknown as {
-        getAsync?: (ids: number[]) => Promise<Zotero.Item[]>;
-      }
-    ).getAsync;
-    const selectedItems =
-      typeof getAsync === "function"
-        ? await getAsync.call(Zotero.Items, selectedIds)
-        : selectedIds
-            .map((id) => Zotero.Items.get(id) || null)
-            .filter((value): value is Zotero.Item => Boolean(value));
-    addZoteroItemsAsPaperContext(selectedItems);
-  };
-
-  if (uploadBtn && uploadInput) {
-    uploadBtn.addEventListener("click", (e: Event) => {
-      e.preventDefault();
-      e.stopPropagation();
+  attachComposeCaptureController({
+    body,
+    inputBox,
+    screenshotBtn,
+    uploadBtn,
+    uploadInput,
+    slashMenu,
+    slashUploadOption,
+    slashReferenceOption,
+    slashPastConversationOption,
+    openPastConversationPicker: () => {
       if (!item) return;
-      if (!addMenu) {
-        uploadInput.click();
-        return;
-      }
-      if (isFloatingMenuOpen(addMenu)) {
-        closeAddMenu();
-        return;
-      }
-      closeRetryModelMenu();
-      closeModelMenu();
-      closeReasoningMenu();
-      closeHistoryNewMenu();
-      closeHistoryMenu();
-      closeResponseMenu();
-      closePromptMenu();
-      openAddMenuWithSelection();
-      uploadBtn.setAttribute("aria-expanded", "true");
-    });
-    uploadInput.addEventListener("change", async () => {
-      if (!item) return;
-      const files = Array.from(uploadInput.files || []);
-      uploadInput.value = "";
-      await processIncomingFiles(files);
-    });
-  }
+      pastConversationPicker.open();
+    },
+    getAttachedConversationCount: () =>
+      item ? composeContextStore.attachedConversations.list(item.id).length : 0,
+    slashPdfPageOption,
+    slashPdfMultiplePagesOption,
+    slashSideChatOption,
+    slashSideQuestionOption,
+    activateSideQuestion,
+    modelMenu,
+    retryModelMenu,
+    getItem: () => item,
+    getConversationKey,
+    getSelectedModelInfo,
+    getActiveAtToken,
+    consumeActiveActionToken,
+    persistDraftInputForCurrentConversation,
+    processIncomingFiles,
+    renderDynamicSlashMenuSections,
+    openSlashMenuWithSelection,
+    closeSlashMenu,
+    closeHistoryNewMenu,
+    closeHistoryMenu,
+    closeResponseMenu,
+    closePromptMenu,
+    closeExportMenu,
+    schedulePaperPickerSearch,
+    updateImagePreviewPreservingScroll,
+    isScreenshotUnsupportedModel: (modelName) => {
+      const profile = getSelectedProfile();
+      const inputMode = getAdvancedModelParamsForEntry(
+        profile?.entryId,
+      )?.inputMode;
+      return isScreenshotUnsupportedModel(
+        (profile?.model || modelName || "").trim(),
+        profile?.providerProtocol,
+        profile?.authMode,
+        profile?.apiBase,
+        inputMode,
+      );
+    },
+    setStatusMessage: status
+      ? (message, level) => {
+          setStatus(status, message, level);
+        }
+      : undefined,
+    log: (message, ...args) => {
+      appLogger.debug(message, ...args);
+    },
+  });
 
-  if (addUploadOption && uploadInput) {
-    addUploadOption.addEventListener("click", (e: Event) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (!item) return;
-      closeAddMenu();
-      uploadInput.click();
-    });
-  }
-
-  if (addReferenceOption) {
-    addReferenceOption.addEventListener("click", (e: Event) => {
-      e.preventDefault();
-      e.stopPropagation();
-      closeAddMenu();
-      void openNativeReferencePicker();
-    });
-  }
-
-  const openModelMenu = () => {
+  openModelMenu = () => {
     if (!modelMenu || !modelBtn) return;
     if ((modelBtn as HTMLButtonElement).disabled) return;
-    closeAddMenu();
-    closeRetryModelMenu();
-    closeReasoningMenu();
-    closePromptMenu();
-    closeHistoryNewMenu();
-    closeHistoryMenu();
-    updateModelButton();
-    rebuildModelMenu();
-    if (!modelMenu.childElementCount) {
-      closeModelMenu();
-      return;
+    menus.closeMany(MENUS_CLOSED_BY_MODEL_MENU);
+    // Refresh cached provider catalogs when the picker is opened.  The current
+    // snapshot renders synchronously; the menu updates when a changed list
+    // lands (failed refreshes back off inside the capability service).
+    void refreshModelCapabilityRegistry();
+    void refreshConfiguredProviderModelCatalogs();
+    if (isCodexConversationSystem()) {
+      // A loaded catalog can change while this chat stays mounted. Revalidate
+      // on each user opening and update the menu when model/list returns.
+      void ensureCodexModelCatalogLoaded(true);
+    } else if (isClaudeConversationSystem()) {
+      // Force: the catalog cache identity (bridge URL, prefs, profile-dir
+      // hash, scope) cannot see in-place ~/.claude/settings.json profile
+      // changes, so a user-initiated open must revalidate. Non-blocking — the
+      // menu opens on the cached list and live-updates when the fetch lands.
+      void ensureClaudeModelCatalogLoaded(true);
+    } else if (isAntigravityConversationSystem()) {
+      // Re-reads the catalog the runtime remembers from its latest session;
+      // agy starts only when it has none yet.
+      void ensureAntigravityModelCatalogLoaded(true);
+    } else if (codexDirectController?.hasConfiguredProvider()) {
+      codexDirectController.ensureCatalog();
     }
-    positionFloatingMenu(body, modelMenu, modelBtn, "above");
+    updateModelButton();
+    flushResponsiveLayoutSyncNow();
+    flushPanelStateRefreshNow();
+    readerMenu.resetPage();
+    refreshOpenModelMenu();
     setFloatingMenuOpen(modelMenu, MODEL_MENU_OPEN_CLASS, true);
   };
 
-  const closeModelMenu = () => {
+  closeModelMenu = () => {
     setFloatingMenuOpen(modelMenu, MODEL_MENU_OPEN_CLASS, false);
   };
-
-  const openReasoningMenu = () => {
-    if (!reasoningMenu || !reasoningBtn) return;
-    closeAddMenu();
-    closeRetryModelMenu();
-    closeModelMenu();
-    closePromptMenu();
-    closeHistoryNewMenu();
-    closeHistoryMenu();
-    updateReasoningButton();
-    rebuildReasoningMenu();
-    if (!reasoningMenu.childElementCount) {
-      closeReasoningMenu();
-      return;
-    }
-    positionFloatingMenu(body, reasoningMenu, reasoningBtn, "above");
-    setFloatingMenuOpen(reasoningMenu, REASONING_MENU_OPEN_CLASS, true);
-  };
-
-  const closeReasoningMenu = () => {
-    setFloatingMenuOpen(reasoningMenu, REASONING_MENU_OPEN_CLASS, false);
-  };
+  menus.register("model", closeModelMenu);
 
   const openRetryModelMenu = (anchor: HTMLButtonElement) => {
     if (!item || !retryModelMenu) return;
-    closeAddMenu();
-    closeResponseMenu();
-    closePromptMenu();
-    closeHistoryNewMenu();
-    closeHistoryMenu();
-    closeModelMenu();
-    closeReasoningMenu();
-    rebuildRetryModelMenu();
-    if (!retryModelMenu.childElementCount) {
-      closeRetryModelMenu();
-      return;
-    }
-    positionFloatingMenu(body, retryModelMenu, anchor);
+    menus.closeMany(MENUS_CLOSED_BY_RETRY_MODEL_MENU);
+    rebuildRetryModelMenu(anchor);
     setFloatingMenuOpen(retryModelMenu, RETRY_MODEL_MENU_OPEN_CLASS, true);
   };
 
-  if (modelMenu) {
-    modelMenu.addEventListener("pointerdown", (e: Event) => {
-      e.stopPropagation();
-    });
-    modelMenu.addEventListener("mousedown", (e: Event) => {
-      e.stopPropagation();
-    });
-  }
+  const releaseFloatingMenuDismiss = attachFloatingMenuInteractionController({
+    body,
+    panelDoc,
+    chatBox,
+    modelBtn,
+    modelMenu,
+    retryModelMenu,
+    slashMenu,
+    historyMenu,
+    historyNewMenu,
+    historyRowMenu,
+    promptMenu,
+    shortcutMenu,
+    paperPicker,
+    getPaperChipMenu: () => paperChipMenu,
+    getPaperChipMineruCacheMenu: () => paperChipMineruCacheMenu,
+    getPaperChipMenuSticky: () => paperChipMenuSticky,
+    getPaperChipMenuAnchor: () => paperChipMenuAnchor,
+    closePaperChipMineruCacheMenu,
+    closePaperChipMenu,
+    getItem: () => item,
+    getInlineEditTarget: () => getInlineEditTarget(body),
+    endInlineEdit: () => endInlineEdit(body),
+    closePromptMenu,
+    closeRetryModelMenu,
+    closePaperPicker,
+    closeHistoryRowMenu,
+    openRetryModelMenu,
+    openModelMenu,
+    closeModelMenu,
+    isElementNode,
+  });
 
-  if (reasoningMenu) {
-    reasoningMenu.addEventListener("pointerdown", (e: Event) => {
-      e.stopPropagation();
-    });
-    reasoningMenu.addEventListener("mousedown", (e: Event) => {
-      e.stopPropagation();
-    });
-  }
+  attachComposePreviewInteractionController({
+    body,
+    imagePreview,
+    selectedContextList,
+    previewMeta,
+    removeImgBtn,
+    filePreview,
+    filePreviewMeta,
+    filePreviewClear,
+    filePreviewList,
+    previewStrip,
+    paperPreview,
+    getItem: () => item,
+    getTextContextConversationKey,
+    resolveAutoLoadedPaperContext,
+    removeAutoLoadedPaperContext: () => {
+      if (!removeOpenNotePaper(Number(conversationKey || 0))) return false;
+      clearAutoLoadedContextSnapshot();
+      return true;
+    },
+    getManualPaperContextsForItem,
+    resolvePaperContentSourceMode,
+    resolvePaperContextNextSendMode,
+    isWebChatMode,
+    resolveCurrentPaperBaseItem,
+    clearSelectedImageState,
+    clearSelectedFileState,
+    closePaperChipMenu,
+    openPaperChipMenu,
+    resolvePaperContextFromChipElement,
+    focusPaperContextInActiveTab,
+    updatePaperPreviewPreservingScroll,
+    updateFilePreviewPreservingScroll,
+    updateImagePreviewPreservingScroll,
+    updateSelectedTextPreviewPreservingScroll,
+    scheduleAttachmentGc,
+    setStatusMessage: status
+      ? (message, level) => {
+          setStatus(status, message, level);
+        }
+      : undefined,
+    logError: (message, error) => {
+      appLogger.debug(message, error);
+    },
+  });
 
-  if (retryModelMenu) {
-    retryModelMenu.addEventListener("pointerdown", (e: Event) => {
-      e.stopPropagation();
-    });
-    retryModelMenu.addEventListener("mousedown", (e: Event) => {
-      e.stopPropagation();
-    });
-  }
-
-  if (addMenu) {
-    addMenu.addEventListener("pointerdown", (e: Event) => {
-      e.stopPropagation();
-    });
-    addMenu.addEventListener("mousedown", (e: Event) => {
-      e.stopPropagation();
-    });
-  }
-
-  if (historyMenu) {
-    historyMenu.addEventListener("pointerdown", (e: Event) => {
-      e.stopPropagation();
-    });
-    historyMenu.addEventListener("mousedown", (e: Event) => {
-      e.stopPropagation();
-    });
-  }
-
-  if (historyRowMenu) {
-    historyRowMenu.addEventListener("pointerdown", (e: Event) => {
-      e.stopPropagation();
-    });
-    historyRowMenu.addEventListener("mousedown", (e: Event) => {
-      e.stopPropagation();
-    });
-    historyRowMenu.addEventListener("contextmenu", (e: Event) => {
-      e.preventDefault();
-      e.stopPropagation();
-    });
-  }
-
-  const bodyWithRetryMenuDismiss = body as Element & {
-    __llmRetryMenuDismissHandler?: (event: PointerEvent) => void;
-  };
-  if (bodyWithRetryMenuDismiss.__llmRetryMenuDismissHandler) {
-    panelDoc.removeEventListener(
-      "pointerdown",
-      bodyWithRetryMenuDismiss.__llmRetryMenuDismissHandler,
-      true,
+  // Adds Zotero items as default context to this panel's current
+  // conversation (no new conversation). The Zotero "Add as context" action
+  // and the panel handle both use it.
+  const addItemsAsDefaultContextForPanel = async (
+    zoteroItems: Zotero.Item[],
+  ) => {
+    const result = await addZoteroItemsAsDefaultContext(
+      {
+        item,
+        resolveAutoLoadedPaperContext,
+        getManualPaperContextsForItem,
+        isPaperContextMineru,
+        getTextContextConversationKey,
+        updatePaperPreviewPreservingScroll,
+        updateSelectedTextPreviewPreservingScroll,
+      },
+      zoteroItems,
     );
-  }
-  const dismissRetryMenuOnOutsidePointerDown = (e: PointerEvent) => {
-    if (typeof e.button === "number" && e.button !== 0) return;
-    if (!retryModelMenu || !isFloatingMenuOpen(retryModelMenu)) return;
-    const target = e.target as Node | null;
-    if (target && retryModelMenu.contains(target)) return;
-    closeRetryModelMenu();
+    if (result.statusMessage && status) {
+      setStatus(status, result.statusMessage, result.statusLevel || "ready");
+    }
+    inputBox.focus({ preventScroll: true });
+    return result;
   };
-  panelDoc.addEventListener(
-    "pointerdown",
-    dismissRetryMenuOnOutsidePointerDown,
-    true,
-  );
-  bodyWithRetryMenuDismiss.__llmRetryMenuDismissHandler =
-    dismissRetryMenuOnOutsidePointerDown;
-
-  const bodyWithPromptMenuDismiss = body as Element & {
-    __llmPromptMenuDismissHandler?: (event: PointerEvent) => void;
+  addItemsAsDefaultContextForHandle = async (zoteroItems) => {
+    if (setupHandlersCleaned || !item) return;
+    const result = await addItemsAsDefaultContextForPanel(zoteroItems);
+    if (result.changed) flushPanelStateRefreshNow();
   };
-  if (bodyWithPromptMenuDismiss.__llmPromptMenuDismissHandler) {
-    panelDoc.removeEventListener(
-      "pointerdown",
-      bodyWithPromptMenuDismiss.__llmPromptMenuDismissHandler,
-      true,
-    );
-  }
-  const dismissPromptMenuOnOutsidePointerDown = (e: PointerEvent) => {
-    if (!promptMenu || promptMenu.style.display === "none") return;
-    const target = e.target as Node | null;
-    if (target && promptMenu.contains(target)) return;
-    closePromptMenu();
-  };
-  panelDoc.addEventListener(
-    "pointerdown",
-    dismissPromptMenuOnOutsidePointerDown,
-    true,
-  );
-  bodyWithPromptMenuDismiss.__llmPromptMenuDismissHandler =
-    dismissPromptMenuOnOutsidePointerDown;
 
-  const bodyWithPaperPickerDismiss = body as Element & {
-    __llmPaperPickerDismissHandler?: (event: PointerEvent) => void;
-  };
-  if (bodyWithPaperPickerDismiss.__llmPaperPickerDismissHandler) {
-    panelDoc.removeEventListener(
-      "pointerdown",
-      bodyWithPaperPickerDismiss.__llmPaperPickerDismissHandler,
-      true,
-    );
-  }
-  const dismissPaperPickerOnOutsidePointerDown = (e: PointerEvent) => {
-    if (!isPaperPickerOpen()) return;
-    const target = e.target as Node | null;
-    if (target && paperPicker?.contains(target)) return;
-    if (target && inputBox.contains(target)) return;
-    closePaperPicker();
-  };
-  panelDoc.addEventListener(
-    "pointerdown",
-    dismissPaperPickerOnOutsidePointerDown,
-    true,
-  );
-  bodyWithPaperPickerDismiss.__llmPaperPickerDismissHandler =
-    dismissPaperPickerOnOutsidePointerDown;
-
-  if (chatBox) {
-    chatBox.addEventListener("click", (e: Event) => {
-      // Dismiss inline edit when clicking outside the edit widget
-      if (inlineEditTarget) {
-        const isInsideEdit = (e.target as Element | null)?.closest(
-          ".llm-inline-edit-wrapper",
-        );
-        if (!isInsideEdit) {
-          inlineEditCleanup?.();
-          setInlineEditCleanup(null);
-          setInlineEditTarget(null);
-          refreshConversationPanels(body, item);
-          return;
-        }
-      }
-
-      const retryTarget = (e.target as Element | null)?.closest(
-        ".llm-retry-latest",
-      ) as HTMLButtonElement | null;
-      if (!retryTarget) return;
-      e.preventDefault();
-      e.stopPropagation();
-      closePromptMenu();
-      if (!item || !retryModelMenu) return;
-      if (isFloatingMenuOpen(retryModelMenu)) {
-        closeRetryModelMenu();
-      } else {
-        openRetryModelMenu(retryTarget);
-      }
-    });
-  }
-
-  if (modelBtn) {
-    modelBtn.addEventListener("click", (e: Event) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (!item || !modelMenu || (modelBtn as HTMLButtonElement).disabled)
-        return;
-      if (!isFloatingMenuOpen(modelMenu)) {
-        openModelMenu();
-      } else {
-        closeModelMenu();
-      }
-    });
-  }
-
-  if (reasoningBtn) {
-    reasoningBtn.addEventListener("click", (e: Event) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (!item || !reasoningMenu || reasoningBtn.disabled) return;
-      if (!isFloatingMenuOpen(reasoningMenu)) {
-        openReasoningMenu();
-      } else {
-        closeReasoningMenu();
-      }
-    });
-  }
-
-  const doc = body.ownerDocument;
-  if (
-    doc &&
-    !(doc as unknown as { __llmModelMenuDismiss?: boolean })
-      .__llmModelMenuDismiss
-  ) {
-    doc.addEventListener("mousedown", (e: Event) => {
-      const me = e as MouseEvent;
-      const modelMenus = Array.from(
-        doc.querySelectorAll("#llm-model-menu"),
-      ) as HTMLDivElement[];
-      const reasoningMenus = Array.from(
-        doc.querySelectorAll("#llm-reasoning-menu"),
-      ) as HTMLDivElement[];
-      const target = e.target as Node | null;
-      const retryButtonTarget = isElementNode(target)
-        ? (target.closest(".llm-retry-latest") as HTMLButtonElement | null)
-        : null;
-      const retryModelMenus = Array.from(
-        doc.querySelectorAll("#llm-retry-model-menu"),
-      ) as HTMLDivElement[];
-      const responseMenus = Array.from(
-        doc.querySelectorAll("#llm-response-menu"),
-      ) as HTMLDivElement[];
-      const promptMenus = Array.from(
-        doc.querySelectorAll("#llm-prompt-menu"),
-      ) as HTMLDivElement[];
-      const addMenus = Array.from(
-        doc.querySelectorAll("#llm-add-menu"),
-      ) as HTMLDivElement[];
-      const historyMenus = Array.from(
-        doc.querySelectorAll("#llm-history-menu"),
-      ) as HTMLDivElement[];
-      const historyRowMenus = Array.from(
-        doc.querySelectorAll("#llm-history-row-menu"),
-      ) as HTMLDivElement[];
-      for (const modelMenuEl of modelMenus) {
-        if (!isFloatingMenuOpen(modelMenuEl)) continue;
-        const panelRoot = modelMenuEl.closest("#llm-main");
-        const modelButtonEl = panelRoot?.querySelector(
-          "#llm-model-toggle",
-        ) as HTMLButtonElement | null;
-        if (
-          !target ||
-          (!modelMenuEl.contains(target) && !modelButtonEl?.contains(target))
-        ) {
-          setFloatingMenuOpen(modelMenuEl, MODEL_MENU_OPEN_CLASS, false);
-        }
-      }
-      for (const reasoningMenuEl of reasoningMenus) {
-        if (!isFloatingMenuOpen(reasoningMenuEl)) continue;
-        const panelRoot = reasoningMenuEl.closest("#llm-main");
-        const reasoningButtonEl = panelRoot?.querySelector(
-          "#llm-reasoning-toggle",
-        ) as HTMLButtonElement | null;
-        if (
-          !target ||
-          (!reasoningMenuEl.contains(target) &&
-            !reasoningButtonEl?.contains(target))
-        ) {
-          setFloatingMenuOpen(
-            reasoningMenuEl,
-            REASONING_MENU_OPEN_CLASS,
-            false,
-          );
-        }
-      }
-      for (const retryModelMenuEl of retryModelMenus) {
-        if (!isFloatingMenuOpen(retryModelMenuEl)) continue;
-        const panelRoot = retryModelMenuEl.closest("#llm-main");
-        const clickedRetryButtonInSamePanel = Boolean(
-          retryButtonTarget &&
-          panelRoot &&
-          panelRoot.contains(retryButtonTarget),
-        );
-        if (
-          !target ||
-          (!retryModelMenuEl.contains(target) && !clickedRetryButtonInSamePanel)
-        ) {
-          setFloatingMenuOpen(
-            retryModelMenuEl,
-            RETRY_MODEL_MENU_OPEN_CLASS,
-            false,
-          );
-        }
-      }
-      if (me.button === 0) {
-        let responseMenuClosed = false;
-        for (const responseMenuEl of responseMenus) {
-          if (responseMenuEl.style.display === "none") continue;
-          if (target && responseMenuEl.contains(target)) continue;
-          responseMenuEl.style.display = "none";
-          responseMenuClosed = true;
-        }
-        if (responseMenuClosed) {
-          setResponseMenuTarget(null);
-        }
-        let promptMenuClosed = false;
-        for (const promptMenuEl of promptMenus) {
-          if (promptMenuEl.style.display === "none") continue;
-          if (target && promptMenuEl.contains(target)) continue;
-          promptMenuEl.style.display = "none";
-          promptMenuClosed = true;
-        }
-        if (promptMenuClosed) {
-          setPromptMenuTarget(null);
-        }
-
-        for (const addMenuEl of addMenus) {
-          if (addMenuEl.style.display === "none") continue;
-          if (target && addMenuEl.contains(target)) continue;
-          const panelRoot = addMenuEl.closest("#llm-main");
-          const addButtonEl = panelRoot?.querySelector(
-            "#llm-upload-file",
-          ) as HTMLButtonElement | null;
-          if (target && addButtonEl?.contains(target)) continue;
-          addMenuEl.style.display = "none";
-          addButtonEl?.setAttribute("aria-expanded", "false");
-        }
-
-        for (const historyMenuEl of historyMenus) {
-          if (historyMenuEl.style.display === "none") continue;
-          if (target && historyMenuEl.contains(target)) continue;
-          const panelRoot = historyMenuEl.closest("#llm-main");
-          const historyToggleEl = panelRoot?.querySelector(
-            "#llm-history-toggle",
-          ) as HTMLButtonElement | null;
-          const historyNewEl = panelRoot?.querySelector(
-            "#llm-history-new",
-          ) as HTMLButtonElement | null;
-          if (target && historyToggleEl?.contains(target)) continue;
-          if (target && historyNewEl?.contains(target)) continue;
-          historyMenuEl.style.display = "none";
-          historyToggleEl?.setAttribute("aria-expanded", "false");
-        }
-
-        for (const historyRowMenuEl of historyRowMenus) {
-          if (historyRowMenuEl.style.display === "none") continue;
-          if (target && historyRowMenuEl.contains(target)) continue;
-          closeHistoryRowMenu();
-          break;
-        }
-      }
-    });
-    (
-      doc as unknown as { __llmModelMenuDismiss?: boolean }
-    ).__llmModelMenuDismiss = true;
-  }
-
-  // Remove image button
-  if (previewMeta) {
-    previewMeta.addEventListener("click", (e: Event) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (!item) return;
-      const selectedImages = selectedImageCache.get(item.id) || [];
-      if (!selectedImages.length) return;
-      const expanded = selectedImagePreviewExpandedCache.get(item.id) === true;
-      const nextExpanded = !expanded;
-      selectedImagePreviewExpandedCache.set(item.id, nextExpanded);
-      if (nextExpanded) {
-        selectedImagePreviewActiveIndexCache.set(item.id, 0);
-        const textContextKey = getTextContextConversationKey();
-        if (textContextKey) {
-          setSelectedTextExpandedIndex(textContextKey, null);
-        }
-        selectedPaperPreviewExpandedCache.set(item.id, false);
-        selectedFilePreviewExpandedCache.set(item.id, false);
-      }
-      updatePaperPreviewPreservingScroll();
-      updateFilePreviewPreservingScroll();
-      updateSelectedTextPreviewPreservingScroll();
-      updateImagePreviewPreservingScroll();
-    });
-  }
-
-  if (removeImgBtn) {
-    removeImgBtn.addEventListener("click", (e: Event) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (!item) return;
-      clearSelectedImageState(item.id);
-      updateImagePreviewPreservingScroll();
-      if (status) setStatus(status, t("Figures cleared"), "ready");
-    });
-  }
-
-  if (filePreviewMeta) {
-    filePreviewMeta.addEventListener("click", (e: Event) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (!item) return;
-      const selectedFiles = selectedFileAttachmentCache.get(item.id) || [];
-      if (!selectedFiles.length) return;
-      const expanded = selectedFilePreviewExpandedCache.get(item.id) === true;
-      const nextExpanded = !expanded;
-      selectedFilePreviewExpandedCache.set(item.id, nextExpanded);
-      if (nextExpanded) {
-        const textContextKey = getTextContextConversationKey();
-        if (textContextKey) {
-          setSelectedTextExpandedIndex(textContextKey, null);
-        }
-        selectedImagePreviewExpandedCache.set(item.id, false);
-        selectedPaperPreviewExpandedCache.set(item.id, false);
-      }
-      updatePaperPreviewPreservingScroll();
-      updateSelectedTextPreviewPreservingScroll();
-      updateImagePreviewPreservingScroll();
-      updateFilePreviewPreservingScroll();
-    });
-  }
-
-  if (filePreviewClear) {
-    filePreviewClear.addEventListener("click", (e: Event) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (!item) return;
-      const selectedFiles = selectedFileAttachmentCache.get(item.id) || [];
-      for (const entry of selectedFiles) {
-        if (!entry?.storedPath) continue;
-        if (entry.contentHash || isManagedBlobPath(entry.storedPath)) continue;
-        void removeAttachmentFile(entry.storedPath).catch((err) => {
-          ztoolkit.log("LLM: Failed to remove cleared attachment file", err);
+  // The side chat and a torn-off window never capture Zotero's "Add as
+  // context": that action always goes to the one standalone window (or a
+  // sidebar panel).
+  const unregisterContextSurfaceActions =
+    isSidePanel || isTornSurface(selectionSurface())
+      ? () => undefined
+      : registerContextSurfaceActionTarget(body, {
+          surfaceKind: isStandalonePanel ? "standalone" : "embedded",
+          addItemsAsDefaultContext: addItemsAsDefaultContextForPanel,
+          afterItemsAsDefaultContextAdded: (result) => {
+            if (!isStandalonePanel || !result.changed) return;
+            flushPanelStateRefreshNow();
+            hooks?.onDefaultContextRendered?.();
+          },
+          prepareItemsAsDefaultContextTarget: isStandalonePanel
+            ? hooks?.prepareItemsAsDefaultContextTarget
+            : async () => {
+                if (isWebChatMode()) return false;
+                const lease = capturePanelOperationLease(body);
+                const libraryID = getCurrentLibraryID();
+                if (!lease || !libraryID) return false;
+                const summary = await conversationRepository.createCatalogEntry(
+                  {
+                    system: getConversationSystem(),
+                    kind: "global",
+                    libraryID,
+                  },
+                );
+                if (!summary || !isPanelOperationLeaseCurrent(lease))
+                  return false;
+                return switchGlobalConversation(summary.conversationKey);
+              },
         });
-      }
-      clearSelectedFileState(item.id);
-      updateFilePreviewPreservingScroll();
-      scheduleAttachmentGc();
-      if (status) setStatus(status, t("Files cleared"), "ready");
-    });
-  }
 
-  if (filePreviewList) {
-    filePreviewList.addEventListener("contextmenu", (e: Event) => {
-      if (!item) return;
-      const target = e.target as Element | null;
-      if (!target) return;
-      const row = target.closest(
-        ".llm-file-context-item",
-      ) as HTMLDivElement | null;
-      if (!row || !filePreviewList.contains(row)) return;
-      const index = Number.parseInt(row.dataset.fileContextIndex || "", 10);
-      const selectedFiles = selectedFileAttachmentCache.get(item.id) || [];
-      if (
-        !Number.isFinite(index) ||
-        index < 0 ||
-        index >= selectedFiles.length
-      ) {
-        return;
-      }
-      const targetFile = selectedFiles[index];
-      if (!targetFile) return;
-      e.preventDefault();
-      e.stopPropagation();
-      const nextPinned = togglePinnedFile(pinnedFileKeys, item.id, targetFile);
-      updateFilePreviewPreservingScroll();
-      if (status) {
-        setStatus(
-          status,
-          nextPinned ? t("File pinned for next sends") : t("File unpinned"),
-          "ready",
-        );
-      }
-    });
-  }
-
-  if (previewStrip) {
-    previewStrip.addEventListener("contextmenu", (e: Event) => {
-      if (!item) return;
-      const target = e.target as Element | null;
-      if (!target) return;
-      const thumbItem = target.closest(
-        ".llm-preview-item",
-      ) as HTMLDivElement | null;
-      if (!thumbItem || !previewStrip.contains(thumbItem)) return;
-      const index = Number.parseInt(
-        thumbItem.dataset.imageContextIndex || "",
-        10,
-      );
-      const selectedImages = selectedImageCache.get(item.id) || [];
-      if (
-        !Number.isFinite(index) ||
-        index < 0 ||
-        index >= selectedImages.length
-      ) {
-        return;
-      }
-      const targetImage = selectedImages[index];
-      if (!targetImage) return;
-      e.preventDefault();
-      e.stopPropagation();
-      const nextPinned = togglePinnedImage(
-        pinnedImageKeys,
-        item.id,
-        targetImage,
-      );
-      updateImagePreviewPreservingScroll();
-      if (status) {
-        setStatus(
-          status,
-          nextPinned ? t("Image pinned for next sends") : t("Image unpinned"),
-          "ready",
-        );
-      }
-    });
-  }
-
-  if (paperPreview) {
-    paperPreview.addEventListener("click", (e: Event) => {
-      if (!item) return;
-      const target = e.target as Element | null;
-      if (!target) return;
-
-      // Other/figure ref chip removal
-      const otherClearBtn = target.closest(
-        ".llm-other-ref-clear",
-      ) as HTMLButtonElement | null;
-      if (otherClearBtn) {
-        e.preventDefault();
-        e.stopPropagation();
-        const index = Number.parseInt(
-          otherClearBtn.dataset.otherRefIndex || "",
-          10,
-        );
-        const others = selectedOtherRefContextCache.get(item.id) || [];
-        if (Number.isFinite(index) && index >= 0 && index < others.length) {
-          const next = others.filter((_, i) => i !== index);
-          if (next.length) {
-            selectedOtherRefContextCache.set(item.id, next);
-          } else {
-            selectedOtherRefContextCache.delete(item.id);
-          }
-          updatePaperPreviewPreservingScroll();
-          if (status)
-            setStatus(status, `File context removed (${next.length})`, "ready");
-        }
-        return;
-      }
-
-      // Paper chip removal
-      const clearBtn = target.closest(
-        ".llm-paper-context-clear",
-      ) as HTMLButtonElement | null;
-      if (!clearBtn) return;
-      e.preventDefault();
-      e.stopPropagation();
-      const index = Number.parseInt(
-        clearBtn.dataset.paperContextIndex || "",
-        10,
-      );
-      const selectedPapers = normalizePaperContextEntries(
-        selectedPaperContextCache.get(item.id) || [],
-      );
-      if (
-        !Number.isFinite(index) ||
-        index < 0 ||
-        index >= selectedPapers.length
-      ) {
-        return;
-      }
-      const removedPaper = selectedPapers[index];
-      if (removedPaper) {
-        paperContextModeOverrides.delete(
-          `${item.id}:${buildPaperKey(removedPaper)}`,
-        );
-      }
-      const nextPapers = selectedPapers.filter((_, i) => i !== index);
-      if (nextPapers.length) {
-        selectedPaperContextCache.set(item.id, nextPapers);
-      } else {
-        clearSelectedPaperState(item.id);
-      }
-      updatePaperPreviewPreservingScroll();
-      if (status) {
-        setStatus(
-          status,
-          `Paper context removed (${nextPapers.length})`,
-          "ready",
-        );
-      }
-      return;
-    });
-    paperPreview.addEventListener("contextmenu", (e: Event) => {
-      if (!item) return;
-      const target = e.target as Element | null;
-      if (!target) return;
-      const paperChip = target.closest(
-        ".llm-paper-context-chip",
-      ) as HTMLDivElement | null;
-      if (!paperChip || !paperPreview.contains(paperChip)) return;
-      if (target.closest(".llm-paper-context-clear")) return;
-      const paperContext = resolvePaperContextFromChipElement(paperChip);
-      if (!paperContext) return;
-      e.preventDefault();
-      e.stopPropagation();
-      // PDF mode sends binary — retrieval/full toggle does not apply (except webchat)
-      const contentSource = resolvePaperContentSourceMode(
-        item.id,
-        paperContext,
-      );
-      if (contentSource === "pdf" && !isWebChatMode()) {
-        if (status) {
-          setStatus(
-            status,
-            t(
-              "PDF mode always sends the full file. Switch to TXT/MD for retrieval mode.",
-            ),
-            "warning",
-          );
-        }
-        return;
-      }
-      const currentMode = resolvePaperContextNextSendMode(
-        item.id,
-        paperContext,
-      );
-      const nextMode = isPaperContextFullTextMode(currentMode)
-        ? "retrieval"
-        : "full-sticky";
-      setPaperModeOverride(item.id, paperContext, nextMode);
-      const nextIsFullText = isPaperContextFullTextMode(nextMode);
-      paperChip.dataset.fullText = nextIsFullText ? "true" : "false";
-      paperChip.classList.toggle("llm-paper-context-chip-full", nextIsFullText);
-      // [webchat] Also toggle the PDF class so the chip visually greys out
-      if (contentSource === "pdf") {
-        paperChip.classList.toggle(
-          "llm-paper-context-chip-pdf",
-          nextIsFullText,
-        );
-      }
-      if (status) {
-        if (isWebChatMode() && contentSource === "pdf") {
-          setStatus(
-            status,
-            nextIsFullText
-              ? t(
-                  "WebChat only requires uploading PDF once per session. If already uploaded, no need to send again.",
-                )
-              : t("Next query will not attach PDF."),
-            "ready",
-          );
-        } else {
-          const sourceTag =
-            contentSource === "mineru" ? ` ${t("(MinerU)")}` : "";
-          setStatus(
-            status,
-            nextMode === "full-sticky"
-              ? `${t("Paper set to always send full text.")}${sourceTag}`
-              : `${t("Paper set to retrieval mode.")}${sourceTag}`,
-            "ready",
-          );
-        }
-      }
-    });
-    paperPreview.addEventListener("click", (e: Event) => {
-      const target = e.target as Element | null;
-      if (!target) return;
-      if (target.closest(".llm-paper-context-clear")) return;
-
-      // Clicking the paper card (inside the expanded area) navigates to the paper
-      const cardRow = target.closest(
-        ".llm-paper-chip-menu-row",
-      ) as HTMLButtonElement | null;
-      if (cardRow) {
-        const paperChipForCard = cardRow.closest(
-          ".llm-paper-context-chip",
-        ) as HTMLDivElement | null;
-        if (!paperChipForCard || !paperPreview.contains(paperChipForCard))
-          return;
-        e.preventDefault();
-        e.stopPropagation();
-        const paperContextForCard =
-          resolvePaperContextFromChipElement(paperChipForCard);
-        if (!paperContextForCard) return;
-        void focusPaperContextInActiveTab(paperContextForCard)
-          .then((focused) => {
-            if (!focused && status) {
-              setStatus(status, t("Could not focus this paper"), "error");
-            }
-          })
-          .catch((err) => {
-            ztoolkit.log("LLM: Failed to focus paper context from card", err);
-            if (status) {
-              setStatus(status, t("Could not focus this paper"), "error");
-            }
-          });
-        return;
-      }
-
-      // Clicking the chip header: Cmd/Ctrl+click jumps to paper, plain click toggles content source mode
-      const paperChip = target.closest(
-        ".llm-paper-context-chip",
-      ) as HTMLDivElement | null;
-      if (!paperChip || !paperPreview.contains(paperChip)) return;
-      e.preventDefault();
-      e.stopPropagation();
-      if (!item) return;
-      const paperContext = resolvePaperContextFromChipElement(paperChip);
-      if (!paperContext) return;
-      const mouse = e as MouseEvent;
-      if (mouse.metaKey || mouse.ctrlKey) {
-        // Open the PDF attachment in a reader tab
-        void (async () => {
-          try {
-            const tabs = (
-              Zotero as unknown as {
-                Tabs?: {
-                  getTabIDByItemID?: (itemID: number) => string;
-                  select?: (id: string) => void;
-                };
-              }
-            ).Tabs;
-            // If already open in a tab, just switch to it
-            const existingTabId = tabs?.getTabIDByItemID?.(
-              paperContext.contextItemId,
-            );
-            if (existingTabId && typeof tabs?.select === "function") {
-              tabs.select(existingTabId);
-              return;
-            }
-            // Otherwise open a new reader tab
-            const readerApi = Zotero.Reader as
-              | { open?: (itemID: number) => Promise<unknown> }
-              | undefined;
-            if (typeof readerApi?.open === "function") {
-              await readerApi.open(paperContext.contextItemId);
-            } else if (status) {
-              setStatus(status, t("Could not open PDF"), "error");
-            }
-          } catch (err) {
-            ztoolkit.log("LLM: Failed to open PDF from chip", err);
-            if (status) setStatus(status, t("Could not open PDF"), "error");
-          }
-        })();
-        return;
-      }
-      // [webchat] Content source is always PDF — no cycling
-      if (isWebChatMode()) {
-        if (status) {
-          setStatus(
-            status,
-            t("WebChat mode always uses PDF. Right-click to toggle send/skip."),
-            "ready",
-          );
-        }
-        return;
-      }
-      const currentSource = resolvePaperContentSourceMode(
-        item.id,
-        paperContext,
-      );
-      const mineruAvailable = isPaperContextMineru(paperContext);
-      const nextSource = getNextContentSourceMode(
-        currentSource,
-        mineruAvailable,
-      );
-      // Block PDF mode for models that don't support it (e.g., Copilot)
-      if (nextSource === "pdf") {
-        const selectedProfile = getSelectedProfile();
-        const modelName = (
-          selectedProfile?.model ||
-          getSelectedModelInfo().currentModel ||
-          ""
-        ).trim();
-        const pdfSupport = getModelPdfSupport(
-          modelName,
-          selectedProfile?.providerProtocol,
-          selectedProfile?.authMode,
-          selectedProfile?.apiBase,
-        );
-        if (pdfSupport === "none") {
-          if (status) {
-            setStatus(
-              status,
-              t(
-                "PDF mode is not available for this model. Use Text or MD mode.",
-              ),
-              "error",
-            );
-          }
-          return;
-        }
-        // Block non-qwen-long Qwen models (only qwen-long supports PDF upload on DashScope)
-        if (pdfSupport === "upload") {
-          const isQwen = (selectedProfile?.apiBase || "")
-            .toLowerCase()
-            .includes("dashscope");
-          const isQwenLong = /^qwen-long(?:[.-]|$)/i.test(modelName);
-          if (isQwen && !isQwenLong) {
-            if (status) {
-              setStatus(
-                status,
-                t(
-                  "Only qwen-long supports PDF upload on DashScope. Use Text or MD mode.",
-                ),
-                "error",
-              );
-            }
-            return;
-          }
-        }
-      }
-      setPaperContentSourceOverride(item.id, paperContext, nextSource);
-      updatePaperPreviewPreservingScroll();
-      if (status) {
-        const modeLabel =
-          nextSource === "text"
-            ? "Text"
-            : nextSource === "mineru"
-              ? "MinerU"
-              : "PDF";
-        if (nextSource === "pdf") {
-          setStatus(
-            status,
-            `${t("Content source:")} ${modeLabel}. ${t("Full file will be sent. Right-click retrieval is not available.")}`,
-            "ready",
-          );
-        } else {
-          setStatus(status, `${t("Content source:")} ${modeLabel}`, "ready");
-        }
-      }
-    });
-  }
-
-  const resolveSelectedContextTargetItemId = (
-    selectedContext: SelectedTextContext,
-  ): number | null => {
-    const explicitContextItemId = Number(selectedContext.contextItemId);
-    if (Number.isFinite(explicitContextItemId) && explicitContextItemId > 0) {
-      return Math.floor(explicitContextItemId);
-    }
-
-    const paperContextItemId = Number(
-      selectedContext.paperContext?.contextItemId,
-    );
-    if (Number.isFinite(paperContextItemId) && paperContextItemId > 0) {
-      return Math.floor(paperContextItemId);
-    }
-
-    const activeContextItem = getActiveContextAttachmentFromTabs();
-    const activeContextItemId = Number(activeContextItem?.id || 0);
-    if (Number.isFinite(activeContextItemId) && activeContextItemId > 0) {
-      return Math.floor(activeContextItemId);
-    }
-
-    const currentPanelItemId = Number(
-      item?.isAttachment?.() && item.attachmentContentType === "application/pdf"
-        ? item.id
-        : 0,
-    );
-    if (Number.isFinite(currentPanelItemId) && currentPanelItemId > 0) {
-      return Math.floor(currentPanelItemId);
-    }
-
-    const basePaper = resolveCurrentPaperBaseItem();
-    if (!basePaper) return null;
-    const attachments = basePaper.getAttachments?.() || [];
-    for (const attachmentId of attachments) {
-      const attachment = Zotero.Items.get(attachmentId) || null;
-      if (attachment?.attachmentContentType === "application/pdf") {
-        return attachment.id;
-      }
-    }
-    return null;
-  };
-
-  const navigateSelectedTextContextToPage = async (
-    selectedContext: SelectedTextContext,
-  ): Promise<boolean> => {
-    const rawPageIndex = Number(selectedContext.pageIndex);
-    if (!Number.isFinite(rawPageIndex) || rawPageIndex < 0) return false;
-    const pageIndex = Math.floor(rawPageIndex);
-    const pageLabel = selectedContext.pageLabel || `${pageIndex + 1}`;
-    const targetItemId = resolveSelectedContextTargetItemId(selectedContext);
-    if (!targetItemId) return false;
-
-    const location = {
-      pageIndex,
-      pageLabel,
-    };
-    const activeReader = getActiveReaderForSelectedTab();
-    const activeReaderItemId = Number(
-      activeReader?._item?.id || activeReader?.itemID || 0,
-    );
+  const cancelActiveAgentAction = (options?: {
+    requireVisibleReviewCard?: boolean;
+  }): boolean => {
     if (
-      Number.isFinite(activeReaderItemId) &&
-      activeReaderItemId === targetItemId &&
-      typeof activeReader?.navigate === "function"
+      !item ||
+      !requireCurrentPanelOwnership(body, item, "cancel-active-request")
     ) {
-      await activeReader.navigate(location);
-      if (selectedContext.text) {
-        try {
-          await scrollToExactQuoteInReader(activeReader, selectedContext.text);
-        } catch {
-          await flashPageInLivePdfReader(activeReader, pageIndex);
-        }
-      } else {
-        await flashPageInLivePdfReader(activeReader, pageIndex);
-      }
-      return true;
+      return false;
     }
-
-    const readerApi = Zotero.Reader as
-      | {
-          open?: (
-            itemID: number,
-            location?: _ZoteroTypes.Reader.Location,
-          ) => Promise<void | _ZoteroTypes.ReaderInstance>;
-        }
-      | undefined;
-    if (typeof readerApi?.open === "function") {
-      const openedReader = await readerApi.open(targetItemId, location);
-      const nextReader =
-        openedReader ||
-        ((
-          Zotero.Reader as
-            | {
-                getByTabID?: (
-                  tabID: string | number,
-                ) => _ZoteroTypes.ReaderInstance;
-              }
-            | undefined
-        )?.getByTabID &&
-          (() => {
-            const tabs = (
-              Zotero as unknown as {
-                Tabs?: { selectedID?: string | number | null };
-              }
-            ).Tabs;
-            const selectedTabId = tabs?.selectedID;
-            return selectedTabId !== undefined && selectedTabId !== null
-              ? Zotero.Reader.getByTabID?.(`${selectedTabId}`) || null
-              : null;
-          })()) ||
-        getActiveReaderForSelectedTab();
-      if (nextReader) {
-        if (selectedContext.text) {
-          try {
-            await scrollToExactQuoteInReader(nextReader, selectedContext.text);
-          } catch {
-            await flashPageInLivePdfReader(nextReader, pageIndex);
-          }
-        } else {
-          await flashPageInLivePdfReader(nextReader, pageIndex);
-        }
-      }
-      return true;
-    }
-
-    const pane = Zotero.getActiveZoteroPane?.() as
-      | {
-          viewPDF?: (
-            itemID: number,
-            location: _ZoteroTypes.Reader.Location,
-          ) => Promise<void>;
-        }
-      | undefined;
-    if (typeof pane?.viewPDF === "function") {
-      await pane.viewPDF(targetItemId, location);
-      const nextReader = getActiveReaderForSelectedTab();
-      if (nextReader) {
-        if (selectedContext.text) {
-          try {
-            await scrollToExactQuoteInReader(nextReader, selectedContext.text);
-          } catch {
-            await flashPageInLivePdfReader(nextReader, pageIndex);
-          }
-        } else {
-          await flashPageInLivePdfReader(nextReader, pageIndex);
-        }
-      }
-      return true;
-    }
-
-    return false;
-  };
-
-  if (selectedContextList) {
-    selectedContextList.addEventListener("click", (e: Event) => {
-      if (!item) return;
-      const target = e.target as Element | null;
-      if (!target) return;
-
-      const clearBtn = target.closest(
-        ".llm-selected-context-clear",
-      ) as HTMLButtonElement | null;
-      if (clearBtn) {
-        e.preventDefault();
-        e.stopPropagation();
-        const textContextKey = getTextContextConversationKey();
-        if (!textContextKey) return;
-        const index = Number.parseInt(clearBtn.dataset.contextIndex || "", 10);
-        const selectedContexts = getSelectedTextContextEntries(textContextKey);
-        if (
-          !Number.isFinite(index) ||
-          index < 0 ||
-          index >= selectedContexts.length
-        ) {
-          return;
-        }
-        removePinnedSelectedText(
-          pinnedSelectedTextKeys,
-          textContextKey,
-          selectedContexts[index],
-        );
-        const nextContexts = selectedContexts.filter((_, i) => i !== index);
-        setSelectedTextContextEntries(textContextKey, nextContexts);
-        setSelectedTextExpandedIndex(textContextKey, null);
-        updateSelectedTextPreviewPreservingScroll();
-        if (status) setStatus(status, t("Selected text removed"), "ready");
-        return;
-      }
-
-      const metaBtn = target.closest(
-        ".llm-selected-context-meta",
-      ) as HTMLButtonElement | null;
-      if (!metaBtn) return;
-      e.preventDefault();
-      e.stopPropagation();
-      const textContextKey = getTextContextConversationKey();
-      if (!textContextKey) return;
-      const index = Number.parseInt(metaBtn.dataset.contextIndex || "", 10);
-      const selectedContexts = getSelectedTextContextEntries(textContextKey);
-      if (
-        !Number.isFinite(index) ||
-        index < 0 ||
-        index >= selectedContexts.length
-      )
-        return;
-      const targetContext = selectedContexts[index];
-      const isJumpablePdfContext =
-        targetContext?.source === "pdf" &&
-        Number.isFinite(targetContext.pageIndex) &&
-        (targetContext.pageIndex as number) >= 0;
-      if (isJumpablePdfContext) {
-        void navigateSelectedTextContextToPage(targetContext)
-          .then((navigated) => {
-            if (!status) return;
-            if (navigated) {
-              setStatus(
-                status,
-                `Jumped to ${formatSelectedTextContextPageLabel(targetContext) || "page"}`,
-                "ready",
-              );
-              return;
-            }
-            setStatus(
-              status,
-              "Could not open the page for this text context",
-              "error",
-            );
-          })
-          .catch((error) => {
-            ztoolkit.log(
-              "LLM: Failed to navigate selected text context",
-              error,
-            );
-            if (status) {
-              setStatus(
-                status,
-                "Could not open the page for this text context",
-                "error",
-              );
-            }
-          });
-        return;
-      }
-      const expandedIndex = getSelectedTextExpandedIndex(
-        textContextKey,
-        selectedContexts.length,
-      );
-      const nextExpandedIndex = expandedIndex === index ? null : index;
-      setSelectedTextExpandedIndex(textContextKey, nextExpandedIndex);
-      if (nextExpandedIndex !== null) {
-        selectedImagePreviewExpandedCache.set(item.id, false);
-        selectedPaperPreviewExpandedCache.set(item.id, false);
-        selectedFilePreviewExpandedCache.set(item.id, false);
-      }
-      updatePaperPreviewPreservingScroll();
-      updateFilePreviewPreservingScroll();
-      updateImagePreviewPreservingScroll();
-      updateSelectedTextPreviewPreservingScroll();
-    });
-    selectedContextList.addEventListener("contextmenu", (e: Event) => {
-      if (!item) return;
-      const target = e.target as Element | null;
-      if (!target) return;
-      const selectedContext = target.closest(
-        ".llm-selected-context",
-      ) as HTMLDivElement | null;
-      if (!selectedContext || !selectedContextList.contains(selectedContext)) {
-        return;
-      }
-      const textContextKey = getTextContextConversationKey();
-      if (!textContextKey) return;
-      const index = Number.parseInt(
-        selectedContext.dataset.contextIndex || "",
-        10,
-      );
-      const selectedContexts = getSelectedTextContextEntries(textContextKey);
-      if (
-        !Number.isFinite(index) ||
-        index < 0 ||
-        index >= selectedContexts.length
-      ) {
-        return;
-      }
-      e.preventDefault();
-      e.stopPropagation();
-      const nextPinned = togglePinnedSelectedText(
-        pinnedSelectedTextKeys,
-        textContextKey,
-        selectedContexts[index],
-      );
-      updateSelectedTextPreviewPreservingScroll();
-      if (status) {
-        setStatus(
-          status,
-          nextPinned
-            ? t("Text context pinned for next sends")
-            : t("Text context unpinned"),
-          "ready",
-        );
-      }
-    });
-  }
-
-  const bodyWithPinnedDismiss = body as Element & {
-    __llmPinnedContextDismissHandler?: (event: MouseEvent) => void;
-  };
-  if (bodyWithPinnedDismiss.__llmPinnedContextDismissHandler) {
-    body.removeEventListener(
-      "mousedown",
-      bodyWithPinnedDismiss.__llmPinnedContextDismissHandler,
-      true,
-    );
-  }
-  const dismissPinnedContextPanels = (e: MouseEvent) => {
-    if (e.button !== 0) return;
-    if (!item) return;
-    const target = e.target as Node | null;
-    const clickedInsideTextPanel = Boolean(
-      selectedContextList && target && selectedContextList.contains(target),
-    );
-    const clickedInsideFigurePanel = Boolean(
-      imagePreview && target && imagePreview.contains(target),
-    );
-    const clickedInsideFilePanel = Boolean(
-      filePreview && target && filePreview.contains(target),
-    );
-    const clickedInsidePaperPanel = Boolean(
-      paperPreview && target && paperPreview.contains(target),
+    const cancelledReviewRequestIds = cancelVisiblePendingConfirmationCards(
+      chatBox || body,
+      (requestId, resolution) =>
+        getAgentApi().resolveConfirmation(requestId, resolution),
     );
     if (
-      clickedInsideTextPanel ||
-      clickedInsideFigurePanel ||
-      clickedInsideFilePanel ||
-      clickedInsidePaperPanel
-    )
-      return;
-
-    const textContextKey = getTextContextConversationKey();
-    if (!textContextKey) return;
-    const textPinned =
-      getSelectedTextExpandedIndex(
-        textContextKey,
-        getSelectedTextContextEntries(textContextKey).length,
-      ) >= 0;
-    const figurePinned =
-      selectedImagePreviewExpandedCache.get(item.id) === true;
-    const paperPinned =
-      typeof selectedPaperPreviewExpandedCache.get(item.id) === "number";
-    const filePinned = selectedFilePreviewExpandedCache.get(item.id) === true;
-    if (!textPinned && !figurePinned && !paperPinned && !filePinned) return;
-
-    setSelectedTextExpandedIndex(textContextKey, null);
-    selectedImagePreviewExpandedCache.set(item.id, false);
-    selectedPaperPreviewExpandedCache.set(item.id, false);
-    selectedFilePreviewExpandedCache.set(item.id, false);
-    updatePaperPreviewPreservingScroll();
-    updateFilePreviewPreservingScroll();
-    updateSelectedTextPreviewPreservingScroll();
-    updateImagePreviewPreservingScroll();
+      options?.requireVisibleReviewCard &&
+      !cancelledReviewRequestIds.length
+    ) {
+      return false;
+    }
+    syncHasActionCardAttr();
+    const cancelConvKey = item ? getConversationKey(item) : null;
+    if (cancelConvKey !== null) {
+      const ctrl = getAbortController(cancelConvKey);
+      if (ctrl) ctrl.abort();
+    }
+    // [webchat] Tell the browser extension to stop ChatGPT generation
+    if (isWebChatMode()) {
+      try {
+        const { relayRequestStop } = require("../../webchat/relayServer");
+        relayRequestStop();
+      } catch {
+        /* relay may not be loaded */
+      }
+    }
+    if (cancelConvKey !== null) {
+      const pendingRequestId = getPendingRequestId(cancelConvKey);
+      if (pendingRequestId > 0) {
+        setCancelledRequestId(cancelConvKey, pendingRequestId);
+      }
+      // Force-release the claim so Cancel always restores a sendable
+      // conversation, even when the in-flight call ignores the abort signal
+      // and never settles. The cancelled-id fence above keeps the zombie
+      // request from dispatching, and its own finally's id-fenced
+      // finishRequest no-ops once the claim is gone.
+      clearPendingRequestIdAndSync(cancelConvKey, body, item);
+      scheduleQueuedFollowUpDrainForThread(getQueuedFollowUpThreadKey());
+    }
+    if (status) setStatus(status, t("Cancelled"), "ready");
+    // Immediately mark the last assistant message as not streaming so any
+    // queued refresh won't bring back the loading dots.
+    if (item) {
+      const key = getConversationKey(item);
+      const history = chatHistory.get(key);
+      if (history) {
+        for (let i = history.length - 1; i >= 0; i--) {
+          if (history[i].role === "assistant" && history[i].streaming) {
+            history[i].streaming = false;
+            if (!history[i].text) history[i].text = "[Cancelled]";
+            break;
+          }
+        }
+      }
+    }
+    body.querySelectorAll(".llm-typing").forEach((el: Element) => el.remove());
+    return true;
   };
-  body.addEventListener("mousedown", dismissPinnedContextPanels, true);
-  bodyWithPinnedDismiss.__llmPinnedContextDismissHandler =
-    dismissPinnedContextPanels;
 
   // Cancel button
   if (cancelBtn) {
     cancelBtn.addEventListener("click", (e: Event) => {
       e.preventDefault();
       e.stopPropagation();
-      const cancelConvKey = item ? getConversationKey(item) : null;
-      if (cancelConvKey !== null) {
-        const ctrl = getAbortController(cancelConvKey);
-        if (ctrl) ctrl.abort();
-      }
-      // [webchat] Tell the browser extension to stop ChatGPT generation
-      if (isWebChatMode()) {
-        try {
-          const { relayRequestStop } = require("../../webchat/relayServer");
-          relayRequestStop();
-        } catch {
-          /* relay may not be loaded */
-        }
-      }
-      if (cancelConvKey !== null) {
-        setCancelledRequestId(
-          cancelConvKey,
-          getPendingRequestId(cancelConvKey),
-        );
-        setPendingRequestId(cancelConvKey, 0);
-      }
-      if (status) setStatus(status, t("Cancelled"), "ready");
-      // Immediately mark the last assistant message as not streaming so any
-      // queued refresh won't bring back the loading dots.
-      if (item) {
-        const key = getConversationKey(item);
-        const history = chatHistory.get(key);
-        if (history) {
-          for (let i = history.length - 1; i >= 0; i--) {
-            if (history[i].role === "assistant") {
-              history[i].streaming = false;
-              if (!history[i].text) history[i].text = "[Cancelled]";
-              break;
-            }
-          }
-        }
-      }
-      body
-        .querySelectorAll(".llm-typing")
-        .forEach((el: Element) => el.remove());
-      // Re-enable UI for the cancelled conversation
-      if (inputBox) inputBox.disabled = false;
-      if (sendBtn) {
-        sendBtn.style.display = "";
-        sendBtn.disabled = false;
-      }
-      cancelBtn.style.display = "none";
+      cancelActiveAgentAction();
     });
   }
 
-  // Clear button
+  body.addEventListener("keydown", (e: Event) => {
+    const ke = e as KeyboardEvent;
+    if (ke.key !== "Escape" || ke.defaultPrevented) return;
+    if (!cancelActiveAgentAction({ requireVisibleReviewCard: true })) return;
+    e.preventDefault();
+    e.stopPropagation();
+  });
+
+  // Delete conversation button
   if (clearBtn) {
     clearBtn.addEventListener("click", (e: Event) => {
       e.preventDefault();
       e.stopPropagation();
       closePaperPicker();
+      closeExportMenu();
       closePromptMenu();
       closeHistoryNewMenu();
       closeHistoryMenu();
+      activeEditSession = null;
+      if (cancelActiveAgentAction({ requireVisibleReviewCard: true })) return;
       if (!item) return;
 
       // [webchat] "Exit" button → restore previous model and leave webchat mode
       if (isWebChatMode()) {
-        abortWebChatPreload();
-        // Immediately remove preload overlay for instant visual feedback
-        body.querySelector(".llm-webchat-preload")?.remove();
-        stopWebChatConnectionCheck();
-        clearNextWebChatNewChatIntent();
-        resetWebChatPdfUploadedForCurrentConversation();
-        // Restore previous model, or fall back to first non-webchat model
-        const restoreId =
-          previousNonWebchatModelId ||
-          getAvailableModelEntries().find((e) => e.authMode !== "webchat")
-            ?.entryId ||
-          null;
-        if (restoreId) {
-          setSelectedModelEntryForItem(item.id, restoreId);
-        }
-        previousNonWebchatModelId = null;
-        // Refresh UI back to normal mode
-        updateModelButton();
-        updateReasoningButton();
-        applyWebChatModeUI();
-        // Clear webchat conversation (DB + in-memory) so history doesn't
-        // persist into normal mode and the panel is ready for a fresh start.
-        void clearCurrentConversation();
+        void leaveWebChatMode();
         return;
       }
 
-      void clearCurrentConversation();
+      void historyLifecycleController.queueCurrentConversationDeletion();
     });
   }
+
+  let disconnectObserverCleanup: (() => void) | null = null;
+  const cleanupSetupHandlers = () => {
+    if (setupHandlersCleaned) return;
+    setupHandlersCleaned = true;
+    releaseFontScaleShortcut();
+    releaseFloatingMenuDismiss();
+    // WebChat first, exactly where its undo used to sit: the connection-check
+    // interval and preload token outlive the detached body otherwise.
+    disposeWebChatFeature();
+    disconnectObserverCleanup?.();
+    disconnectObserverCleanup = null;
+    cleanupPrefObservers?.();
+    quotaControl?.dispose();
+    quotaControl = null;
+    disposeFooterPermissionControl?.();
+    disposeFooterPermissionControl = null;
+    runtimeMenuDoc.removeEventListener(
+      "pointerdown",
+      onRuntimeMenuOutsidePointerDown,
+      true,
+    );
+    runtimeMenuDoc.removeEventListener("keydown", onRuntimeMenuEscape, true);
+    cleanupMineruPaperSourceObservers?.();
+    cleanupClaudeFastModeReports?.();
+    cleanupClaudeFastModeReports = null;
+    cleanupModelCapabilitySubscription?.();
+    cleanupModelCapabilitySubscription = null;
+    cleanupModelProviderSync?.();
+    cleanupModelProviderSync = null;
+    disposeHistoryActivity?.();
+    disposeHistoryOriginCard?.();
+    // Before the panel's teardown, which would repaint the button.
+    unbindTaskProgressToggle?.();
+    uninstallChatShellResize?.();
+    disposeTaskProgressPanel(body);
+    disposeConversationTurnNavigator(body);
+    disposeChatRendering(body);
+    cleanupChatScroll();
+    codexDirectController?.dispose();
+    codexDirectController = null;
+    body.removeEventListener(
+      QUOTE_PROVENANCE_REVALIDATION_REQUEST_EVENT,
+      handleQuoteProvenanceRevalidationRequest,
+    );
+    body.removeEventListener(
+      "pointerdown",
+      handleQuoteValidationUserActivity,
+      true,
+    );
+    for (const eventType of ownershipProtectedEventTypes) {
+      body.removeEventListener(eventType, enforcePanelOwnershipForEvent, true);
+    }
+    unregisterQueuedFollowUpBody(registeredQueuedFollowUpThreadKey, body);
+    queuedFollowUpBody.__llmQueuedFollowUpRegisteredThreadKey = null;
+    activeContextPanelStateSync.delete(body);
+    // Rebuilding the root of a still-mounted body must retain its raw paper
+    // identity. A detached body, or one whose window closed, owns no
+    // surviving UI registration.
+    if (!isLivePanelBody(body)) {
+      unregisterContextPanel(body);
+      releaseInlineEdit(body);
+    }
+    releaseMenuTargets(body);
+    unpublishPanelHandle(body, panelHandle);
+    delete (body as any)[SCHEDULE_QUEUED_FOLLOW_UP_DRAIN_PROPERTY];
+    delete (body as any)[SCHEDULE_QUEUED_FOLLOW_UP_THREAD_DRAIN_PROPERTY];
+    delete (body as any).__llmQueueTurnDeletion;
+    delete (body as any).__llmSearchPanelHistory;
+    panelLifecycle.dispose();
+    unregisterContextSurfaceActions();
+    disposePendingDeletionSubscriptionForBody(body);
+    disposeConversationCatalogSubscriptionForBody(body);
+    void releaseClaudeRuntimeForBody(body);
+    if (setupHandlersCleanupByBody.get(body) === cleanupSetupHandlers) {
+      setupHandlersCleanupByBody.delete(body);
+    }
+  };
+  setupHandlersCleanupByBody.set(body, cleanupSetupHandlers);
+  disconnectObserverCleanup = observeElementDisconnected(
+    panelRoot,
+    cleanupSetupHandlers,
+  );
+  panelRoot.dataset.handlersInitialized = thisGen;
 }
