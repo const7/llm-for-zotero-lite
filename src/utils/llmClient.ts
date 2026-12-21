@@ -1,3 +1,5 @@
+import type { ZoteroAttachmentRef } from "../shared/types";
+import { readZoteroAttachment } from "./zoteroAttachment";
 /**
  * LLM API Client
  *
@@ -152,6 +154,7 @@ import {
 // =============================================================================
 
 export type ChatFileAttachment = {
+  zoteroAttachment?: ZoteroAttachmentRef;
   name: string;
   mimeType?: string;
   storedPath?: string;
@@ -939,6 +942,7 @@ function throwIfAborted(signal?: AbortSignal): void {
   }
 }
 
+/** Deduplicate upload candidates while retaining Zotero identity for validation. */
 function normalizeUploadableAttachments(
   attachments: ChatFileAttachment[] | undefined,
 ): ChatFileAttachment[] {
@@ -951,7 +955,7 @@ function normalizeUploadableAttachments(
       typeof attachment.storedPath === "string"
         ? attachment.storedPath.trim()
         : "";
-    if (!storedPath) continue;
+    if (!storedPath && !attachment.zoteroAttachment) continue;
     const name =
       typeof attachment.name === "string" && attachment.name.trim()
         ? attachment.name.trim()
@@ -965,7 +969,9 @@ function normalizeUploadableAttachments(
       /^[a-f0-9]{64}$/i.test(attachment.contentHash.trim())
         ? attachment.contentHash.trim().toLowerCase()
         : undefined;
-    const key = contentHash || storedPath;
+    const key = attachment.zoteroAttachment
+      ? `${attachment.zoteroAttachment.library}:${attachment.zoteroAttachment.key}`
+      : contentHash || storedPath;
     if (seen.has(key)) continue;
     seen.add(key);
     out.push({
@@ -973,6 +979,7 @@ function normalizeUploadableAttachments(
       mimeType,
       storedPath,
       contentHash,
+      zoteroAttachment: attachment.zoteroAttachment,
     });
   }
   return out;
@@ -1029,6 +1036,7 @@ function buildUploadRequest(params: {
   };
 }
 
+/** Validate current native bytes before reusing a server file ID or uploading. */
 async function uploadAttachmentForResponses(params: {
   apiBase: string;
   apiKey: string;
@@ -1037,19 +1045,41 @@ async function uploadAttachmentForResponses(params: {
 }): Promise<string> {
   const filesUrl = resolveEndpoint(params.apiBase, FILES_ENDPOINT);
   const storedPath = (params.attachment.storedPath || "").trim();
-  if (!storedPath) {
+  if (!storedPath && !params.attachment.zoteroAttachment) {
     throw new Error("Attachment stored path is missing");
   }
+  throwIfAborted(params.signal);
+  const resolved = params.attachment.zoteroAttachment
+    ? await readZoteroAttachment(
+        params.attachment.zoteroAttachment,
+        readLocalFileBytes,
+      )
+    : null;
+  // The reader already verified a recorded digest
+  const nativeDigest =
+    params.attachment.zoteroAttachment?.sha256 ??
+    (resolved
+      ? Array.from(
+          new Uint8Array(
+            await crypto.subtle.digest(
+              "SHA-256",
+              new Uint8Array(resolved.bytes),
+            ),
+          ),
+          (part) => part.toString(16).padStart(2, "0"),
+        ).join("")
+      : undefined);
+  throwIfAborted(params.signal);
   const cacheKey = [
     filesUrl,
     params.apiKey,
-    params.attachment.contentHash || storedPath,
+    params.attachment.zoteroAttachment
+      ? `${params.attachment.zoteroAttachment.library}:${params.attachment.zoteroAttachment.key}:${nativeDigest}`
+      : params.attachment.contentHash || storedPath,
   ].join("::");
   const cached = uploadedResponseFileIdCache.get(cacheKey);
   if (cached) return cached;
-
-  throwIfAborted(params.signal);
-  const bytes = await readLocalFileBytes(storedPath);
+  const bytes = resolved?.bytes || (await readLocalFileBytes(storedPath));
   throwIfAborted(params.signal);
 
   const headers: Record<string, string> = {};
@@ -1108,6 +1138,7 @@ async function uploadAttachmentForResponses(params: {
   throw new Error(lastError);
 }
 
+/** Upload current attachments and surface native file failures to the caller. */
 export async function uploadFilesForResponses(params: {
   apiBase: string;
   apiKey: string;
@@ -1131,6 +1162,7 @@ export async function uploadFilesForResponses(params: {
       seen.add(fileId);
       fileIds.push(fileId);
     } catch (err) {
+      if (attachment.zoteroAttachment) throw err;
       appLogger.warn(
         "LLM: Failed to upload attachment to Responses API",
         attachment.name,
@@ -4095,7 +4127,7 @@ async function callNativeProtocol(params: {
     params.attachments?.length
   ) {
     for (const att of params.attachments) {
-      if (!att.storedPath) continue;
+      if (!att.storedPath && !att.zoteroAttachment) continue;
       const mime = att.mimeType || "";
       if (
         mime !== "application/pdf" &&
@@ -4103,9 +4135,13 @@ async function callNativeProtocol(params: {
       )
         continue;
       try {
-        const base64 = await readFileRefAsBase64(att.storedPath);
+        const base64 = await readFileRefAsBase64(
+          att.storedPath || "",
+          att.zoteroAttachment,
+        );
         pdfParts.push({ base64 });
       } catch (err) {
+        if (att.zoteroAttachment) throw err;
         appLogger.warn(
           `LLM: Failed to read PDF attachment for ${protocol}`,
           err,

@@ -264,6 +264,7 @@ function buildScreenshotResourceRecords(
   );
 }
 
+/** Identify managed and native attachments independently of the current file location. */
 function buildAttachmentResourceRecords(
   request: AgentRuntimeRequest,
 ): AgentResourceRecord[] {
@@ -277,13 +278,14 @@ function buildAttachmentResourceRecords(
         normalizeText(attachment.contentHash, 160) ||
         `${index}:${normalizeText(attachment.name, 200)}`;
       const contentHash =
+        attachment.zoteroAttachment?.sha256 ||
         normalizeText(attachment.contentHash, 160) ||
         hashText(
           stableJson({
             name: attachment.name,
             mimeType: attachment.mimeType,
             sizeBytes: attachment.sizeBytes,
-            storedPath: attachment.storedPath,
+            source: attachment.zoteroAttachment || attachment.storedPath,
           }),
         );
       const metadata = [
@@ -304,7 +306,10 @@ function buildAttachmentResourceRecords(
           mimeType: attachment.mimeType,
           sizeBytes: attachment.sizeBytes,
           category: attachment.category,
-          storedPath: attachment.storedPath,
+          source:
+            attachment.zoteroAttachment ||
+            attachment.contentHash ||
+            attachment.storedPath,
           contentHash,
         }),
         line: `- Attachment: ${attachment.name} [${metadata.join(", ")}]`,

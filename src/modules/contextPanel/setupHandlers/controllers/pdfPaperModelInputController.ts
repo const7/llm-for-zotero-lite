@@ -100,6 +100,7 @@ function fail(
   return { ok: false, pdfSupport };
 }
 
+/** Prepare PDF model inputs and surface failures before dispatching a turn. */
 export async function resolvePdfModeModelInputs(params: {
   deps: PdfPaperModelInputDeps;
   paperContexts: PaperContextRef[];
@@ -172,8 +173,18 @@ export async function resolvePdfModeModelInputs(params: {
   }
 
   if (hasProviderProcessedPdfs) {
-    displayPdfPaperAttachments =
-      await deps.resolvePdfPaperAttachments(paperContexts);
+    try {
+      displayPdfPaperAttachments =
+        await deps.resolvePdfPaperAttachments(paperContexts);
+    } catch (error) {
+      return fail(
+        deps,
+        pdfSupport,
+        error instanceof Error && error.message.trim()
+          ? error.message
+          : "Could not resolve the selected paper PDF attachment.",
+      );
+    }
     if (displayPdfPaperAttachments.length !== paperContexts.length) {
       return fail(
         deps,

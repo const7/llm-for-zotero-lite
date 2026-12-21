@@ -1,3 +1,4 @@
+import type { ZoteroAttachmentRef } from "../shared/types";
 /**
  * Model-aware input-token capping helpers.
  *
@@ -40,6 +41,7 @@ type FilePart = {
     mimeType?: string;
     storedPath?: string;
     contentHash?: string;
+    zoteroAttachment?: ZoteroAttachmentRef;
   };
 };
 

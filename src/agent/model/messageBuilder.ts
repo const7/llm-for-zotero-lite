@@ -228,8 +228,8 @@ function buildFullUserMessage(
   const pdfAttachments = (request.attachments || []).filter(
     (a) =>
       a.category === "pdf" &&
-      typeof a.storedPath === "string" &&
-      a.storedPath.trim(),
+      (a.zoteroAttachment ||
+        (typeof a.storedPath === "string" && a.storedPath.trim())),
   );
   const nonPdfAttachments = (request.attachments || []).filter(
     (a) => a.category !== "pdf",
@@ -275,8 +275,9 @@ function buildFullUserMessage(
           file_ref: {
             name: a.name,
             mimeType: a.mimeType || "application/pdf",
-            storedPath: a.storedPath as string,
+            storedPath: a.storedPath,
             contentHash: a.contentHash,
+            zoteroAttachment: a.zoteroAttachment,
           },
         }))
       : [];
@@ -350,6 +351,7 @@ export type RenderedAgentPromptEnvelope = Readonly<{
   inventory: AgentPromptInventoryState;
 }>;
 
+/** Copy a model content part with its verified Zotero attachment identity. */
 function cloneContentPart(part: AgentModelContentPart): AgentModelContentPart {
   if (part.type === "text") {
     return { type: "text", text: part.text };
@@ -370,6 +372,7 @@ function cloneContentPart(part: AgentModelContentPart): AgentModelContentPart {
       mimeType: part.file_ref.mimeType,
       storedPath: part.file_ref.storedPath,
       contentHash: part.file_ref.contentHash,
+      zoteroAttachment: part.file_ref.zoteroAttachment,
     },
   };
 }

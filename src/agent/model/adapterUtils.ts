@@ -67,7 +67,10 @@ export async function resolveContentParts(
     }
     // file_ref
     if (part.file_ref.mimeType === "application/pdf") {
-      const base64 = await readFileRefAsBase64(part.file_ref.storedPath);
+      const base64 = await readFileRefAsBase64(
+        part.file_ref.storedPath || "",
+        part.file_ref.zoteroAttachment,
+      );
       parts.push({ type: "pdf", base64, filename: part.file_ref.name });
     } else {
       parts.push({ type: "file_placeholder", name: part.file_ref.name });

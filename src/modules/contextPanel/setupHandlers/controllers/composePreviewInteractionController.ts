@@ -137,6 +137,7 @@ export function attachComposePreviewInteractionController(
     const selectedFiles = composeContextStore.files.list(itemId);
     for (const entry of selectedFiles) {
       if (!entry?.storedPath) continue;
+      if (entry.zoteroAttachment) continue;
       if (entry.contentHash || isManagedBlobPath(entry.storedPath)) continue;
       void removeAttachmentFile(entry.storedPath).catch((error) => {
         deps.logError("LLM: Failed to remove cleared attachment file", error);

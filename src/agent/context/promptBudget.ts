@@ -140,6 +140,7 @@ function cloneContentPart(part: AgentModelContentPart): AgentModelContentPart {
       mimeType: part.file_ref.mimeType,
       storedPath: part.file_ref.storedPath,
       contentHash: part.file_ref.contentHash,
+      zoteroAttachment: part.file_ref.zoteroAttachment,
     },
   };
 }
