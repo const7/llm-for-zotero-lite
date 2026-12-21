@@ -1,4 +1,4 @@
-> **LLM for Zotero Lite** · 这是采用独立 SQLite 存储的完整功能 fork。安装前请阅读 [Lite 安装、1.2 历史转换与上游同步](LITE.md)。下方为原版说明，其中的发行包链接指向原版。
+> **LLM for Zotero Lite** · 本版采用独立 SQLite 存储。跨设备同步和 MinerU 同步默认关闭，开启后使用单独的 WebDAV 目录。安装前请阅读 [Lite 安装、1.2 历史转换与上游同步](LITE.md)。下方为原版说明，其中的发行包链接指向原版。
 
 <p align="center">
   <img src="./assets/label.png" alt="LLM for Zotero logo: a brain icon merged with the Zotero shield" width="512" />
@@ -849,11 +849,11 @@ Advanced parsing filters can skip files before automatic or bulk parsing:
   patterns wrapped in `/slashes/`, for translated copies, supplements, or other
   files you do not want parsed automatically.
 
-If **Sync MinerU cache with Zotero file sync** is enabled, the plugin can create
-companion ZIP attachments containing `full.md`, `manifest.json`,
-`content_list.json`, and extracted assets. Existing local caches sync only when
-you request it from the PDF Parsing tab, and synced packages can restore a missing
-local cache when needed.
+In Lite, enable **Sync across computers** and choose MinerU results to
+share parsed Markdown, metadata and extracted assets via the private
+[Lite WebDAV directory](LITE.md#跨设备同步). Both switches default to off.
+Existing caches can be reconciled in settings. Restoring a cache leaves
+the Zotero library and original PDF untouched.
 
 </details>
 

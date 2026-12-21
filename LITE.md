@@ -43,8 +43,25 @@
 - 附件提取的文本达到 64 KiB（UTF-8）时另存文件。Agent 事件和工具结果中以 Base64 数据 URL 表示的图片或 PDF，字符串达到 8192 个字符时也另存文件。短文本和聊天正文仍在私库中。
 - 同目录的 `llm-for-zotero-index.sqlite` 是可重建的全文索引。请在 Zotero 完全退出后备份整个 `llm-for-zotero-lite` 目录。不要把目录、数据库或 SQLite 日志链接到其他路径。
 - 偏好设置仍由 Zotero 的配置文件管理。技能、模型运行环境、输出文件及部分缓存沿用上游的文件布局。快捷提示词的三个默认值集中在 [liteShortcutDefaults.ts](src/modules/contextPanel/liteShortcutDefaults.ts)，用户修改优先。
-- 阅读文献需要查询原生条目。保存笔记、修改标签等明确的文献操作仍由 Zotero 执行。跨设备同步沿用上游功能，默认关闭。开启后会使用 Zotero 原生集合与附件传递同步包。若希望聊天严格留在本地，请保持该选项关闭。
+- 阅读文献需要查询原生条目。保存笔记、修改标签等明确的文献操作仍由 Zotero 执行。插件同步独立使用 WebDAV，默认关闭。同步、重试、修复和清理均不修改 Zotero 集合、条目、附件或同步状态。
 - 本版不会扫描、清理或导入原版写入 `zotero.sqlite` 的历史。转换工具只支持 Lite 1.2 数据。
+
+## 跨设备同步
+
+**默认关闭。** 关闭时 Lite 不会探测 WebDAV。以前原版或 Lite 的文库同步开关不会自动开启新传输，也不会迁移或删除旧的原生同步集合和附件。启用前请确认本地历史、文件与其他设备上的数据是你想要合并的内容。
+
+1. 在各台设备上登录同一 Zotero 账户，在 Zotero 的同步设置中启用 WebDAV 文件同步，配置相同的 HTTPS 基地址、用户名和密码。只有本机回环地址允许 HTTP。Lite 使用 Zotero 管理的 WebDAV 密码，插件不保存副本。
+2. 打开 Lite 的「同步」设置，选择要同步的数据和 MinerU 解析结果，再开启跨设备同步。API 密钥默认不参与。**文件没有端到端加密**，有权读取该目录的人能看到其中的聊天、群组文献相关内容及主动选择同步的密钥。关闭选项不会撤销已经发出的副本。
+3. 使用「立即同步」传送数据，或等待后台检查。MinerU 可在设置中批量同步已有缓存，打开论文时也可恢复缺失的结果。更换账户、服务器或用户名后须重新确认目的地。配置不全、权限不足或连接失败时请检查设置与错误提示，Lite 不会改用 Zotero 文库传输。
+
+### 服务器要求和文件范围
+
+假设配置的基目录为 `https://dav.example/notes/`，Lite 只在 `notes/llm-for-zotero-lite/user-<Zotero 账户 ID>/` 下读写。它与 Zotero 自动创建的 `notes/zotero/` 互相独立。服务器须支持 `PROPFIND`、`MKCOL`、`GET`、`PUT`、`DELETE`、强 ETag 和条件请求。请填写最终地址，连接不会跟随重定向。
+
+- `devices/` 包含每台设备自己的逻辑同步包。沿用上游记录合并、冲突处理与本地备份。`removed/` 存放可撤销的设备移除标记，移除会暂停那台设备，保留其包和本地记录。同步不会上传 `full.sqlite`。
+- `blobs/` 按 SHA-256 存放插件自有文件。大批附件会分多轮传输。清理需等待至少七天并核对其他设备的引用。文库附件的托管文件与链接文件只传引用，另一端需能通过 Zotero 找到原件。
+- `mineru/` 存放解析结果 ZIP，包括正文、清单和提取的素材。按来源文库、附件 Key 和可用的 PDF 指纹匹配，校验压缩包及缓存内容。批量处理保留冲突版本。删除远端 MinerU 包会影响该账户下其他设备的后续恢复，本地解析结果保留。
+- 关闭同步会停止后续传输。服务端文件仍然存在。本地同步备份位于 Lite 数据根目录的 `backups/`，建议另外保存离线备份。
 
 ## 同步上游
 
@@ -70,12 +87,14 @@ node scripts/sync-upstream.mjs FETCH_HEAD
 
 ```sh
 node scripts/lite-test-names.mjs --check
+node --import tsx scripts/check-private-database.ts
+node --import tsx scripts/check-pref-classification.ts
 node --import ./test-property/support/register.mjs --import tsx --test "test/lite/*.test.ts"
 uv run --with pytest python -m pytest -q test/lite
 npm run typecheck
 npm run test:property
 npm run test:sync
-npm run test:workflow -- test-workflows/liteStorage.workflow.test.ts
+npm run test:workflow -- test-workflows/liteStorage.workflow.test.ts test-workflows/liteWebDav.workflow.test.ts
 npm run build
 ```
 
