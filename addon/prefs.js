@@ -157,6 +157,8 @@ pref("mcpToolGroups", "core,literature");
 // state: the switch and choices, its sync ID and name, and what it last
 // wrote and read.
 pref("syncEnabled", false);
+pref("syncWebDavScope", "");
+pref("syncPendingWrite", "");
 pref("syncData", true);
 pref("syncIncludeApiKeys", false);
 pref("syncComputerId", "");

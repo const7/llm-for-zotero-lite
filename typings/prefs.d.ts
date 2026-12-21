@@ -151,6 +151,8 @@ declare namespace _ZoteroTypes {
       "codexZoteroMcpBearerToken": string;
       "mcpToolGroups": string;
       "syncEnabled": boolean;
+      "syncWebDavScope": string;
+      "syncPendingWrite": string;
       "syncData": boolean;
       "syncIncludeApiKeys": boolean;
       "syncComputerId": string;
