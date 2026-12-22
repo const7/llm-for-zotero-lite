@@ -51,6 +51,7 @@ jobs:
         with:
           python-version: "3.11"
 
+      # Match the source used by pdfFigureRuntimeService.ts
       - name: Download the published runtime
         shell: bash
         env:
@@ -59,7 +60,7 @@ jobs:
           set -euo pipefail
           zip_name="llm-for-zotero-pdf-figure-runtime-v${PDF_FIGURE_RUNTIME_VERSION}-${{ matrix.platform_key }}.zip"
           gh release download "${PDF_FIGURE_RUNTIME_RELEASE_TAG}" \
-            --repo "${GITHUB_REPOSITORY}" \
+            --repo "yilewang/llm-for-zotero" \
             --pattern "${zip_name}" \
             --dir "${RUNNER_TEMP}"
           python -m zipfile --extract "${RUNNER_TEMP}/${zip_name}" "${RUNNER_TEMP}/runtime"
