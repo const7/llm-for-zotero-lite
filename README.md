@@ -1,46 +1,105 @@
-# LLM for Zotero Lite
+# llm-for-zotero-lite
 
-[下载最新版 XPI](https://github.com/const7/llm-for-zotero-lite/releases/latest/download/llm-for-zotero-lite.xpi) · [发行说明](https://github.com/const7/llm-for-zotero-lite/releases) · [升级与备份](LITE.md) · [反馈问题](https://github.com/const7/llm-for-zotero-lite/issues)
+A personal fork of [llm-for-zotero](https://github.com/yilewang/llm-for-zotero).
+Lite v2.0.0 is based on upstream commit
+[`588d3992`](https://github.com/yilewang/llm-for-zotero/commit/588d3992ec73beeb47047ab7cd3992503dc0d4f6).
 
-在 Zotero 里读论文、选段提问、对照多篇文献，也可以让 Agent 帮你检索和整理笔记。Lite 2.0 基于 [LLM for Zotero](https://github.com/yilewang/llm-for-zotero) 重新构建，沿用上游的聊天界面和模型接入方式，单独管理插件数据、同步和 Codex 对话历史。
+[Compare v2.0.0 with upstream](https://github.com/const7/llm-for-zotero-lite/compare/588d3992..v2.0.0)
+or [review the 14 Lite commits since the source import](https://github.com/const7/llm-for-zotero-lite/compare/f32903b3...v2.0.0).
 
-**Upgrading from Lite 1.x?** Back up your data before installing. Lite 2.0 uses a separate database. It does not import chats from `zotero.sqlite`. See the [upgrade guide](LITE.md) before switching.
+## Current Scope
 
-## 安装或升级
+Lite 2.0 brings back library chat, Agent workflows, standalone windows, and
+note export alongside paper chat in Zotero's side panel. It follows upstream
+for model configuration, the chat interface, and how requests are sent.
 
-**先看旧数据存在哪里。** 下表中的 Lite 目录是 `<Zotero 数据目录>/llm-for-zotero-lite/`。备份前请完全退出 Zotero，保留整个目录，单独复制数据库会漏掉截图和附件。
+## Main Changes
 
-| 当前情况                                     | 升级到 v2.0.0                                                                                                             |
-| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| 首次使用                                     | 直接安装下方的 XPI。                                                                                                      |
-| Lite 1.0 或 1.1 系列，包括 v1.1.2            | 旧聊天在 `zotero.sqlite` 中。请先备份整个 Zotero 数据目录并另存重要对话。新版不会导入或删除旧表，升级后看不到这些旧聊天。 |
-| Lite 1.2 测试版，目录里只有 `history.sqlite` | 先按 [历史转换步骤](LITE.md#从-lite-12-升级) 迁移消息和附件。检测到未转换的旧库时，插件会停止启动并提示转换。             |
-| Lite 测试版已经使用 `full.sqlite`            | 备份后直接覆盖安装，保留当前历史、附件和配置。如果版本显示为 3.9.24，请手动安装，自动更新不会把更低的版本号当作升级。     |
-| 上游原版                                     | 两者有独立的扩展 ID 和偏好设置。请使用 Lite 的安装包，原版历史不会自动迁入。                                              |
+- Store conversations and plugin data in a separate SQLite database.
+- Keep screenshots, uploads, and generated images as files. Reference Zotero
+  attachments by library and attachment key so Lite can locate the original
+  when you reopen a chat or retry a question.
+- Keep Codex conversations out of the local Codex history by default. Reuse
+  the existing Codex login, skills, and MCP configuration.
+- Optionally sync chats, files, settings, and MinerU results over WebDAV.
+  Sync is off by default.
+- Include three editable Chinese prompts for a detailed summary, a short
+  summary, and a walkthrough of the methods. Existing custom prompts take
+  precedence.
 
-1. 从 [Lite Releases](https://github.com/const7/llm-for-zotero-lite/releases/latest) 下载 **`llm-for-zotero-lite.xpi`**。
-2. 在 Zotero 的「工具 → 插件」中点齿轮，选择「从文件安装插件」，选中 XPI 并重启 Zotero。
-3. 打开 PDF，在右侧的聊天面板点齿轮。选择模型并测试连接，或在 **Agent → Codex** 中启用本机已登录的 Codex CLI。
-4. 打开一篇论文，试试「总结」「简单总结」或「方法」。已有自定义提示词优先保留。
+## Upgrade Notes
 
-## Lite 如何保存数据
+**Back up your data before upgrading.** Quit Zotero before copying files.
 
-| 内容                       | 默认行为                                                                                                                                                                       |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 聊天和插件数据             | 存入 Lite 目录下的 `full.sqlite`。独立全文索引可重建。私库打不开时会停止启动，不会改用 Zotero 主库。                                                                           |
-| 文库中的 PDF               | 通过文库身份和**附件条目 Key** 定位托管文件或链接文件。发送、重试时读取原件，缺失或校验不符时提示处理。                                                                        |
-| 截图、手动上传及生成的文件 | Lite 管理的文件按内容去重，使用相对路径。搬迁时复制整个 Lite 目录，另行保证文库原件可用。                                                                                      |
-| 原生 Codex 对话            | **默认只在 Lite 中保存历史**。共用所选 Codex 主目录的登录状态、技能和 MCP 配置。重启后从 Lite 已保存的消息续聊。                                                               |
-| 跨设备同步和 MinerU 缓存   | **默认关闭**。开启后复用 Zotero 的 WebDAV 配置，只在独立的 `llm-for-zotero-lite/user-<ID>/` 目录传输逻辑数据包。不会同步数据库文件、重复上传文库原件或创建用于同步的文库条目。 |
+- **Lite 1.0 and 1.1** stored chats in `zotero.sqlite`. Back up the entire
+  Zotero data directory and save any important conversations separately.
+  Lite 2.0 leaves the old tables untouched. Those chats will not appear in
+  the new panel.
+- **Lite 1.2 preview** users with only `history.sqlite` should
+  [convert their history and attachments](LITE.md#upgrading-from-the-lite-12-preview)
+  before installing.
+- **Preview builds with `full.sqlite`** can reuse the existing data. Back up
+  the entire `llm-for-zotero-lite/` directory. If the installed version reads
+  `3.9.24`, install the XPI manually. Zotero considers `2.0.0` an older version.
 
-**Codex 隔离按设备设置。** 开关在「Agent → Codex → 高级 → 仅在 Zotero 中保存 Codex 对话」。开启前已出现在 Codex 的记录仍会保留。关闭后继续旧聊天，之前的消息也可能随上下文进入 Codex 历史。重启能恢复问答，正在执行的工具任务不会随之恢复。
+## Install
 
-**数据会发到哪里？** 发给模型的选文、截图或 PDF 会按所选服务的配置传输。执行保存笔记、修改标签等操作仍会改变 Zotero 文库。WebDAV 同步包没有端到端加密，API 密钥默认不参与同步。启用前请阅读 [跨设备同步说明](LITE.md#跨设备同步)。
+Download [`llm-for-zotero-lite.xpi`](https://github.com/const7/llm-for-zotero-lite/releases/latest/download/llm-for-zotero-lite.xpi)
+from [GitHub Releases](https://github.com/const7/llm-for-zotero-lite/releases).
+In Zotero, open `Tools -> Plugins`, click the gear icon, choose
+`Install Plugin From File...`, and select the XPI. Restart Zotero.
 
-## 使用与开发
+Lite has its own extension ID (`zotero-llm-lite@github.com.const7`), preference
+prefix (`extensions.zotero.llmforzoterolite`), and update channel. It does
+not import the upstream plugin's chat history.
 
-- [Lite 详细说明](LITE.md) 包括旧库转换、附件搬迁、WebDAV 要求、上游同步和本地构建。
-- [上游功能指南](https://github.com/yilewang/llm-for-zotero/blob/588d3992ec73beeb47047ab7cd3992503dc0d4f6/README.md) 介绍模型、Agent、技能、批注与笔记。安装包、存储与同步请以本仓库说明为准。
-- Lite 使用独立版本号。v2.0.0 对应的上游源码基线是 [`588d3992`](https://github.com/yilewang/llm-for-zotero/commit/588d3992ec73beeb47047ab7cd3992503dc0d4f6)，后续基线记录在 [LITE_UPSTREAM](LITE_UPSTREAM)。
+## Configure
 
-感谢 [yilewang](https://github.com/yilewang) 和上游贡献者。项目采用 [AGPL-3.0-or-later](LICENSE) 许可。
+Open a PDF and click the gear icon in the chat panel. Choose a provider and
+model, then use **Test connection**. See the
+[upstream guide](https://github.com/yilewang/llm-for-zotero/blob/588d3992ec73beeb47047ab7cd3992503dc0d4f6/README.md)
+for the shared chat and Agent features.
+
+### Codex
+
+Install the Codex CLI, run `codex login`, and enable Codex under
+`Agent -> Codex`. Open **Advanced** to find **Keep Codex chat history in
+Zotero only**. This setting is on by default on each computer.
+
+After restarting Zotero, reopen the conversation in Lite to continue it.
+Existing conversations in Codex stay where they are. If you turn the setting
+off, continuing a chat can send earlier messages to a saved Codex thread.
+
+### Local file storage
+
+Lite keeps `full.sqlite`, its search index, and `attachments/` under
+`<Zotero data directory>/llm-for-zotero-lite/`. Copy the whole folder when
+moving to another computer. Zotero must also have access to the original
+library attachments, including linked files.
+
+### WebDAV sync
+
+Configure WebDAV in Zotero, then open **Sync** in Lite to choose what to
+share across computers. Lite uses a separate WebDAV folder. It never uploads
+`full.sqlite` or the original library PDFs as part of sync.
+
+**Sync files are not end-to-end encrypted.** API keys are excluded by
+default. Read the [sync guide](LITE.md#webdav-sync) before enabling sync.
+
+## Development
+
+See [LITE.md](LITE.md#development) for dependency setup, tests, and how to
+review upstream changes. With dependencies in place, run the plugin locally
+with `npm start` and build the XPI with `npm run build`.
+
+## Release
+
+Lite keeps its own version number. Pushing a `v*` tag runs the
+[release workflow](.github/workflows/release.yml), which builds the XPI
+and publishes it with the update manifests.
+
+## License
+
+[AGPL-3.0-or-later](LICENSE). Based on
+[llm-for-zotero](https://github.com/yilewang/llm-for-zotero) by yilewang
+and contributors.

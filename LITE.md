@@ -1,19 +1,36 @@
-# LLM for Zotero Lite
+# llm-for-zotero-lite
 
-请从 [Lite 发行页](https://github.com/const7/llm-for-zotero-lite/releases/latest) 下载 `llm-for-zotero-lite.xpi`。Lite 使用独立的版本号、扩展 ID、设置前缀和更新地址。当前上游提交见 [LITE_UPSTREAM](LITE_UPSTREAM)。
+See the [README](README.md) for installation and configuration. This guide
+covers upgrades, local storage, WebDAV sync, and development.
 
-## 先确认旧版数据位置
+## Upgrading to 2.0
 
-- **Lite 1.0 和 1.1 系列**将聊天写入 `zotero.sqlite`。升级前请完全退出 Zotero，备份整个 Zotero 数据目录并另存重要对话。2.0 不读取或清理这些旧表。下方脚本不能转换 Zotero 主库，请勿把主库传给它。
-- **已经有 `full.sqlite`** 的 Lite 测试版无需转换。完全退出 Zotero 后备份整个 Lite 目录，再从插件管理器手动安装正式版。此前沿用上游版本号的 3.9.24 测试版也适用，安装后会显示 2.0.0。
-- **只有 `history.sqlite`** 的 Lite 1.2 测试版请按下一节操作。
+Quit Zotero before making a backup. Check which database you have under
+`<Zotero data directory>/llm-for-zotero-lite/`.
 
-## 从 Lite 1.2 升级
+- **Lite 1.0 and 1.1** stored conversations in Zotero's own `zotero.sqlite`.
+  Back up the entire Zotero data directory and save important conversations
+  separately. Lite 2.0 leaves those tables untouched and will not show the
+  old conversations. The same applies to chats saved by the upstream plugin.
+  **Never pass `zotero.sqlite` to the conversion script.**
+- **`full.sqlite`** is already in the current format. Back up the whole Lite
+  folder, including attachments, and install the
+  [release XPI](https://github.com/const7/llm-for-zotero-lite/releases/latest).
+  If you used the preview labeled `3.9.24`, install it manually through
+  Zotero's plugin manager. The release will appear as `2.0.0`.
+- **`history.sqlite` only** means you have the Lite 1.2 preview. Follow the
+  steps below. Lite stops at startup if it finds only this older database,
+  so you won't accidentally start with an empty history.
 
-若只找到 `history.sqlite`，新版会提示转换并停止启动，以免打开一份空历史。
+## Upgrading from the Lite 1.2 preview
 
-1. 记下 Zotero 设置中实际使用的数据目录，在插件管理器停用 Lite 1.2，再完全退出 Zotero。为整个 Lite 目录保留一份离线备份。只复制 SQLite 文件会漏掉图片。不要移动或替换 `zotero.sqlite`。
-2. 在本项目根目录运行以下命令。示例适用于 macOS 默认数据目录和 Python 3.10 及以上版本。备份目录已存在时命令会停止。
+1. Check the data directory in Zotero's settings. Disable Lite 1.2, quit
+   Zotero, and make an offline copy of the entire Lite folder. Copying just
+   the database leaves your screenshots and other files behind.
+2. Run the commands below from the repository root with Python 3.10 or later.
+   The example uses the default macOS data directory. Adjust `data` if yours
+   is elsewhere. It renames your old folder and creates a new one. It stops
+   if the backup path already exists.
 
 ```sh
 (
@@ -32,54 +49,150 @@
 )
 ```
 
-3. 核对工具输出的消息数和文件数。成功后再启动 Zotero，使用插件管理器从文件安装 Lite XPI，并启用新版。首次启动会补建上游的新表和索引。确认历史、截图和论文会话能打开后仍请保留离线备份。
+3. Check the message and file counts printed by the script. After a
+   successful conversion, start Zotero, install the Lite XPI from file, and
+   enable it. Lite creates any missing tables and indexes on first launch.
+   Check your chats, screenshots, and paper links. Keep the offline backup.
 
-脚本只读旧目录，在新目录中生成 `full.sqlite` 和附件副本。它检查数据库、附件哈希和引用，拒绝覆盖已有输出。旧截图保持文件形式。内嵌图片和大段附件文本会写入附件目录，预览图与原件内容不同时两份都会保留。请为副本预留磁盘空间。
+The [converter](scripts/import-lite-history.py) reads the old folder and
+creates `full.sqlite` and copies of the attachments in a new folder. It
+checks the database, file hashes, and references and refuses to overwrite
+existing output. It keeps screenshots as files and extracts embedded images
+and large attachment text. If a preview and its original differ, it keeps
+both. Allow enough free space for the copies.
 
-若转换失败，先查报错，并在 Zotero 退出时把备份目录移回原名后再使用旧版。若新版已经产生新消息，回退前也要单独保留新版目录。两份历史不会自动合并。
+If conversion fails, review the error. To go back, quit Zotero and move any
+new Lite folder aside before restoring the backup under its original name.
+Preserve new messages separately. The two histories do not merge automatically.
 
-也可以提前试转到其他新目录。附件路径相对 Lite 根目录保存，试转无需指定最终安装位置。旧参数 `--target-dir` 仅为命令兼容保留。试转副本不会跟随旧版后续的聊天变化。已经使用本次早期构建的 `full.sqlite` 时，启动会自动更新可识别的旧路径。
+For a trial run, pass the source folder and a new destination to the script
+while Zotero is closed. Paths are relative to the new folder. The old
+`--target-dir` option is accepted but ignored. A trial copy will not pick up
+later changes. Lite updates recognized legacy paths in early `full.sqlite`
+builds at startup.
 
-## 存储范围
+## Local file storage
 
-- `<Zotero 数据目录>/llm-for-zotero-lite/full.sqlite` 存储插件的持久化 SQL 表，包括聊天、附件引用、Agent 运行记录、用量、会话恢复和同步元数据。
-- **Zotero 文库附件**按个人账户、本地用户或群组的稳定身份和附件条目 Key 引用。原生 PDF 上传直接读取 Zotero 托管或链接的文件。发送、重试时重新定位；保存过 SHA-256 的原件会核验内容。文件缺失时请先在 Zotero 中恢复或下载原件，内容已更换时请重新选择文件。Lite 不会为文库原件另存副本、上传同步副本或删除原件。给模型发文献仍会按所选模型的输入方式传送内容。
-- **Lite 附件**包括手动上传的本地文件、截图和托管的生成图。消息和索引中的路径相对 Lite 根目录，例如 `attachments/blobs/<SHA-256>/<文件名>`。内容相同的文件共用一份。清理会保留其他聊天仍引用的文件。远程图片链接和上游仅按路径使用的外部大文件仍留在原位置。
-- 手动从文件系统选取的 PDF 即使和论文内容相同，也按手动文件处理。旧记录若仅有副本而没有可靠的文库身份和 Key，迁移会保留副本。移动数据时先退出 Zotero，复制完整 Lite 目录，并单独确保 Zotero 附件和链接文件在新位置可用。
-- 附件提取的文本达到 64 KiB（UTF-8）时另存文件。Agent 事件和工具结果中以 Base64 数据 URL 表示的图片或 PDF，字符串达到 8192 个字符时也另存文件。短文本和聊天正文仍在私库中。
-- 同目录的 `llm-for-zotero-index.sqlite` 是可重建的全文索引。请在 Zotero 完全退出后备份整个 `llm-for-zotero-lite` 目录。不要把目录、数据库或 SQLite 日志链接到其他路径。
-- 偏好设置仍由 Zotero 的配置文件管理。技能、模型运行环境、输出文件及部分缓存沿用上游的文件布局。快捷提示词的三个默认值集中在 [liteShortcutDefaults.ts](src/modules/contextPanel/liteShortcutDefaults.ts)，用户修改优先。
-- 阅读文献需要查询原生条目。保存笔记、修改标签等明确的文献操作仍由 Zotero 执行。插件同步独立使用 WebDAV，默认关闭。同步、重试、修复和清理均不修改 Zotero 集合、条目、附件或同步状态。
-- 本版不会扫描、清理或导入原版写入 `zotero.sqlite` 的历史。转换工具只支持 Lite 1.2 数据。
+`full.sqlite` holds conversations, file references, Agent runs, usage,
+session recovery data, and sync metadata. The separate full-text index,
+`llm-for-zotero-index.sqlite`, can be rebuilt. If Lite cannot open its
+database, startup stops. Keep the directory, databases, and SQLite journals
+at their original paths without symlinks.
 
-## Codex 对话记录
+### Attachments
 
-Lite 设置的「Agent → Codex → 高级 → 仅在 Zotero 中保存 Codex 对话」默认开启。每台设备可单独设置。Lite 沿用所选 Codex CLI 和主目录，继续使用其中的登录状态、技能和 MCP 配置。开关不改变模型请求、工具权限或 Lite 的 WebDAV 同步设置。
+- **Zotero attachments** use the library identity and the attachment item's
+  key. When sending or retrying a PDF, Lite asks Zotero for the current
+  managed or linked file and verifies its SHA-256 hash when available.
+  Restore or download a missing file in Zotero. If the content changed,
+  select the file again. Lite does not copy, sync, or delete the original.
+- **Lite files** include screenshots, manual uploads, and saved generated
+  images. Messages and the attachment index use relative paths such as
+  `attachments/blobs/<SHA-256>/<filename>`. Identical files share a copy.
+  Cleanup keeps files referenced by other conversations. Remote image URLs
+  and external files used only by path remain in place.
+- **PDFs selected from disk** count as manual uploads even if a library
+  item has identical content. Older records keep their copies when the
+  original library and attachment key cannot be identified reliably.
+- **Large embedded content** moves to files at 64 KiB of UTF-8 text for an
+  attachment or 8,192 characters for a Base64 image or PDF data URL in an
+  Agent event or tool result. Short text and chat messages stay in SQLite.
 
-- 开启后，新消息在 Codex 临时线程中处理，聊天保存在 Lite 私库中，不加入本机 Codex 的会话列表。Codex 未确认临时模式时，Lite 会停止发送并提示更新。
-- 重启 Zotero 或 Codex 后，打开原来的 Lite 聊天即可继续。下一次发送时，Lite 使用上游的历史加载逻辑恢复可用的问答。长对话仍受上下文限制，进程中运行的任务、临时工具状态和原 PDF 的访问授权不会随消息一起恢复。
-- 开启前已出现在 Codex 的记录会保留。开启后在 Lite 续聊或创建分支时，不会向原线程追加消息。关闭后继续聊天会使用上游的持久会话模式，之前在 Lite 中保存的消息也可能随上下文进入 Codex 历史。
+To move your data, quit Zotero and copy the entire Lite folder. Make sure
+Zotero can locate its managed and linked attachments on the new computer.
 
-## 跨设备同步
+### Settings and library access
 
-**默认关闭。** 关闭时 Lite 不会探测 WebDAV。以前原版或 Lite 的文库同步开关不会自动开启新传输，也不会迁移或删除旧的原生同步集合和附件。启用前请确认本地历史、文件与其他设备上的数据是你想要合并的内容。
+Zotero stores preferences in its profile. Skills, model runtimes, output
+files, and some caches follow the upstream layout. The three
+[default prompts](src/modules/contextPanel/liteShortcutDefaults.ts) apply
+unless you have customized them.
 
-1. 在各台设备上登录同一 Zotero 账户，在 Zotero 的同步设置中启用 WebDAV 文件同步，配置相同的 HTTPS 基地址、用户名和密码。只有本机回环地址允许 HTTP。Lite 使用 Zotero 管理的 WebDAV 密码，插件不保存副本。
-2. 打开 Lite 的「同步」设置，选择要同步的数据和 MinerU 解析结果，再开启跨设备同步。API 密钥默认不参与。**文件没有端到端加密**，有权读取该目录的人能看到其中的聊天、群组文献相关内容及主动选择同步的密钥。关闭选项不会撤销已经发出的副本。
-3. 使用「立即同步」传送数据，或等待后台检查。MinerU 可在设置中批量同步已有缓存，打开论文时也可恢复缺失的结果。更换账户、服务器或用户名后须重新确认目的地。配置不全、权限不足或连接失败时请检查设置与错误提示，Lite 不会改用 Zotero 文库传输。
+Lite reads library items for context. Saving a note or changing tags still
+updates your library. The content you send to a model can include selected
+text, screenshots, and PDFs, depending on your provider and input mode.
 
-### 服务器要求和文件范围
+## Codex chat history
 
-假设配置的基目录为 `https://dav.example/notes/`，Lite 只在 `notes/llm-for-zotero-lite/user-<Zotero 账户 ID>/` 下读写。它与 Zotero 自动创建的 `notes/zotero/` 互相独立。服务器须支持 `PROPFIND`、`MKCOL`、`GET`、`PUT`、`DELETE`、强 ETag 和条件请求。请填写最终地址，连接不会跟随重定向。
+Under `Agent -> Codex -> Advanced`, **Keep Codex chat history in Zotero only**
+is on by default on each computer. Lite uses the selected Codex CLI and home
+directory, including the existing login, skills, and MCP configuration.
+This setting controls local history. Tool permissions, provider data handling,
+and WebDAV sync are configured separately.
 
-- `devices/` 包含每台设备自己的逻辑同步包。沿用上游记录合并、冲突处理与本地备份。`removed/` 存放可撤销的设备移除标记，移除会暂停那台设备，保留其包和本地记录。同步不会上传 `full.sqlite`。
-- `blobs/` 按 SHA-256 存放插件自有文件。大批附件会分多轮传输。清理需等待至少七天并核对其他设备的引用。文库附件的托管文件与链接文件只传引用，另一端需能通过 Zotero 找到原件。
-- `mineru/` 存放解析结果 ZIP，包括正文、清单和提取的素材。按来源文库、附件 Key 和可用的 PDF 指纹匹配，校验压缩包及缓存内容。批量处理保留冲突版本。删除远端 MinerU 包会影响该账户下其他设备的后续恢复，本地解析结果保留。
-- 关闭同步会停止后续传输。服务端文件仍然存在。本地同步备份位于 Lite 数据根目录的 `backups/`，建议另外保存离线备份。
+- With the setting on, Lite uses temporary Codex threads. New conversations
+  stay out of the local Codex list. If Codex cannot confirm temporary
+  storage, Lite stops before sending and prompts you to update Codex.
+- To resume after restarting Zotero or Codex, reopen the conversation in
+  Lite. On the next turn, Lite supplies saved messages within the available
+  context limit. Running tools, temporary state, and previous PDF access
+  grants do not resume.
+- Existing Codex threads stay intact. Continuing or branching a chat with
+  the setting on leaves those threads untouched. If you turn it off, earlier
+  messages can become part of a saved Codex thread when you continue.
 
-## 同步上游
+## WebDAV sync
 
-在本项目根目录运行。脚本按两个上游快照之间的差异更新工作区，不创建提交或合并上游分支。Lite 维护自己的 README 和版本号，脚本会保留这两项，依赖版本仍按上游差异更新。第一次在另一份仓库运行时可能需要先取回旧快照。
+Sync is **off by default**. Lite makes no WebDAV requests while it is off.
+Older sync settings do not turn it on. Existing Zotero sync collections and
+attachments stay in place.
+
+1. Sign in to the same Zotero account on each computer. In Zotero's sync
+   settings, enable WebDAV file sync and configure the same HTTPS base URL,
+   username, and password. HTTP is allowed only for loopback addresses.
+   Zotero manages the password. Lite does not store a copy.
+2. Open **Sync** in Lite. Review the data that will be merged, choose what
+   to share, including any MinerU results, and turn on **Sync across
+   computers**. API keys are excluded by default.
+3. Click **Sync now** or wait for the background check. You can upload
+   existing MinerU results in bulk and restore missing results when opening
+   a paper. Confirm the destination again after changing accounts, servers,
+   or usernames.
+
+**Sync files are not end-to-end encrypted.** Anyone who can read the remote
+folder can see the synced conversations, material from group libraries, and
+any keys you explicitly included. Turning sync off stops future transfers.
+It leaves existing remote copies in place.
+
+### Server requirements
+
+For a base URL of `https://dav.example/notes/`, Lite uses
+`notes/llm-for-zotero-lite/user-<Zotero account ID>/` alongside Zotero's
+`notes/zotero/`. Use the final URL. Lite does not follow redirects. The
+server must support `PROPFIND`, `MKCOL`, `GET`, `PUT`, `DELETE`, strong ETags,
+and conditional requests.
+
+If configuration, permissions, or connectivity prevent a transfer, Lite
+reports the error and stops. Sync, retries, repair, and cleanup leave
+Zotero collections, items, attachments, and native sync state untouched.
+
+### Remote files
+
+- `devices/` holds one sync package per computer. Lite uses upstream record
+  merging, conflict handling, and backups. `full.sqlite` stays local.
+  Reversible markers in `removed/` pause a removed computer and preserve
+  its package and local records.
+- `blobs/` stores Lite files by SHA-256. Large collections transfer in
+  batches. Cleanup waits at least seven days and checks references from
+  other computers. Library attachments travel as references. The receiving
+  computer needs access to the originals through Zotero.
+- `mineru/` holds ZIP files with parsed text, manifests, and extracted
+  assets. Lite checks the archive and contents and matches results by
+  library, attachment key, and PDF fingerprint when available. Bulk sync
+  preserves conflicting versions. Deleting remote results affects future
+  restores on every computer using the account. Local results remain.
+
+Local sync backups are in `backups/` under the Lite folder. Keep a separate
+offline backup as well.
+
+## Development
+
+### Reviewing upstream changes
+
+Run these commands from the repository root. [LITE_UPSTREAM](LITE_UPSTREAM)
+records the source revision used for the current build. The script compares
+two upstream snapshots, preserves Lite's README and version, and includes
+dependency changes. It does not merge branches or create commits.
 
 ```sh
 upstream=https://github.com/yilewang/llm-for-zotero.git
@@ -89,15 +202,33 @@ git fetch --no-tags "$upstream" main
 node scripts/sync-upstream.mjs FETCH_HEAD
 ```
 
-最后一行生成临时补丁并检查冲突。核对补丁后运行 `node scripts/sync-upstream.mjs FETCH_HEAD --apply`。它会一起更新 `LITE_UPSTREAM`。遇到重叠修改时工作区保持不变，可在补丁副本中解决冲突，再用 `git apply --check -p2` 和 `git apply -p2` 检查、应用。保留本地未提交改动的备份，尤其要核对新数据库调用和依赖变动。
+The last command writes a temporary patch and checks for conflicts. Review
+the patch, then run `node scripts/sync-upstream.mjs FETCH_HEAD --apply` to
+apply it and update `LITE_UPSTREAM`. A conflict leaves the working tree
+unchanged. Resolve it in a copy of the patch, check with
+`git apply --check -p2 <patch>`, then apply with `git apply -p2 <patch>`.
+Back up local edits first and review new dependencies and database calls.
 
-插件表应通过 [getPluginDb](src/core/zoteroDb.ts) 获取连接。新出现的主库引用会触发[构建检查](scripts/check-private-database.ts)。需要读取原生条目时分别查询两库，按 ID 合并，避免跨库 SQL。原生操作清单只应记录经过核对的 Zotero 调用。
+Use [getPluginDb](src/core/zoteroDb.ts) for plugin tables. The
+[build check](scripts/check-private-database.ts) flags new references to
+Zotero's database. Query the two databases separately and match records by
+ID when you need library metadata. Review each native call before adding it
+to the inventory.
 
-上游新增消息写入或附件字段时，检查 [消息读写](src/utils/messageMedia.ts)、[Agent 媒体](src/agent/store/persistedMedia.ts) 和 [文件引用](src/services/attachmentStorage.ts) 是否覆盖新路径。确认重开会话、多个会话共用同一文件、删除和同步都能识别这些引用。
+When upstream adds message writers or attachment fields, check
+[message storage](src/utils/messageMedia.ts),
+[Agent media](src/agent/store/persistedMedia.ts), and
+[file references](src/services/attachmentStorage.ts). Verify reopening,
+shared files, deletion, and sync.
 
-## 检查与打包
+### Checks and packaging
 
-按 [AGENTS.md](AGENTS.md) 使用外部依赖缓存。两个 `node_modules` 都应为有效软链接，分别指向缓存根目录及其中的 `packages/claude-bridge` 依赖。依赖清单变化时在外部缓存更新。集成测试使用独立配置和数据目录，OneDrive 会触发 Zotero 的云目录警告，建议在本地临时工作目录运行。
+For the OneDrive checkout, follow [AGENTS.md](AGENTS.md). Link `node_modules`
+to `~/.cache/project-deps/llm-for-zotero-lite/node_modules` and link
+`packages/claude-bridge/node_modules` to its matching path in the same cache.
+Update dependencies in the cache when the manifests change. Use isolated
+profiles and synthetic data for integration tests. A local temporary checkout
+avoids Zotero's cloud directory warning.
 
 ```sh
 node scripts/lite-test-names.mjs --check
@@ -112,4 +243,13 @@ npm run test:workflow -- test-workflows/liteStorage.workflow.test.ts test-workfl
 npm run build
 ```
 
-正式打包要放在测试之后，因为 Zotero 工作流测试也使用 `.scaffold/build`。
+Run the production build last. Zotero workflow tests also use
+`.scaffold/build`.
+
+### Release notes
+
+Follow the [previous Lite releases](https://github.com/const7/llm-for-zotero-lite/releases).
+Use `Release vX.Y.Z` as the title and write the notes in English. Summarize
+the changes, include upgrade instructions when needed, and report what was
+verified and which platforms were unavailable. End with the XPI installation
+and restart instructions.
