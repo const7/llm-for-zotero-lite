@@ -32,6 +32,7 @@ import {
   assertNeverConversationSystem,
   type ConversationSystem,
 } from "../../core/conversations/conversationSystems";
+import { isCodexLocalHistoryOnly } from "../../codexAppServer/prefs";
 import { forgetCodexThread } from "../../codexAppServer/store";
 import { archiveCodexAppServerThread } from "../../codexAppServer/nativeClient";
 import { isProviderNotFoundError } from "./conversationDeletion";
@@ -108,8 +109,9 @@ async function attemptSessionCleanup(
 }
 
 /**
- * Queues the provider cleanup of the chat's session and, with `attemptNow`,
- * runs it at once. Without it the job is left to the chat's next turn
+ * Detach saved Codex history locally when switching to temporary threads.
+ * Otherwise queue the provider cleanup and, with `attemptNow`,
+ * run it at once. Without it the job is left to the chat's next turn
  * (finishPendingRuntimeSessionResets) or the background worker.
  */
 async function detachRuntimeProviderSession(
@@ -128,6 +130,15 @@ async function detachRuntimeProviderSession(
   switch (catalog.system) {
     case "codex": {
       if (!providerSessionId) return true;
+      // Retire the local link without touching existing Codex history
+      if (isCodexLocalHistoryOnly()) {
+        await forgetCodexThread({
+          conversationKey,
+          threadId: providerSessionId,
+          instanceID: catalog.instanceID,
+        });
+        return true;
+      }
       const job = await enqueueConversationCleanupJob({
         operation: "codex_archive",
         system: "codex",

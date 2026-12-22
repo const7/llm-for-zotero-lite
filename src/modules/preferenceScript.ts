@@ -265,6 +265,8 @@ import {
   getCodexBinaryPathPref,
   getCodexHomePref,
   setCodexHomePref,
+  isCodexLocalHistoryOnly,
+  setCodexLocalHistoryOnly,
   getCodexReasoningModePref,
   getCodexRuntimeModelPref,
   resolveCodexRuntimeModel,
@@ -1557,6 +1559,7 @@ export function bindLibraryTextIndexSettings(
 
 // ── Main export ────────────────────────────────────────────────────
 
+/** Bind Lite preferences, including the device-local Codex history switch, to the settings window. */
 export async function registerPrefsScripts(_window: Window | undefined | null) {
   if (!_window) {
     appLogger.debug("Preferences window not available");
@@ -4493,6 +4496,16 @@ export async function registerPrefsScripts(_window: Window | undefined | null) {
     });
   }
 
+  const localCodexHistory = doc.querySelector<HTMLInputElement>(
+    `#${config.addonRef}-codex-local-history`,
+  );
+  if (localCodexHistory) {
+    localCodexHistory.checked = isCodexLocalHistoryOnly();
+    /** Apply to the next turn on this device. */
+    const changeHistoryMode = () =>
+      setCodexLocalHistoryOnly(localCodexHistory.checked);
+    localCodexHistory.addEventListener("change", changeHistoryMode);
+  }
   if (codexHomeInput) {
     codexHomeInput.value = getCodexHomePref();
     const commitCodexHome = () => {

@@ -83,6 +83,7 @@ pref("codexAppServerServiceTier", "");
 pref("codexDirectServiceTier", "");
 pref("codexAppServerPath", "");
 pref("codexHome", "");
+pref("codexEphemeralThreads", true);
 pref("codexAppServerConversationModeMap", "");
 pref("codexAppServerZoteroMcpToolsEnabled", true);
 pref("codexAppServerNativeApprovalsEnabled", false);

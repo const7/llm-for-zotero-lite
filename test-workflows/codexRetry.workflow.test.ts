@@ -1,4 +1,7 @@
 import { assert } from "chai";
+import { config } from "../package.json";
+import { PREFERENCES_PANE_ID } from "../src/modules/contextPanel/constants";
+import { getTestPluginDb } from "./helpers/pluginDatabase";
 import type { CodexAppServerModelCatalogEntry } from "../src/codexAppServer/modelCatalog";
 import type {
   WorkflowTestApi,
@@ -51,6 +54,8 @@ describe("workflow: Codex retry", function () {
   let openedChats: number[] = [];
   const settings: Record<string, string | boolean> = {
     enableCodexAppServerMode: true,
+    // Existing cases exercise the opt-out path for native saved sessions
+    codexEphemeralThreads: false,
     conversationSystem: "codex",
     codexAppServerModel: MODEL.model,
     codexAppServerReasoning: "low",
@@ -117,6 +122,237 @@ describe("workflow: Codex retry", function () {
           `${request.method} ${JSON.stringify(request.params).slice(0, 300)}`,
       )
       .join("\n");
+
+  /** Read only the local session binding for this test's paper. */
+  async function savedThreadId(): Promise<string> {
+    const rows = await getTestPluginDb().queryAsync(
+      "SELECT provider_session_id FROM llm_for_zotero_codex_conversations WHERE conversation_key=?",
+      [openedChats[0]],
+    );
+    if (!rows) throw new Error("Conversation query returned no rows");
+    assert.lengthOf(rows, 1);
+    return String(rows[0].provider_session_id || "");
+  }
+
+  /** Simulate a fresh Lite profile, including the packaged preference default. */
+  function useDefaultHistoryMode(): void {
+    Zotero.Prefs.clear(PREFIX + "codexEphemeralThreads", true);
+    assert.isTrue(Zotero.Prefs.get(PREFIX + "codexEphemeralThreads", true));
+  }
+
+  it("changes the per-device history preference from the Codex settings", async function () {
+    useDefaultHistoryMode();
+    const prefs = (Zotero.Utilities.Internal as any).openPreferences(
+      PREFERENCES_PANE_ID,
+    ) as Window;
+    try {
+      const selector = "#" + config.addonRef + "-codex-local-history";
+      for (
+        let i = 0;
+        i < 160 &&
+        !prefs.document.querySelector<HTMLInputElement>(selector)?.checked;
+        i++
+      )
+        await Zotero.Promise.delay(50);
+      const checkbox = prefs.document.querySelector<HTMLInputElement>(selector);
+      if (!checkbox) throw new Error("Missing Codex history checkbox");
+      assert.isTrue(checkbox.checked);
+      checkbox.click();
+      assert.isFalse(Zotero.Prefs.get(PREFIX + "codexEphemeralThreads", true));
+      checkbox.click();
+      assert.isTrue(Zotero.Prefs.get(PREFIX + "codexEphemeralThreads", true));
+    } finally {
+      prefs.close();
+    }
+  });
+
+  it("reuses a temporary thread and restores the transcript once after restart and retry", async function () {
+    useDefaultHistoryMode();
+    const server = createFakeCodexAppServer({
+      answers: ["BLUE-ACK-977", "GREEN-ACK-133", "REPLACED-258", "FINAL-892"],
+    });
+    const id = await openCodexPanel(server, ["A page for the panel."]);
+    await sendTurn(id, "Remember CYAN-451.", TIMEOUT_MS);
+    await sendTurn(id, "Check GREEN-825.", TIMEOUT_MS);
+    const [first, second] = server.turnStarts();
+    assert.equal(first.params.threadId, second.params.threadId);
+    assert.isEmpty(await savedThreadId());
+
+    // A new app-server process has no access to the previous thread
+    await api.useCodexAppServerChildForTests(server.launch);
+    const before = server.requests().length;
+    const question = "Recall the phrase AMBER-201.";
+    const third = await sendTurn(id, question, TIMEOUT_MS);
+    assert.include(third.text, "REPLACED-258");
+    const restored = server.turnStarts()[2];
+    assert.notEqual(restored.params.threadId, first.params.threadId);
+    const replay = server
+      .requests()
+      .slice(before)
+      .filter((r) => r.method === "thread/inject_items");
+    assert.lengthOf(replay, 1);
+    const payload = JSON.stringify(replay[0].params);
+    for (const tag of [
+      "CYAN-451",
+      "BLUE-ACK-977",
+      "GREEN-825",
+      "GREEN-ACK-133",
+    ])
+      assert.lengthOf(payload.split(tag), 2, tag);
+    assert.notInclude(payload, "AMBER-201");
+    assert.include(server.turnText(restored), "AMBER-201");
+
+    const retry = server.requests().length;
+    const resent = await resendLatestTurn(id, question, TIMEOUT_MS);
+    assert.include(resent.text, "FINAL-892");
+    assert.notEqual(
+      server.turnStarts()[3].params.threadId,
+      restored.params.threadId,
+    );
+    const retried = JSON.stringify(server.requests().slice(retry));
+    assert.notInclude(retried, "REPLACED-258");
+    assert.include(retried, "GREEN-ACK-133");
+    assert.isEmpty(await savedThreadId());
+    assert.equal((await api.readPanelWholeChatExport(id)).messages, 6);
+    const starts = server.requests().filter((r) => r.method === "thread/start");
+    assert.lengthOf(starts, 3);
+    for (const start of starts) assert.isTrue(start.params.ephemeral);
+    for (const request of server.requests())
+      assert.notInclude(
+        ["thread/resume", "thread/archive", "thread/name/set", "thread/fork"],
+        request.method,
+      );
+  });
+
+  it("detaches a saved session when enabled and creates a new saved one on opt-out", async function () {
+    const server = createFakeCodexAppServer({
+      answers: ["PAST-ACK", "PRIVATE-ACK", "SAVED-ACK"],
+    });
+    const id = await openCodexPanel(server, ["A page for the panel."]);
+    await sendTurn(id, "Old session.", TIMEOUT_MS);
+    const first = await savedThreadId();
+    assert.isNotEmpty(first);
+    useDefaultHistoryMode();
+    const before = server.requests().length;
+    await sendTurn(id, "Local turn.", TIMEOUT_MS);
+    assert.isEmpty(await savedThreadId());
+    assert.include(JSON.stringify(server.requests().slice(before)), "PAST-ACK");
+
+    Zotero.Prefs.set(PREFIX + "codexEphemeralThreads", false, true);
+    const optOut = server.requests().length;
+    await sendTurn(id, "Save a new thread.", TIMEOUT_MS);
+    assert.include(
+      JSON.stringify(server.requests().slice(optOut)),
+      "PRIVATE-ACK",
+    );
+    assert.equal(await savedThreadId(), server.turnStarts()[2].params.threadId);
+    assert.notEqual(await savedThreadId(), first);
+    const requests = server.requests().slice(before);
+    assert.deepEqual(
+      requests
+        .filter((r) => r.method === "thread/start")
+        .map((r) => r.params.ephemeral),
+      [true, false],
+    );
+    assert.isFalse(
+      requests.some((r) =>
+        ["thread/resume", "thread/archive"].includes(r.method),
+      ),
+    );
+  });
+
+  it("rebuilds the temporary thread when the Zotero MCP binding changes", async function () {
+    useDefaultHistoryMode();
+    const pref = PREFIX + "codexAppServerZoteroMcpToolsEnabled";
+    const enabled = Boolean(Zotero.Prefs.get(pref, true));
+    const server = createFakeCodexAppServer({
+      answers: ["TOOLS-BEFORE-789", "TOOLS-AFTER-125"],
+    });
+    const id = await openCodexPanel(server, ["A page for the panel."]);
+    await sendTurn(id, "Before changing tools.", TIMEOUT_MS);
+    const before = server.requests().length;
+    try {
+      Zotero.Prefs.set(pref, !enabled, true);
+      const result = await sendTurn(id, "After changing tools.", TIMEOUT_MS);
+      assert.include(result.text, "TOOLS-AFTER-125");
+      const [first, second] = server.turnStarts();
+      assert.notEqual(second.params.threadId, first.params.threadId);
+      const changed = server.requests().slice(before);
+      assert.isTrue(
+        changed.some(
+          (r) =>
+            r.method === "thread/unsubscribe" &&
+            r.params.threadId === first.params.threadId,
+        ),
+      );
+      assert.isTrue(
+        changed.find((r) => r.method === "thread/start")?.params.ephemeral,
+      );
+      assert.include(JSON.stringify(changed), "TOOLS-BEFORE-789");
+    } finally {
+      Zotero.Prefs.set(pref, enabled, true);
+    }
+  });
+
+  it("forks a saved conversation locally after isolation is enabled", async function () {
+    const server = createFakeCodexAppServer({
+      answers: ["BEFORE-FORK-292", "AFTER-FORK-920"],
+    });
+    const id = await openCodexPanel(server, ["A page for the panel."]);
+    await sendTurn(id, "Remember JADE-478.", TIMEOUT_MS);
+    const original = await savedThreadId();
+    assert.isNotEmpty(original);
+    useDefaultHistoryMode();
+    const before = server.requests().length;
+    const button = panelBody(id).querySelector<HTMLButtonElement>(
+      ".llm-message-action-fork",
+    );
+    if (!button) throw new Error("No fork action on the last assistant turn");
+    button.click();
+    let key = openedChats[0];
+    for (let i = 0; i < 160 && key === openedChats[0]; i++) {
+      await Zotero.Promise.delay(50);
+      key = Number((await api.getDiagnostics(id)).conversationKey);
+    }
+    assert.isAbove(key, 0);
+    assert.notEqual(key, openedChats[0]);
+    openedChats.push(key);
+    const answer = await sendTurn(id, "Continue this fork.", TIMEOUT_MS);
+    assert.include(answer.text, "AFTER-FORK-920");
+    const requests = server.requests().slice(before);
+    assert.isFalse(
+      requests.some((r) =>
+        ["thread/fork", "thread/archive", "thread/resume"].includes(r.method),
+      ),
+    );
+    assert.isTrue(
+      requests.find((r) => r.method === "thread/start")?.params.ephemeral,
+    );
+    assert.include(JSON.stringify(requests), "BEFORE-FORK-292");
+    assert.equal(await savedThreadId(), original);
+  });
+
+  it("withholds the turn when Codex ignores ephemeral storage", async function () {
+    useDefaultHistoryMode();
+    const server = createFakeCodexAppServer({
+      answers: ["UNEXPECTED"],
+      ignoreEphemeral: true,
+    });
+    const id = await openCodexPanel(server, ["A page for the panel."]);
+    await sendTurn(id, "DO-NOT-SEND-295.", 4500).catch(() => null);
+    assert.isTrue(
+      server
+        .requests()
+        .some(
+          (r) => r.method === "thread/start" && r.params.ephemeral === true,
+        ),
+    );
+    assert.isEmpty(server.turnStarts());
+    assert.isFalse(
+      server.requests().some((r) => r.method === "thread/inject_items"),
+    );
+    assert.isEmpty(await savedThreadId());
+  });
 
   for (const kind of ["paper", "global"] as const) {
     it(`preserves the ${kind} chat title when a follow-up replaces the Codex thread`, async function () {

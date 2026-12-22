@@ -5,6 +5,7 @@ import {
   isConversationWriteGenerationCurrent,
 } from "../shared/conversationWriteFence";
 import { SINGLE_PAPER_READ_TOOL_NAMES } from "../agent/context/toolNames";
+import { forgetLocalCodexThread } from "./liteThreads";
 import { positiveIntOrUndefined, recordOrEmpty } from "../core/values";
 import {
   buildReadDetail,
@@ -258,6 +259,7 @@ function upsertEntry(
   if (oldest) ledger.delete(oldest.key);
 }
 
+/** Discard related in-memory thread state when history is reset or deleted. */
 export function clearCodexNativeReadLedgerForConversation(params: {
   conversationKey: number;
   instanceID?: string;
@@ -265,6 +267,7 @@ export function clearCodexNativeReadLedgerForConversation(params: {
 }): void {
   const conversationKey = positiveIntOrUndefined(params.conversationKey);
   if (!conversationKey) return;
+  forgetLocalCodexThread(conversationKey, params.instanceID);
   const profile = normalizeText(params.profileSignature, 128);
   const instanceID = normalizeText(params.instanceID, 128);
   for (const key of readLedger.keys()) {

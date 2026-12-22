@@ -121,6 +121,18 @@ export function setCodexHomePref(path: string): void {
   writePref("codexHome", String(path || "").trim());
 }
 
+/** Default to ephemeral native threads, including profiles upgraded from earlier Lite builds. */
+export function isCodexLocalHistoryOnly(): boolean {
+  return (
+    getZoteroPrefs()?.get?.(prefKey("codexEphemeralThreads"), true) !== false
+  );
+}
+
+/** Set this device's history policy without changing the shared Codex home. */
+export function setCodexLocalHistoryOnly(enabled: boolean): void {
+  writePref("codexEphemeralThreads", enabled);
+}
+
 export type CodexPermissionStatePreference = {
   state: CodexPermissionState;
   hasUserValue: boolean;
