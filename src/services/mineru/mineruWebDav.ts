@@ -5,7 +5,7 @@ import {
   type WebDavStore,
 } from "../sync/webdav";
 import { zoteroAttachmentIdentity } from "../../utils/zoteroAttachment";
-import type { MineruSyncMetadata } from "./sync";
+import type { MineruSyncMetadata } from "./mineruSyncMetadata";
 import { sha256Hex } from "../sync/syncPackage";
 import { readStringPref } from "../../utils/pluginPrefs";
 

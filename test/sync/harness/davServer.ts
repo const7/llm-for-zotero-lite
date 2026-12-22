@@ -68,13 +68,11 @@ export class DavServer {
       z.Prefs.set(key, value);
     z.Sync ??= {};
     z.Sync.Storage ??= {};
-    const server = this;
+    /** Read the current fixture password, including changes made after installation. */
+    const getPassword = async () => this.password;
     z.Sync.Storage.Mode = {
       WebDAV: class {
-        /** Return the fake secret with the same API as the installed Zotero. */
-        async getPassword() {
-          return server.password;
-        }
+        getPassword = getPassword;
       },
     };
     g.DOMParser = DavParser;

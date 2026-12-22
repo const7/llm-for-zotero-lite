@@ -1,5 +1,5 @@
 import { config } from "../../package.json";
-import { isWebDavEnabled } from "../services/sync/webdav";
+import { isWebDavEnabled } from "./webdavPrefs";
 
 const MINERU_ENABLED_KEY = `${config.prefsPrefix}.mineruEnabled`;
 const MINERU_API_KEY_KEY = `${config.prefsPrefix}.mineruApiKey`;

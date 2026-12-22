@@ -7,6 +7,12 @@ import {
 } from "../../utils/pluginPrefs";
 import { MAX_CHAT_FILE_BYTES } from "../attachmentStorage";
 import { sha256Hex } from "./syncPackage";
+import {
+  isWebDavEnabled,
+  WEB_DAV_SCOPE_PREF as SCOPE,
+} from "../../utils/webdavPrefs";
+
+export { isWebDavEnabled };
 
 /** Narrow credential interface. No Zotero storage, initialization or library runner calls. */
 type DavCredentials = {
@@ -24,7 +30,6 @@ type Readiness =
   | { ready: true; userId: number }
   | { ready: false; reason: "not-signed-in" | "webdav" };
 export type DavFile = { name: string; etag: string; size: number };
-const SCOPE = "syncWebDavScope";
 const activeRequests = new Set<AbortController>();
 let generation = 0;
 const XML =
@@ -100,14 +105,6 @@ export function openZoteroSyncSettings(): void {
       openPreferences: (pane: string) => void;
     }
   ).openPreferences("zotero-prefpane-sync");
-}
-
-/** Require an explicit destination choice. Old library-sync flags grant no WebDAV access. */
-export function isWebDavEnabled(): boolean {
-  return (
-    getZoteroPrefs()?.get?.(prefKey("syncEnabled"), true) === true &&
-    Boolean(readStringPref(SCOPE))
-  );
 }
 
 /** Cancel active transfers and invalidate older sessions, even across a quick off/on toggle. */
