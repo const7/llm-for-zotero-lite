@@ -1,4 +1,5 @@
 import { config } from "../../package.json";
+import { isWebDavEnabled } from "./webdavPrefs";
 
 const MINERU_ENABLED_KEY = `${config.prefsPrefix}.mineruEnabled`;
 const MINERU_API_KEY_KEY = `${config.prefsPrefix}.mineruApiKey`;
@@ -9,7 +10,6 @@ const MINERU_LOCAL_BACKEND_KEY = `${config.prefsPrefix}.mineruLocalBackend`;
 const MINERU_FORCE_OCR_KEY = `${config.prefsPrefix}.mineruForceOcr`;
 const MINERU_GLOBAL_AUTO_PARSE_KEY = `${config.prefsPrefix}.mineruGlobalAutoParse`;
 const MINERU_SYNC_ENABLED_KEY = `${config.prefsPrefix}.mineruSyncEnabled`;
-const SYNC_ENABLED_KEY = `${config.prefsPrefix}.syncEnabled`;
 const MINERU_MAX_AUTO_PAGES_KEY = `${config.prefsPrefix}.mineruMaxAutoPages`;
 const MINERU_EXCLUDE_PATTERNS_KEY = `${config.prefsPrefix}.mineruExcludePatterns`;
 const MINERU_LOCAL_SERVER_COMMAND_KEY = `${config.prefsPrefix}.mineruLocalServerCommand`;
@@ -324,11 +324,9 @@ export function isMineruSyncChosen(): boolean {
   return value === true || `${value || ""}`.toLowerCase() === "true";
 }
 
-/** MinerU results sync: chosen, and sync is on. */
+/** MinerU results sync requires an explicitly enabled Lite WebDAV transport. */
 export function isMineruSyncEnabled(): boolean {
-  return (
-    isMineruSyncChosen() && Zotero.Prefs.get(SYNC_ENABLED_KEY, true) !== false
-  );
+  return isMineruSyncChosen() && isWebDavEnabled();
 }
 
 // ── Auto-Watch Collections Configuration ─────────────────────────────────────

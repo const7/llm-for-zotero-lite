@@ -1,7 +1,6 @@
-import { appLogger } from "../../core/logging";
 import { unzipSync, zipSync } from "fflate";
 import { config, version as addonVersion } from "../../../package.json";
-import { joinLocalPath, getLocalParentPath } from "../../utils/localPath";
+import { joinLocalPath } from "../../utils/localPath";
 import {
   getIOUtils,
   getOSFile,
@@ -30,40 +29,39 @@ import {
   getItemKey,
 } from "./mineruCache";
 import { paperTextStore } from "../paperContent/paperTextStore";
-import { escapeRegExp, positiveIntOrNull } from "../../core/values";
+import { escapeRegExp } from "../../core/values";
+import {
+  zoteroAttachmentForItem,
+  zoteroAttachmentIdentity,
+} from "../../utils/zoteroAttachment";
+import {
+  findMineruDavPackages,
+  hasMineruDavName,
+  metadataMatchesName,
+  packagesForSource,
+  readMineruIndex,
+  openMineruDav,
+  parseMineruDavName,
+  putMineruDavPackage,
+  removeMineruDavPackage,
+} from "./mineruWebDav";
+import { sha256Hex } from "../sync/syncPackage";
+import {
+  MINERU_SYNC_PACKAGE_KIND,
+  MINERU_SYNC_PACKAGE_VERSION,
+  type MineruSyncMetadata,
+} from "./mineruSyncMetadata";
 
-export const MINERU_SYNC_PACKAGE_KIND = "llm-for-zotero/mineru-cache";
-export const MINERU_SYNC_PACKAGE_VERSION = 1;
+export {
+  MINERU_SYNC_PACKAGE_KIND,
+  MINERU_SYNC_PACKAGE_VERSION,
+  type MineruSyncMetadata,
+};
 export const MINERU_SYNC_ATTACHMENT_TITLE_PREFIX =
   "[LLM for Zotero] MinerU cache";
 export const MINERU_SYNC_METADATA_FILE = "_llm_sync.json";
 export const MINERU_LOCAL_SYNC_STATE_FILE = "_llm_sync_state.json";
 export const MINERU_CACHE_VERSION = "mineru-cache-v1";
-
-export type MineruSyncMetadata = {
-  kind: typeof MINERU_SYNC_PACKAGE_KIND;
-  version: typeof MINERU_SYNC_PACKAGE_VERSION;
-  createdAt: string;
-  generatedAt?: string;
-  updatedAt?: string;
-  addonName: string;
-  addonVersion: string;
-  mineruCacheVersion?: string;
-  cacheContentHash?: string;
-  attachmentId?: number;
-  attachmentKey?: string;
-  sourceAttachmentKey: string;
-  sourceAttachmentFilename?: string;
-  /**
-   * MD5 of the PDF file the cache was made from, as Zotero computes it.
-   * Proves a package belongs to a PDF whose key has changed (a copy to
-   * another library, or an export and import) once Zotero's copy link is
-   * gone. Packages made before this field existed have none.
-   */
-  sourcePdfMd5?: string;
-  parentItemKey?: string;
-  parsedAt?: string;
-};
 
 export type MineruAvailabilityStatus = "missing" | "local" | "synced" | "both";
 
@@ -76,7 +74,7 @@ export type MineruAvailability = {
 
 export type MineruAvailabilityOptions = {
   /**
-   * When false, a correctly named package attachment is enough to mark sync
+   * When false, a correctly named WebDAV package is enough to mark sync
    * availability. UI scans use this cheap path; restore/repair still validate
    * package bytes before writing local cache files.
    */
@@ -117,10 +115,6 @@ export type MineruSyncRestoreResult = {
   packageContentHash?: string;
   diverged?: boolean;
   reason?: string;
-};
-
-export type MineruSyncRestoreOptions = {
-  ignoreSyncPreference?: boolean;
 };
 
 export type MineruSyncMigrationResult = {
@@ -174,21 +168,11 @@ export type MineruAttachmentCleanupResult = {
     | "no_artifacts";
 };
 
-type AttachmentImportApi = {
-  importFromFile?: (options: {
-    file: nsIFile | string;
-    libraryID?: number;
-    parentItemID?: number;
-    title?: string;
-    fileBaseName?: string;
-    contentType?: string;
-  }) => Promise<Zotero.Item>;
-};
-
 type MineruLocalSyncState = {
   kind: typeof MINERU_SYNC_PACKAGE_KIND;
   restoredAt: string;
   sourceAttachmentKey: string;
+  sourceLibrary?: string;
   packageAttachmentId?: number;
   cacheContentHash: string;
 };
@@ -199,34 +183,6 @@ type ExtractedMineruSyncPackage = {
   files: MineruCacheFile[];
   contentHash: string;
 };
-
-type MineruPackageCandidate = {
-  item: Zotero.Item;
-  metadata?: MineruSyncMetadata;
-  bytes?: Uint8Array;
-  extracted?: ExtractedMineruSyncPackage;
-  contentHash?: string;
-  timestampMs: number;
-  titleMatched: boolean;
-};
-
-async function ensureDir(path: string): Promise<void> {
-  const io = getIOUtils();
-  if (io?.makeDirectory) {
-    await io.makeDirectory(path, {
-      createAncestors: true,
-      ignoreExisting: true,
-    });
-    return;
-  }
-  const osFile = getOSFile();
-  if (osFile?.makeDir) {
-    await osFile.makeDir(path, {
-      from: getLocalParentPath(path),
-      ignoreExisting: true,
-    });
-  }
-}
 
 function coerceToUint8Array(
   data: Uint8Array | ArrayBuffer | null | undefined,
@@ -464,6 +420,7 @@ function isDeletedItem(item: Zotero.Item | null | undefined): boolean {
   );
 }
 
+/** Enumerate library IDs available in this profile for an explicit batch. */
 function getKnownLibraryIds(): number[] {
   const ids = new Set<number>();
   const librariesApi = (
@@ -491,24 +448,6 @@ function getKnownLibraryIds(): number[] {
   return [...ids];
 }
 
-function findItemByLibraryAndKey(key: string): Zotero.Item | null {
-  const normalizedKey = key.trim();
-  if (!normalizedKey) return null;
-  for (const libraryID of getKnownLibraryIds()) {
-    try {
-      const item = Zotero.Items.getByLibraryAndKey(libraryID, normalizedKey);
-      if (item) return item;
-    } catch {
-      /* ignore lookup failures */
-    }
-  }
-  return null;
-}
-
-function buildPackageTitle(sourceAttachmentKey: string): string {
-  return `${MINERU_SYNC_ATTACHMENT_TITLE_PREFIX} ${sourceAttachmentKey}.zip`;
-}
-
 const MINERU_SYNC_PACKAGE_TITLE_PATTERN = new RegExp(
   `^${escapeRegExp(MINERU_SYNC_ATTACHMENT_TITLE_PREFIX)} (\\S+)\\.zip$`,
 );
@@ -524,10 +463,6 @@ export function parseMineruSyncPackageTitleKey(title: string): string | null {
   return match ? match[1] : null;
 }
 
-function getPackageTitleSourceKey(item: Zotero.Item): string | null {
-  return parseMineruSyncPackageTitleKey(getAttachmentTitle(item));
-}
-
 function getPackageAttachmentSearchText(item: Zotero.Item): string {
   return `${getAttachmentTitle(item)} ${getAttachmentFilename(item)}`.trim();
 }
@@ -541,6 +476,7 @@ export function isMineruSyncPackageAttachment(item: Zotero.Item): boolean {
   return isMineruSyncPackageTitle(getPackageAttachmentSearchText(item));
 }
 
+/** Record the source attachment and PDF fingerprint with a packaged parse result. */
 async function createMetadata(
   sourceAttachment: Zotero.Item,
   cacheContentHash: string,
@@ -561,6 +497,7 @@ async function createMetadata(
     attachmentId: sourceAttachment.id,
     attachmentKey: getItemKey(sourceAttachment),
     sourceAttachmentKey: getItemKey(sourceAttachment),
+    sourceLibrary: zoteroAttachmentForItem(sourceAttachment).library,
     sourceAttachmentFilename: getAttachmentFilename(sourceAttachment),
     sourcePdfMd5: (await getPdfMd5(sourceAttachment)) || undefined,
     parentItemKey: getItemKey(parentItem),
@@ -568,6 +505,7 @@ async function createMetadata(
   };
 }
 
+/** Validate source identifiers before using remote package metadata. */
 function parseMineruSyncMetadata(data: Uint8Array): MineruSyncMetadata | null {
   try {
     const parsed = JSON.parse(
@@ -577,7 +515,10 @@ function parseMineruSyncMetadata(data: Uint8Array): MineruSyncMetadata | null {
       parsed.kind !== MINERU_SYNC_PACKAGE_KIND ||
       parsed.version !== MINERU_SYNC_PACKAGE_VERSION ||
       typeof parsed.sourceAttachmentKey !== "string" ||
-      !parsed.sourceAttachmentKey.trim()
+      !parsed.sourceAttachmentKey.trim() ||
+      (parsed.sourcePdfMd5 !== undefined &&
+        (typeof parsed.sourcePdfMd5 !== "string" ||
+          !/^[a-f0-9]{32}$/i.test(parsed.sourcePdfMd5)))
     ) {
       return null;
     }
@@ -587,13 +528,16 @@ function parseMineruSyncMetadata(data: Uint8Array): MineruSyncMetadata | null {
   }
 }
 
+/** Read only bounded package metadata, returning null for an invalid archive. */
 export function readMineruSyncMetadataFromPackageBytes(
   zipBytes: Uint8Array,
 ): MineruSyncMetadata | null {
   try {
     // Inflate only the metadata entry, not the cache files.
     const entries = unzipSync(zipBytes, {
-      filter: (file) => file.name === MINERU_SYNC_METADATA_FILE,
+      filter: (file) =>
+        file.name === MINERU_SYNC_METADATA_FILE &&
+        file.originalSize <= 1024 * 1024,
     });
     const metadataBytes = entries[MINERU_SYNC_METADATA_FILE];
     return metadataBytes ? parseMineruSyncMetadata(metadataBytes) : null;
@@ -692,96 +636,6 @@ export async function buildMineruSyncPackageBytes(
   return content ? packMineruSyncPackage(sourceAttachment, content) : null;
 }
 
-function getTempRootDir(): string {
-  const tempPath =
-    (
-      Zotero as unknown as {
-        getTempDirectory?: () => { path?: string } | null;
-      }
-    ).getTempDirectory?.()?.path || "";
-  return joinLocalPath(
-    tempPath || getMineruCacheDir(),
-    "llm-for-zotero-mineru-sync",
-  );
-}
-
-async function writeTempPackageFile(
-  sourceAttachmentKey: string,
-  bytes: Uint8Array,
-): Promise<string> {
-  const dir = getTempRootDir();
-  await ensureDir(dir);
-  const safeKey = sourceAttachmentKey.replace(/[^A-Za-z0-9_-]/g, "_");
-  const filePath = joinLocalPath(
-    dir,
-    `${MINERU_SYNC_ATTACHMENT_TITLE_PREFIX.replace(/[^A-Za-z0-9_-]+/g, "-")}-${safeKey}-${Date.now()}.zip`,
-  );
-  await writeFileBytes(filePath, bytes);
-  return filePath;
-}
-
-function pathToNsIFile(filePath: string): nsIFile | string {
-  const zoteroFile = (
-    Zotero as unknown as {
-      File?: { pathToFile?: (pathOrFile: string) => nsIFile };
-    }
-  ).File;
-  if (zoteroFile?.pathToFile) {
-    try {
-      return zoteroFile.pathToFile(filePath);
-    } catch {
-      /* fall through */
-    }
-  }
-
-  const components = (
-    globalThis as unknown as {
-      Components?: {
-        classes?: Record<
-          string,
-          { createInstance: (iface: unknown) => nsIFile }
-        >;
-        interfaces?: { nsIFile?: unknown };
-      };
-    }
-  ).Components;
-  const localFileClass = components?.classes?.["@mozilla.org/file/local;1"];
-  const nsIFileIface = components?.interfaces?.nsIFile;
-  if (localFileClass && nsIFileIface) {
-    try {
-      const file = localFileClass.createInstance(nsIFileIface);
-      file.initWithPath(filePath);
-      return file;
-    } catch {
-      /* fall through */
-    }
-  }
-
-  return filePath;
-}
-
-async function deletePackageAttachment(item: Zotero.Item): Promise<void> {
-  clearPackageTitleIndexes();
-  const eraseTx = (item as unknown as { eraseTx?: () => Promise<void> })
-    .eraseTx;
-  if (typeof eraseTx === "function") {
-    await eraseTx.call(item);
-    return;
-  }
-  (item as unknown as { deleted?: boolean }).deleted = true;
-  await item.saveTx();
-}
-
-async function readAttachmentFileBytes(
-  item: Zotero.Item,
-): Promise<Uint8Array | null> {
-  const path = await (
-    item as unknown as { getFilePathAsync?: () => Promise<string | false> }
-  ).getFilePathAsync?.();
-  if (!path) return null;
-  return readFileBytes(path);
-}
-
 async function computeLocalMineruCacheContentHash(
   attachmentId: number,
 ): Promise<string | null> {
@@ -799,81 +653,6 @@ async function computeLocalMineruCacheContentHash(
   return entries["full.md"] ? computeCacheEntriesContentHash(entries) : null;
 }
 
-function mayBeMineruSyncPackageAttachment(item: Zotero.Item): boolean {
-  const filename = getAttachmentFilename(item).toLowerCase();
-  const contentType = String(
-    (item as unknown as { attachmentContentType?: unknown })
-      .attachmentContentType || "",
-  ).toLowerCase();
-  return (
-    filename.endsWith(".zip") ||
-    contentType.includes("zip") ||
-    isMineruSyncPackageAttachment(item)
-  );
-}
-
-async function packageAttachmentHasMetadata(
-  item: Zotero.Item,
-): Promise<boolean> {
-  if (!mayBeMineruSyncPackageAttachment(item)) return false;
-  const bytes = await readAttachmentFileBytes(item);
-  return Boolean(bytes && readMineruSyncMetadataFromPackageBytes(bytes));
-}
-
-function getPackageTimestampMs(metadata?: MineruSyncMetadata): number {
-  if (!metadata) return 0;
-  for (const value of [
-    metadata.updatedAt,
-    metadata.generatedAt,
-    metadata.createdAt,
-  ]) {
-    if (typeof value !== "string" || !value.trim()) continue;
-    const timestamp = Date.parse(value);
-    if (Number.isFinite(timestamp)) return timestamp;
-  }
-  return 0;
-}
-
-async function packageProvenanceMatchesSource(
-  metadata: MineruSyncMetadata | undefined,
-  sourceAttachment: Zotero.Item,
-): Promise<boolean> {
-  if (!metadata) return true;
-  const metadataKey = String(
-    metadata.sourceAttachmentKey || metadata.attachmentKey || "",
-  ).trim();
-  const sourceKey = getItemKey(sourceAttachment);
-  if (metadataKey && sourceKey && metadataKey !== sourceKey) {
-    appLogger.warn(
-      "LLM: MinerU sync package source key mismatch",
-      metadataKey,
-      sourceAttachment.id,
-    );
-    return false;
-  }
-  return true;
-}
-
-/**
- * Decides whether a package belongs to one PDF.
- */
-type PackageSourceMatcher = {
-  /** The PDF's own key, the one a package published for it names. */
-  sourceKey: string;
-  /** Whether `packageItem` sits beside the PDF, under the same parent. */
-  isBeside(packageItem: Zotero.Item): boolean;
-  /**
-   * Whether `packageItem`, naming `key`, belongs to the PDF. Pass the
-   * package's metadata to let its PDF fingerprint decide when the key and
-   * Zotero's copy link do not.
-   */
-  accepts(
-    key: string,
-    packageItem: Zotero.Item,
-    metadata?: MineruSyncMetadata | null,
-  ): Promise<boolean>;
-};
-
 /** MD5 of the PDF's file as Zotero computes it, or null without a file. */
 async function getPdfMd5(pdf: Zotero.Item): Promise<string | null> {
   try {
@@ -884,71 +663,6 @@ async function getPdfMd5(pdf: Zotero.Item): Promise<string | null> {
   } catch {
     return null;
   }
-}
-
-/**
- * Whether the PDF with `key` in another library is the one Zotero copied
- * `sourceAttachment` from or to. Copying an item to another library gives
- * the PDF and its package new keys but keeps the package's title and
- * metadata, and Zotero links each copy to its original.
- */
-async function isLinkedCopyOfSource(
-  key: string,
-  sourceAttachment: Zotero.Item,
-): Promise<boolean> {
-  const sourceLibraryID = getLibraryIdOf(sourceAttachment);
-  if (sourceLibraryID === null) return false;
-  for (const libraryID of getKnownLibraryIds()) {
-    if (libraryID === sourceLibraryID) continue;
-    try {
-      const original = Zotero.Items.getByLibraryAndKey(libraryID, key);
-      if (!original) continue;
-      const linked = await original.getLinkedItem(sourceLibraryID, true);
-      if (linked && linked.id === sourceAttachment.id) return true;
-    } catch {
-      /* ignore lookup failures */
-    }
-  }
-  return false;
-}
-
-/**
- * A package belongs to a PDF when it names the PDF's key. A package beside
- * the PDF that names another key also belongs to it when Zotero links the
- * PDF with that key as this one's copy, or when the package records this
- * PDF file's fingerprint: a copy whose original was deleted, or an export
- * and import, leaves no link. Only packages beside the PDF get these
- * checks, so a library-wide scan never runs them per package. Each check
- * runs at most once per matcher.
- */
-function packageSourceMatcher(
-  sourceKey: string,
-  sourceAttachment?: Zotero.Item,
-): PackageSourceMatcher {
-  const copyChecks = new Map<string, Promise<boolean>>();
-  let pdfMd5: Promise<string | null> | null = null;
-  const isBeside = (packageItem: Zotero.Item) =>
-    Boolean(
-      sourceAttachment?.parentID &&
-      packageItem.parentID === sourceAttachment.parentID,
-    );
-  return {
-    sourceKey,
-    isBeside,
-    async accepts(key, packageItem, metadata) {
-      if (key === sourceKey) return true;
-      if (!sourceAttachment || !isBeside(packageItem)) return false;
-      let copyCheck = copyChecks.get(key);
-      if (!copyCheck) {
-        copyCheck = isLinkedCopyOfSource(key, sourceAttachment);
-        copyChecks.set(key, copyCheck);
-      }
-      if (await copyCheck) return true;
-      if (!metadata?.sourcePdfMd5) return false;
-      pdfMd5 ??= getPdfMd5(sourceAttachment);
-      return metadata.sourcePdfMd5 === (await pdfMd5);
-    },
-  };
 }
 
 /**
@@ -977,11 +691,21 @@ function matchesShippedContentHashFormula(
   return false;
 }
 
+/** Validate the bounded archive and content fingerprint before restoring any files. */
 function extractPackageFiles(
   zipBytes: Uint8Array,
 ): ExtractedMineruSyncPackage | null {
   try {
-    const zipEntries = unzipSync(zipBytes);
+    let expandedSize = 0;
+    const zipEntries = unzipSync(zipBytes, {
+      /** Cap total uncompressed bytes before allocating archive entries. */
+      filter(file) {
+        expandedSize += file.originalSize;
+        if (expandedSize > 512 * 1024 * 1024)
+          throw new Error("MinerU package too large.");
+        return true;
+      },
+    });
     const metadataBytes = zipEntries[MINERU_SYNC_METADATA_FILE];
     const metadata = metadataBytes
       ? parseMineruSyncMetadata(metadataBytes)
@@ -1047,357 +771,16 @@ function extractPackageFiles(
   }
 }
 
-/**
- * Attachments in `libraryID` whose title matches, through one DB query.
- * Children of a trashed parent are kept, so a write can still move or delete
- * them; attachments that are themselves in the trash are dropped. Never
- * throws.
- */
-async function searchAttachmentsByTitle(
-  libraryID: number,
-  operator: "is" | "beginsWith",
-  title: string,
-): Promise<Zotero.Item[]> {
-  if (typeof Zotero.Search !== "function") return [];
-  try {
-    const search = new Zotero.Search({ libraryID });
-    search.addCondition("itemType", "is", "attachment");
-    search.addCondition("title", operator, title);
-    // Zotero.Search leaves out the trash and its children by default.
-    search.addCondition("includeDeleted", "true");
-    const items = await Zotero.Items.getAsync(await search.search());
-    return items.filter(
-      (item) => item?.isAttachment?.() && !isDeletedItem(item),
-    );
-  } catch {
-    return [];
-  }
-}
-
-function getLibraryIdOf(item: Zotero.Item): number | null {
-  const libraryID = Number(item.libraryID);
-  return Number.isFinite(libraryID) && libraryID > 0
-    ? Math.floor(libraryID)
-    : null;
-}
-
-async function searchPackageAttachmentsByTitle(
-  libraryID: number,
-  sourceAttachmentKey: string,
-): Promise<Zotero.Item[]> {
-  return searchAttachmentsByTitle(
-    libraryID,
-    "is",
-    buildPackageTitle(sourceAttachmentKey),
-  );
-}
-
-// Availability is checked once per PDF across a library, so read-only lookups
-// share one title query per library for a few seconds instead of one query
-// per PDF. This module clears it whenever it adds, moves, or deletes a package.
-const PACKAGE_TITLE_INDEX_TTL_MS = 5000;
-const packageTitleIndexes = new Map<
-  number,
-  { builtAt: number; idsByKey: Promise<Map<string, number[]>> }
->();
-
-function clearPackageTitleIndexes(): void {
-  packageTitleIndexes.clear();
-  fingerprintVerdicts.clear();
-}
-
-async function buildPackageTitleIndex(
-  libraryID: number,
-): Promise<Map<string, number[]>> {
-  const idsByKey = new Map<string, number[]>();
-  for (const item of await searchAttachmentsByTitle(
-    libraryID,
-    "beginsWith",
-    MINERU_SYNC_ATTACHMENT_TITLE_PREFIX,
-  )) {
-    const key = getPackageTitleSourceKey(item);
-    if (!key) continue;
-    idsByKey.set(key, [...(idsByKey.get(key) || []), item.id]);
-  }
-  return idsByKey;
-}
-
-async function getIndexedPackageAttachments(
-  libraryID: number,
-  sourceAttachmentKey: string,
-): Promise<Zotero.Item[]> {
-  const now = Date.now();
-  let index = packageTitleIndexes.get(libraryID);
-  if (!index || now - index.builtAt > PACKAGE_TITLE_INDEX_TTL_MS) {
-    index = { builtAt: now, idsByKey: buildPackageTitleIndex(libraryID) };
-    packageTitleIndexes.set(libraryID, index);
-  }
-  const items: Zotero.Item[] = [];
-  for (const id of (await index.idsByKey).get(sourceAttachmentKey) || []) {
-    const item = Zotero.Items.get(id);
-    if (item?.isAttachment?.() && !isDeletedItem(item)) items.push(item);
-  }
-  return items;
-}
-
-async function collectPackageAttachmentCandidates(
-  sourceAttachment: Zotero.Item,
-  options: { readOnly?: boolean } = {},
-): Promise<Zotero.Item[]> {
-  const sourceKey = getItemKey(sourceAttachment);
-  if (!sourceKey) return [];
-
-  const candidates: Zotero.Item[] = [];
-  const parentItem = getParentItem(sourceAttachment);
-  if (parentItem?.getAttachments) {
-    for (const attachmentId of parentItem.getAttachments()) {
-      const item = Zotero.Items.get(attachmentId);
-      if (
-        item?.isAttachment?.() &&
-        !(item as unknown as { deleted?: boolean }).deleted
-      ) {
-        candidates.push(item);
-      }
-    }
-    // Retrieve Metadata and drag and drop move the PDF but not its package,
-    // so packages titled for the PDF are also found anywhere in the library.
-    const libraryID = getLibraryIdOf(sourceAttachment);
-    if (libraryID !== null) {
-      const seenIds = new Set(candidates.map((item) => item.id));
-      const titled = options.readOnly
-        ? await getIndexedPackageAttachments(libraryID, sourceKey)
-        : await searchPackageAttachmentsByTitle(libraryID, sourceKey);
-      for (const item of titled) {
-        if (seenIds.has(item.id)) continue;
-        seenIds.add(item.id);
-        candidates.push(item);
-      }
-    }
-  } else {
-    const libraryID = Number(sourceAttachment.libraryID);
-    if (Number.isFinite(libraryID) && libraryID > 0) {
-      try {
-        const items = await Zotero.Items.getAll(
-          Math.floor(libraryID),
-          false,
-          false,
-          false,
-        );
-        for (const item of items) {
-          if (
-            item?.isAttachment?.() &&
-            !(item as unknown as { deleted?: boolean }).deleted
-          ) {
-            candidates.push(item);
-          }
-        }
-      } catch {
-        /* ignore */
-      }
-    }
-  }
-
-  return candidates;
-}
-
-// Availability lookups read no package and run for every PDF a view lists,
-// so a fingerprint verdict is read and hashed once per package and PDF.
-const fingerprintVerdicts = new Map<string, Promise<boolean>>();
-
-function packageMatchesByFingerprint(
-  matcher: PackageSourceMatcher,
-  key: string,
-  packageItem: Zotero.Item,
-  sourceAttachment: Zotero.Item,
-): Promise<boolean> {
-  const memoKey = `${sourceAttachment.id}:${packageItem.id}`;
-  let verdict = fingerprintVerdicts.get(memoKey);
-  if (!verdict) {
-    verdict = readAttachmentFileBytes(packageItem)
-      .then((bytes) =>
-        matcher.accepts(
-          key,
-          packageItem,
-          bytes ? readMineruSyncMetadataFromPackageBytes(bytes) : null,
-        ),
-      )
-      .catch(() => false);
-    fingerprintVerdicts.set(memoKey, verdict);
-  }
-  return verdict;
-}
-
-async function findPackageCandidatesForSource(
-  sourceAttachment: Zotero.Item,
-  options: {
-    loadBytes?: boolean;
-    requireReadable?: boolean;
-    readOnly?: boolean;
-  } = {},
-): Promise<MineruPackageCandidate[]> {
-  const sourceKey = getItemKey(sourceAttachment);
-  if (!sourceKey) return [];
-
-  const matches: MineruPackageCandidate[] = [];
-  const matcher = packageSourceMatcher(sourceKey, sourceAttachment);
-  const candidates = await collectPackageAttachmentCandidates(
-    sourceAttachment,
-    { readOnly: options.readOnly },
-  );
-  for (const item of candidates) {
-    // A package titled for another source belongs to this one only through
-    // the matcher's copy link or its fingerprint.
-    const titleKey = getPackageTitleSourceKey(item);
-    const shouldRead = Boolean(options.loadBytes || options.requireReadable);
-    let bytes: Uint8Array | null = null;
-    if (titleKey && !(await matcher.accepts(titleKey, item))) {
-      // Only a package beside the PDF can prove it by its fingerprint.
-      if (!matcher.isBeside(item)) continue;
-      if (shouldRead) {
-        bytes = await readAttachmentFileBytes(item).catch(() => null);
-        const metadata = bytes
-          ? readMineruSyncMetadataFromPackageBytes(bytes)
-          : null;
-        if (!(await matcher.accepts(titleKey, item, metadata))) continue;
-      } else if (
-        !(await packageMatchesByFingerprint(
-          matcher,
-          titleKey,
-          item,
-          sourceAttachment,
-        ))
-      ) {
-        continue;
-      }
-    }
-    const titleMatched =
-      titleKey !== null ||
-      (isMineruSyncPackageAttachment(item) &&
-        getPackageAttachmentSearchText(item).includes(sourceKey));
-    const filename = getAttachmentFilename(item).toLowerCase();
-    const contentType = String(
-      (item as unknown as { attachmentContentType?: unknown })
-        .attachmentContentType || "",
-    ).toLowerCase();
-    const zipish = filename.endsWith(".zip") || contentType.includes("zip");
-    if (!titleMatched && !zipish) continue;
-
-    try {
-      if (!titleMatched && !shouldRead) continue;
-      if (shouldRead) bytes ??= await readAttachmentFileBytes(item);
-      // A library-wide scan reaches every ZIP attachment, so one whose title
-      // does not name the source is extracted only after its metadata does.
-      if (
-        !titleMatched &&
-        (!bytes ||
-          readMineruSyncMetadataFromPackageBytes(bytes)?.sourceAttachmentKey !==
-            sourceKey)
-      ) {
-        continue;
-      }
-      const extracted = bytes ? extractPackageFiles(bytes) : null;
-      const metadata = extracted?.metadata;
-      if (
-        metadata &&
-        !(await matcher.accepts(metadata.sourceAttachmentKey, item, metadata))
-      ) {
-        continue;
-      }
-      if (options.requireReadable && !extracted) continue;
-      if (!titleMatched && !extracted) continue;
-      matches.push({
-        item,
-        metadata,
-        bytes: bytes || undefined,
-        extracted: extracted || undefined,
-        contentHash: extracted?.contentHash,
-        timestampMs: getPackageTimestampMs(metadata),
-        titleMatched,
-      });
-    } catch {
-      /* ignore unreadable non-package attachments */
-    }
-  }
-  return matches;
-}
-
-function selectBestPackageCandidate(
-  candidates: MineruPackageCandidate[],
-): MineruPackageCandidate | null {
-  const readable = candidates.filter((candidate) => candidate.extracted);
-  if (!readable.length) return null;
-  readable.sort((a, b) => {
-    const byTime = b.timestampMs - a.timestampMs;
-    if (byTime !== 0) return byTime;
-    return b.item.id - a.item.id;
-  });
-  return readable[0];
-}
-
-async function prunePackageCandidates(
-  candidates: MineruPackageCandidate[],
-  keepAttachmentId?: number,
-): Promise<void> {
-  for (const candidate of candidates) {
-    if (candidate.item.id === keepAttachmentId) continue;
-    try {
-      await deletePackageAttachment(candidate.item);
-    } catch {
-      appLogger.warn(
-        "LLM: Failed to prune duplicate MinerU sync package",
-        candidate.item.id,
-      );
-    }
-  }
-}
-
-/**
- * Moves a kept package beside its PDF: under the PDF's current parent, or
- * standalone when the PDF has none. Skips a package that cannot or should
- * not move. Never throws.
- */
-async function movePackageBesideSource(
-  packageItem: Zotero.Item,
-  sourceAttachment: Zotero.Item,
-): Promise<void> {
-  try {
-    const targetParent = getParentItem(sourceAttachment);
-    if (sourceAttachment.parentID && !targetParent) return;
-    const targetParentId = targetParent ? targetParent.id : false;
-    if (
-      (packageItem.parentID || false) === targetParentId ||
-      isDeletedItem(packageItem) ||
-      isDeletedItem(targetParent) ||
-      packageItem.isEditable?.() === false ||
-      getLibraryIdOf(packageItem) !== getLibraryIdOf(sourceAttachment)
-    ) {
-      return;
-    }
-    packageItem.parentID = targetParentId;
-    await packageItem.saveTx();
-    clearPackageTitleIndexes();
-  } catch (error) {
-    // A failed save has already reloaded the item and dropped the change.
-    appLogger.warn(
-      "LLM: Failed to move MinerU sync package beside its PDF",
-      packageItem.id,
-      error,
-    );
-  }
-}
-
+/** Report an exact directory match for UI scans or validate a full remote package. */
 export async function hasSyncedMineruPackageForAttachment(
   sourceAttachment: Zotero.Item,
   options: MineruAvailabilityOptions = {},
 ): Promise<boolean> {
-  if (!isPdfAttachment(sourceAttachment)) return false;
-  const validateSyncedPackage = options.validateSyncedPackage !== false;
-  const candidates = await findPackageCandidatesForSource(sourceAttachment, {
-    loadBytes: validateSyncedPackage,
-    requireReadable: validateSyncedPackage,
-    readOnly: true,
-  });
-  return candidates.length > 0;
+  if (!isPdfAttachment(sourceAttachment) || !isMineruSyncEnabled())
+    return false;
+  if (options.validateSyncedPackage === false)
+    return hasMineruDavName(sourceAttachment);
+  return Boolean(await selectDavPackage(sourceAttachment));
 }
 
 export async function getMineruAvailabilityForAttachment(
@@ -1450,47 +833,11 @@ export async function getMineruAvailabilityForAttachmentId(
   return getMineruAvailabilityForAttachment(item, options);
 }
 
-async function importPackageAttachment(params: {
-  sourceAttachment: Zotero.Item;
-  packageBytes: Uint8Array;
-}): Promise<Zotero.Item | null> {
-  const attachmentsApi = (
-    Zotero as unknown as { Attachments?: AttachmentImportApi }
-  ).Attachments;
-  if (!attachmentsApi?.importFromFile) return null;
-
-  const sourceKey = getItemKey(params.sourceAttachment);
-  const tempPath = await writeTempPackageFile(sourceKey, params.packageBytes);
-  const parentItem = getParentItem(params.sourceAttachment);
-  const title = buildPackageTitle(sourceKey);
-  const filename = title.replace(/^\[/, "").replace(/[^A-Za-z0-9._-]+/g, "-");
-
-  try {
-    const imported = await attachmentsApi.importFromFile({
-      file: pathToNsIFile(tempPath),
-      libraryID: parentItem ? undefined : params.sourceAttachment.libraryID,
-      parentItemID: parentItem?.id,
-      title,
-      fileBaseName: filename.replace(/\.zip$/i, ""),
-      contentType: "application/zip",
-    });
-
-    try {
-      imported.setField?.("title", title);
-      await imported.saveTx();
-    } catch {
-      /* imported item may already have the title */
-    }
-    clearPackageTitleIndexes();
-    return imported;
-  } finally {
-    void removePath(tempPath);
-  }
-}
-
+/** Persist the verified source identity next to the local cache for later cleanup. */
 async function writeLocalSyncState(params: {
   attachmentId: number;
   sourceAttachmentKey: string;
+  sourceLibrary?: string;
   packageAttachmentId?: number;
   cacheContentHash: string;
 }): Promise<void> {
@@ -1498,6 +845,7 @@ async function writeLocalSyncState(params: {
     kind: MINERU_SYNC_PACKAGE_KIND,
     restoredAt: new Date().toISOString(),
     sourceAttachmentKey: params.sourceAttachmentKey,
+    sourceLibrary: params.sourceLibrary,
     packageAttachmentId: params.packageAttachmentId,
     cacheContentHash: params.cacheContentHash,
   };
@@ -1510,44 +858,28 @@ async function writeLocalSyncState(params: {
   );
 }
 
-function parseMineruLocalSyncState(
-  value: unknown,
-): MineruLocalSyncState | null {
-  const record = value as Partial<MineruLocalSyncState> | null | undefined;
-  if (
-    !record ||
-    record.kind !== MINERU_SYNC_PACKAGE_KIND ||
-    typeof record.sourceAttachmentKey !== "string" ||
-    !record.sourceAttachmentKey.trim() ||
-    typeof record.cacheContentHash !== "string" ||
-    !record.cacheContentHash.trim()
-  ) {
-    return null;
-  }
-  const packageAttachmentId = Number(record.packageAttachmentId);
-  return {
-    kind: MINERU_SYNC_PACKAGE_KIND,
-    restoredAt: typeof record.restoredAt === "string" ? record.restoredAt : "",
-    sourceAttachmentKey: record.sourceAttachmentKey.trim(),
-    packageAttachmentId:
-      Number.isFinite(packageAttachmentId) && packageAttachmentId > 0
-        ? Math.floor(packageAttachmentId)
-        : undefined,
-    cacheContentHash: record.cacheContentHash.trim(),
-  };
-}
-
-async function readLocalSyncState(
-  attachmentId: number,
-): Promise<MineruLocalSyncState | null> {
+/** Read a previously validated remote identity before an item is erased. */
+async function readLocalDavIdentity(attachmentId: number): Promise<{
+  library: string;
+  key: string;
+} | null> {
   const bytes = await readFileBytes(
     joinLocalPath(getMineruItemDir(attachmentId), MINERU_LOCAL_SYNC_STATE_FILE),
   );
   if (!bytes) return null;
   try {
-    return parseMineruLocalSyncState(
-      JSON.parse(new TextDecoder("utf-8").decode(bytes)),
-    );
+    const state = JSON.parse(
+      new TextDecoder().decode(bytes),
+    ) as MineruLocalSyncState;
+    if (
+      state.kind !== MINERU_SYNC_PACKAGE_KIND ||
+      !/^(?:u:[1-9]\d*|g:[1-9]\d*|local:[A-Za-z0-9]+)$/.test(
+        state.sourceLibrary || "",
+      ) ||
+      !/^[A-Z0-9]{8}$/.test(state.sourceAttachmentKey)
+    )
+      return null;
+    return { library: state.sourceLibrary!, key: state.sourceAttachmentKey };
   } catch {
     return null;
   }
@@ -1583,157 +915,18 @@ function yieldToUi(delayMs: number): Promise<void> {
   });
 }
 
+/** Publish a finished local cache by attachment ID when the user enabled MinerU sync. */
 export async function publishMineruCachePackageForAttachment(
   attachmentId: number,
 ): Promise<MineruSyncPublishResult> {
-  if (!isMineruSyncEnabled()) {
-    return { status: "disabled", attachmentId };
-  }
-
-  try {
-    const sourceAttachment = Zotero.Items.get(attachmentId);
-    if (!sourceAttachment) return { status: "not_found", attachmentId };
-    if (!isPdfAttachment(sourceAttachment)) {
-      return { status: "not_pdf", attachmentId };
-    }
-    const sourceKey = getItemKey(sourceAttachment);
-    if (!sourceKey) return { status: "missing_key", attachmentId };
-
-    const content = await collectMineruSyncPackageContent(sourceAttachment);
-    if (!content) return { status: "no_cache", attachmentId };
-
-    const existing = await findPackageCandidatesForSource(sourceAttachment, {
-      loadBytes: true,
-      requireReadable: false,
-    });
-    const equivalent = selectBestPackageCandidate(
-      existing.filter(
-        (candidate) => candidate.contentHash === content.contentHash,
-      ),
-    );
-    if (equivalent) {
-      await prunePackageCandidates(existing, equivalent.item.id);
-      await movePackageBesideSource(equivalent.item, sourceAttachment);
-      return {
-        status: "up_to_date",
-        attachmentId,
-        packageAttachmentId: equivalent.item.id,
-      };
-    }
-
-    const imported = await importPackageAttachment({
-      sourceAttachment,
-      packageBytes: await packMineruSyncPackage(sourceAttachment, content),
-    });
-    if (!imported) {
-      return {
-        status: "unsupported_io",
-        attachmentId,
-        reason: "Zotero attachment import is unavailable",
-      };
-    }
-    await prunePackageCandidates(existing, imported.id);
-    return {
-      status: "published",
-      attachmentId,
-      packageAttachmentId: imported.id,
-    };
-  } catch (error) {
-    return {
-      status: "error",
-      attachmentId,
-      reason: error instanceof Error ? error.message : String(error),
-    };
-  }
+  return publishDavCache(attachmentId);
 }
 
+/** Restore a missing local cache without overwriting existing parsed files. */
 export async function ensureMineruRuntimeCacheForAttachment(
   sourceAttachment: Zotero.Item,
-  options: MineruSyncRestoreOptions = {},
 ): Promise<MineruSyncRestoreResult> {
-  const result = await restoreMineruRuntimeCacheFromPackage(
-    sourceAttachment,
-    options,
-  );
-  const packageItem =
-    result.status === "restored" && result.packageAttachmentId
-      ? Zotero.Items.get(result.packageAttachmentId)
-      : null;
-  // Chat and agent reads come through here: they do not wait on Zotero's DB
-  // transaction queue for the move.
-  if (packageItem) void movePackageBesideSource(packageItem, sourceAttachment);
-  return result;
-}
-
-async function restoreMineruRuntimeCacheFromPackage(
-  sourceAttachment: Zotero.Item,
-  options: MineruSyncRestoreOptions = {},
-): Promise<MineruSyncRestoreResult> {
-  const attachmentId = sourceAttachment.id;
-  if (!options.ignoreSyncPreference && !isMineruSyncEnabled()) {
-    return { status: "disabled", attachmentId };
-  }
-  if (!isPdfAttachment(sourceAttachment))
-    return { status: "not_pdf", attachmentId };
-  const sourceKey = getItemKey(sourceAttachment);
-  if (!sourceKey) return { status: "missing_key", attachmentId };
-
-  try {
-    return (
-      (await withMineruCacheWrite<MineruSyncRestoreResult>(
-        attachmentId,
-        async (write) => {
-          if (await hasCachedMineruMd(attachmentId)) {
-            return { status: "already_cached", attachmentId };
-          }
-
-          const candidates = await findPackageCandidatesForSource(
-            sourceAttachment,
-            {
-              loadBytes: true,
-              requireReadable: false,
-            },
-          );
-          if (!candidates.length) return { status: "no_package", attachmentId };
-
-          const selected = selectBestPackageCandidate(candidates);
-          if (!selected?.extracted) {
-            return { status: "invalid_package", attachmentId };
-          }
-
-          const packageContentHash = selected.extracted.contentHash;
-
-          await removePath(getMineruItemDir(attachmentId));
-          await write(selected.extracted.mdContent, selected.extracted.files);
-          await writeRestoredSourceProvenance({
-            sourceAttachment,
-            packageAttachmentId: selected.item.id,
-            cacheContentHash: packageContentHash,
-          });
-          await writeLocalSyncState({
-            attachmentId,
-            sourceAttachmentKey: sourceKey,
-            packageAttachmentId: selected.item.id,
-            cacheContentHash: packageContentHash,
-          });
-          await invalidateMineruRuntimeCache(attachmentId);
-          return {
-            status: "restored",
-            attachmentId,
-            packageAttachmentId: selected.item.id,
-            packageContentHash,
-          };
-        },
-        { skipIfBusy: true },
-      )) ?? { status: "busy", attachmentId }
-    );
-  } catch (error) {
-    return {
-      status: "error",
-      attachmentId,
-      reason: error instanceof Error ? error.message : String(error),
-    };
-  }
+  return restoreDavCache(sourceAttachment);
 }
 
 export async function ensureMineruCacheDirForAttachment(
@@ -1761,124 +954,11 @@ export async function ensureMineruCacheDirForAttachment(
   return undefined;
 }
 
+/** Compare local and remote results without overwriting diverged caches. */
 export async function repairSyncedMineruCacheForAttachment(
   sourceAttachment: Zotero.Item,
-  options: MineruSyncRestoreOptions = {},
 ): Promise<MineruSyncRestoreResult> {
-  // The package moves after the cache write lock is released.
-  const result = await repairSyncedMineruCacheFromPackage(
-    sourceAttachment,
-    options,
-  );
-  const packageItem =
-    (result.status === "restored" || result.status === "already_cached") &&
-    result.packageAttachmentId
-      ? Zotero.Items.get(result.packageAttachmentId)
-      : null;
-  if (packageItem) await movePackageBesideSource(packageItem, sourceAttachment);
-  return result;
-}
-
-async function repairSyncedMineruCacheFromPackage(
-  sourceAttachment: Zotero.Item,
-  options: MineruSyncRestoreOptions = {},
-): Promise<MineruSyncRestoreResult> {
-  const attachmentId = sourceAttachment.id;
-  if (!options.ignoreSyncPreference && !isMineruSyncEnabled()) {
-    return { status: "disabled", attachmentId };
-  }
-  if (!isPdfAttachment(sourceAttachment))
-    return { status: "not_pdf", attachmentId };
-  const sourceKey = getItemKey(sourceAttachment);
-  if (!sourceKey) return { status: "missing_key", attachmentId };
-
-  try {
-    return (
-      (await withMineruCacheWrite<MineruSyncRestoreResult>(
-        attachmentId,
-        async (write) => {
-          const candidates = await findPackageCandidatesForSource(
-            sourceAttachment,
-            {
-              loadBytes: true,
-              requireReadable: false,
-            },
-          );
-          if (!candidates.length) return { status: "no_package", attachmentId };
-
-          const selected = selectBestPackageCandidate(candidates);
-          if (!selected?.extracted) {
-            return { status: "invalid_package", attachmentId };
-          }
-          await prunePackageCandidates(candidates, selected.item.id);
-
-          const uniqueHashes = new Set(
-            candidates
-              .map((candidate) => candidate.contentHash)
-              .filter((hash): hash is string => Boolean(hash)),
-          );
-          const diverged = uniqueHashes.size > 1;
-          if (diverged) {
-            appLogger.warn(
-              "LLM: MinerU sync package divergence detected",
-              sourceKey,
-              [...uniqueHashes],
-            );
-          }
-          const packageContentHash = selected.extracted.contentHash;
-          const localContentHash =
-            await computeLocalMineruCacheContentHash(attachmentId);
-
-          if (localContentHash && localContentHash === packageContentHash) {
-            await writeLocalSyncState({
-              attachmentId,
-              sourceAttachmentKey: sourceKey,
-              packageAttachmentId: selected.item.id,
-              cacheContentHash: packageContentHash,
-            });
-            return {
-              status: "already_cached",
-              attachmentId,
-              packageAttachmentId: selected.item.id,
-              localContentHash,
-              packageContentHash,
-              diverged,
-            };
-          }
-
-          await removePath(getMineruItemDir(attachmentId));
-          await write(selected.extracted.mdContent, selected.extracted.files);
-          await writeRestoredSourceProvenance({
-            sourceAttachment,
-            packageAttachmentId: selected.item.id,
-            cacheContentHash: packageContentHash,
-          });
-          await writeLocalSyncState({
-            attachmentId,
-            sourceAttachmentKey: sourceKey,
-            packageAttachmentId: selected.item.id,
-            cacheContentHash: packageContentHash,
-          });
-          await invalidateMineruRuntimeCache(attachmentId);
-          return {
-            status: "restored",
-            attachmentId,
-            packageAttachmentId: selected.item.id,
-            localContentHash: localContentHash || undefined,
-            packageContentHash,
-            diverged,
-          };
-        },
-        { skipIfBusy: true },
-      )) ?? { status: "busy", attachmentId }
-    );
-  } catch (error) {
-    return {
-      status: "error",
-      attachmentId,
-      reason: error instanceof Error ? error.message : String(error),
-    };
-  }
+  return restoreDavCache(sourceAttachment, true);
 }
 
 function normalizeAttachmentId(value: number): number | null {
@@ -1886,246 +966,11 @@ function normalizeAttachmentId(value: number): number | null {
   return Number.isFinite(id) && id > 0 ? Math.floor(id) : null;
 }
 
-function getParentItemFromProvenance(
-  parentItemKey: string | undefined,
-): Zotero.Item | null {
-  return parentItemKey ? findItemByLibraryAndKey(parentItemKey) : null;
-}
-
-async function packageAttachmentMatchesRemovedSource(
-  item: Zotero.Item | null | undefined,
-  matcher: PackageSourceMatcher,
-): Promise<boolean> {
-  if (!item?.isAttachment?.() || isDeletedItem(item)) return false;
-
-  const sourceAttachmentKey = matcher.sourceKey;
-  const expectedTitle = buildPackageTitle(sourceAttachmentKey);
-  if (
-    isMineruSyncPackageAttachment(item) &&
-    getPackageAttachmentSearchText(item).includes(expectedTitle)
-  ) {
-    return true;
-  }
-  const titleKey = getPackageTitleSourceKey(item);
-  if (titleKey && titleKey !== sourceAttachmentKey) {
-    if (await matcher.accepts(titleKey, item)) return true;
-    // Only a package beside the PDF can still prove it by its fingerprint.
-    if (!matcher.isBeside(item)) return false;
-  }
-  if (!mayBeMineruSyncPackageAttachment(item)) return false;
-
-  try {
-    const bytes = await readAttachmentFileBytes(item);
-    const metadata = bytes
-      ? readMineruSyncMetadataFromPackageBytes(bytes)
-      : null;
-    return metadata
-      ? matcher.accepts(metadata.sourceAttachmentKey, item, metadata)
-      : false;
-  } catch {
-    return false;
-  }
-}
-
-async function packageAttachmentIsPluginOwned(
-  item: Zotero.Item | null | undefined,
-  matcher?: PackageSourceMatcher,
-): Promise<boolean> {
-  if (!item?.isAttachment?.() || isDeletedItem(item)) return false;
-  if (matcher) {
-    return packageAttachmentMatchesRemovedSource(item, matcher);
-  }
-  if (isMineruSyncPackageAttachment(item)) return true;
-  return packageAttachmentHasMetadata(item);
-}
-
-async function deleteMatchingPackageAttachment(
-  item: Zotero.Item | null | undefined,
-  matcher: PackageSourceMatcher | undefined,
-  seenPackageIds: Set<number>,
-): Promise<"deleted" | "skipped" | "failed"> {
-  if (!item?.isAttachment?.()) return "skipped";
-  if (seenPackageIds.has(item.id)) return "skipped";
-  seenPackageIds.add(item.id);
-  if (!(await packageAttachmentIsPluginOwned(item, matcher))) {
-    return "skipped";
-  }
-  try {
-    await deletePackageAttachment(item);
-    return "deleted";
-  } catch {
-    return "failed";
-  }
-}
-
-async function deleteMatchingPackageAttachmentsInParent(params: {
-  parentItem: Zotero.Item | null;
-  matcher: PackageSourceMatcher | undefined;
-  sourceAttachmentId: number;
-  seenPackageIds: Set<number>;
-}): Promise<{ deleted: number; failed: number }> {
-  const result = { deleted: 0, failed: 0 };
-  if (!params.parentItem?.getAttachments || !params.matcher) {
-    return result;
-  }
-
-  for (const attachmentId of params.parentItem.getAttachments()) {
-    if (attachmentId === params.sourceAttachmentId) continue;
-    const item = Zotero.Items.get(attachmentId);
-    const deleted = await deleteMatchingPackageAttachment(
-      item,
-      params.matcher,
-      params.seenPackageIds,
-    );
-    if (deleted === "deleted") result.deleted += 1;
-    if (deleted === "failed") result.failed += 1;
-  }
-  return result;
-}
-
-async function deleteMatchingPackageAttachmentsForSource(params: {
-  sourceAttachment: Zotero.Item;
-  matcher: PackageSourceMatcher | undefined;
-  seenPackageIds: Set<number>;
-}): Promise<{ deleted: number; failed: number }> {
-  const result = { deleted: 0, failed: 0 };
-  if (!params.matcher) return result;
-
-  for (const item of await collectPackageAttachmentCandidates(
-    params.sourceAttachment,
-  )) {
-    if (item.id === params.sourceAttachment.id) continue;
-    const deleted = await deleteMatchingPackageAttachment(
-      item,
-      params.matcher,
-      params.seenPackageIds,
-    );
-    if (deleted === "deleted") result.deleted += 1;
-    if (deleted === "failed") result.failed += 1;
-  }
-  return result;
-}
-
-async function deleteMatchingPackageAttachmentsByTitle(params: {
-  libraryIds: number[];
-  matcher: PackageSourceMatcher | undefined;
-  seenPackageIds: Set<number>;
-}): Promise<{ deleted: number; failed: number }> {
-  const result = { deleted: 0, failed: 0 };
-  if (!params.matcher) return result;
-
-  for (const libraryID of params.libraryIds) {
-    for (const item of await searchPackageAttachmentsByTitle(
-      libraryID,
-      params.matcher.sourceKey,
-    )) {
-      const deleted = await deleteMatchingPackageAttachment(
-        item,
-        params.matcher,
-        params.seenPackageIds,
-      );
-      if (deleted === "deleted") result.deleted += 1;
-      if (deleted === "failed") result.failed += 1;
-    }
-  }
-  return result;
-}
-
+/** Remove the selected local cache and its verified Lite packages. */
 export async function deleteMineruCacheArtifactsForAttachment(
   attachmentId: number,
 ): Promise<MineruAttachmentCleanupResult> {
-  const normalizedAttachmentId = normalizeAttachmentId(attachmentId);
-  if (normalizedAttachmentId === null) {
-    return {
-      attachmentId,
-      localCacheDeleted: false,
-      removedSyncPackages: 0,
-      failed: 0,
-      skippedReason: "invalid_attachment_id",
-    };
-  }
-
-  const liveItem = Zotero.Items.get(normalizedAttachmentId);
-  if (!liveItem) {
-    return cleanupMineruArtifactsForRemovedAttachment(normalizedAttachmentId);
-  }
-  if (!liveItem.isAttachment?.()) {
-    return {
-      attachmentId: normalizedAttachmentId,
-      localCacheDeleted: false,
-      removedSyncPackages: 0,
-      failed: 0,
-      skippedReason: "not_attachment",
-    };
-  }
-  if (isMineruSyncPackageAttachment(liveItem)) {
-    return {
-      attachmentId: normalizedAttachmentId,
-      localCacheDeleted: false,
-      removedSyncPackages: 0,
-      failed: 0,
-      skippedReason: "sync_package_attachment",
-    };
-  }
-  if (!isPdfAttachment(liveItem)) {
-    return {
-      attachmentId: normalizedAttachmentId,
-      localCacheDeleted: false,
-      removedSyncPackages: 0,
-      failed: 0,
-      skippedReason: "not_pdf",
-    };
-  }
-
-  const localCacheExisted = await pathExists(
-    getMineruItemDir(normalizedAttachmentId),
-  );
-  const sourceProvenance = await readMineruSourceProvenance(
-    normalizedAttachmentId,
-  );
-  const localSyncState = await readLocalSyncState(normalizedAttachmentId);
-  const sourceAttachmentKey =
-    getItemKey(liveItem) ||
-    sourceProvenance?.attachmentKey ||
-    localSyncState?.sourceAttachmentKey;
-  const matcher = sourceAttachmentKey
-    ? packageSourceMatcher(sourceAttachmentKey, liveItem)
-    : undefined;
-  const packageAttachmentId = positiveIntOrNull(
-    sourceProvenance?.packageAttachmentId ??
-      localSyncState?.packageAttachmentId,
-  );
-  const seenPackageIds = new Set<number>();
-  let removedSyncPackages = 0;
-  let failed = 0;
-
-  if (packageAttachmentId !== null) {
-    const deleted = await deleteMatchingPackageAttachment(
-      Zotero.Items.get(packageAttachmentId),
-      matcher,
-      seenPackageIds,
-    );
-    if (deleted === "deleted") removedSyncPackages += 1;
-    if (deleted === "failed") failed += 1;
-  }
-
-  const sourceCleanup = await deleteMatchingPackageAttachmentsForSource({
-    sourceAttachment: liveItem,
-    matcher,
-    seenPackageIds,
-  });
-  removedSyncPackages += sourceCleanup.deleted;
-  failed += sourceCleanup.failed;
-
-  await invalidateMineruMd(normalizedAttachmentId);
-  await invalidateMineruRuntimeCache(normalizedAttachmentId);
-
-  return {
-    attachmentId: normalizedAttachmentId,
-    localCacheDeleted: localCacheExisted,
-    removedSyncPackages,
-    failed,
-  };
+  return cleanDavArtifacts(attachmentId, false);
 }
 
 /**
@@ -2137,146 +982,7 @@ export async function cleanupMineruArtifactsForRemovedAttachment(
   attachmentId: number,
   removedFrom?: { libraryID?: number },
 ): Promise<MineruAttachmentCleanupResult> {
-  const normalizedAttachmentId = normalizeAttachmentId(attachmentId);
-  if (normalizedAttachmentId === null) {
-    return {
-      attachmentId,
-      localCacheDeleted: false,
-      removedSyncPackages: 0,
-      failed: 0,
-      skippedReason: "invalid_attachment_id",
-    };
-  }
-
-  const liveItem = Zotero.Items.get(normalizedAttachmentId);
-  if (liveItem) {
-    if (!liveItem.isAttachment?.()) {
-      return {
-        attachmentId: normalizedAttachmentId,
-        localCacheDeleted: false,
-        removedSyncPackages: 0,
-        failed: 0,
-        skippedReason: "not_attachment",
-      };
-    }
-    if (isMineruSyncPackageAttachment(liveItem)) {
-      return {
-        attachmentId: normalizedAttachmentId,
-        localCacheDeleted: false,
-        removedSyncPackages: 0,
-        failed: 0,
-        skippedReason: "sync_package_attachment",
-      };
-    }
-    if (!isPdfAttachment(liveItem)) {
-      return {
-        attachmentId: normalizedAttachmentId,
-        localCacheDeleted: false,
-        removedSyncPackages: 0,
-        failed: 0,
-        skippedReason: "not_pdf",
-      };
-    }
-    if (!isDeletedItem(liveItem)) {
-      return {
-        attachmentId: normalizedAttachmentId,
-        localCacheDeleted: false,
-        removedSyncPackages: 0,
-        failed: 0,
-        skippedReason: "live_attachment_not_removed",
-      };
-    }
-  }
-
-  const localCacheExisted = await pathExists(
-    getMineruItemDir(normalizedAttachmentId),
-  );
-  const runtimeCacheExisted = paperTextStore.isCachedOrLoading(
-    normalizedAttachmentId,
-  );
-  const sourceProvenance = await readMineruSourceProvenance(
-    normalizedAttachmentId,
-  );
-  const localSyncState = await readLocalSyncState(normalizedAttachmentId);
-
-  if (
-    !liveItem &&
-    !localCacheExisted &&
-    !runtimeCacheExisted &&
-    !sourceProvenance &&
-    !localSyncState
-  ) {
-    return {
-      attachmentId: normalizedAttachmentId,
-      localCacheDeleted: false,
-      removedSyncPackages: 0,
-      failed: 0,
-      skippedReason: "no_artifacts",
-    };
-  }
-
-  const sourceAttachmentKey =
-    (liveItem ? getItemKey(liveItem) : "") ||
-    sourceProvenance?.attachmentKey ||
-    localSyncState?.sourceAttachmentKey;
-  const matcher = sourceAttachmentKey
-    ? packageSourceMatcher(sourceAttachmentKey, liveItem || undefined)
-    : undefined;
-  const parentItem =
-    (liveItem ? getParentItem(liveItem) : null) ||
-    getParentItemFromProvenance(sourceProvenance?.parentItemKey);
-  const packageAttachmentId = positiveIntOrNull(
-    sourceProvenance?.packageAttachmentId ??
-      localSyncState?.packageAttachmentId,
-  );
-  const seenPackageIds = new Set<number>();
-  let removedSyncPackages = 0;
-  let failed = 0;
-
-  if (packageAttachmentId !== null) {
-    const deleted = await deleteMatchingPackageAttachment(
-      Zotero.Items.get(packageAttachmentId),
-      matcher,
-      seenPackageIds,
-    );
-    if (deleted === "deleted") removedSyncPackages += 1;
-    if (deleted === "failed") failed += 1;
-  }
-
-  const parentCleanup = await deleteMatchingPackageAttachmentsInParent({
-    parentItem,
-    matcher,
-    sourceAttachmentId: normalizedAttachmentId,
-    seenPackageIds,
-  });
-  removedSyncPackages += parentCleanup.deleted;
-  failed += parentCleanup.failed;
-
-  // A package left behind when the PDF moved to another parent. A PDF never
-  // moves between libraries, so the search stays in the PDF's own library:
-  // a copy in another library keeps a package with the same title.
-  const sourceLibraryId = liveItem
-    ? getLibraryIdOf(liveItem)
-    : positiveIntOrNull(removedFrom?.libraryID);
-  if (sourceLibraryId !== null) {
-    const titleCleanup = await deleteMatchingPackageAttachmentsByTitle({
-      libraryIds: [sourceLibraryId],
-      matcher,
-      seenPackageIds,
-    });
-    removedSyncPackages += titleCleanup.deleted;
-    failed += titleCleanup.failed;
-  }
-
-  await invalidateMineruMd(normalizedAttachmentId);
-  await invalidateMineruRuntimeCache(normalizedAttachmentId);
-
-  return {
-    attachmentId: normalizedAttachmentId,
-    localCacheDeleted: localCacheExisted,
-    removedSyncPackages,
-    failed,
-  };
+  return cleanDavArtifacts(attachmentId, true);
 }
 
 /** The PDF attachments of the given libraries. */
@@ -2285,8 +991,15 @@ async function getPdfAttachmentsInLibraries(
 ): Promise<Zotero.Item[]> {
   const out: Zotero.Item[] = [];
   const seen = new Set<number>();
+  /** Include each live PDF once across parent and direct item results. */
   const addPdf = (item: Zotero.Item | null | undefined) => {
-    if (!item || !isPdfAttachment(item) || seen.has(item.id)) return;
+    if (
+      !item ||
+      isDeletedItem(item) ||
+      !isPdfAttachment(item) ||
+      seen.has(item.id)
+    )
+      return;
     seen.add(item.id);
     out.push(item);
   };
@@ -2309,13 +1022,6 @@ async function getPdfAttachmentsInLibraries(
     }
   }
   return out;
-}
-
-function getUserLibraryIds(): number[] {
-  const libraryID = Number(Zotero.Libraries.userLibraryID);
-  return Number.isFinite(libraryID) && libraryID > 0
-    ? [Math.floor(libraryID)]
-    : [];
 }
 
 function cloneRepairResult(
@@ -2353,102 +1059,291 @@ async function listLocalNumericCacheIds(): Promise<number[]> {
   }
 }
 
-async function cleanupOrphanSyncedMineruPackages(
-  currentPdfByKey: Map<string, Zotero.Item>,
-): Promise<{ deleted: number; failed: number }> {
-  const result = { deleted: 0, failed: 0 };
-  const libraryID = Number(Zotero.Libraries.userLibraryID);
-  if (!Number.isFinite(libraryID) || libraryID <= 0) return result;
-
-  let items: Zotero.Item[];
-  try {
-    items = await Zotero.Items.getAll(
-      Math.floor(libraryID),
-      false,
-      false,
-      false,
-    );
-  } catch {
-    return result;
-  }
-
-  for (const item of items) {
-    if (!item?.isAttachment?.()) continue;
-    if ((item as unknown as { deleted?: boolean }).deleted) continue;
-    if (!isMineruSyncPackageAttachment(item)) continue;
-
-    let metadata: MineruSyncMetadata | null = null;
-    try {
-      const bytes = await readAttachmentFileBytes(item);
-      metadata = bytes ? readMineruSyncMetadataFromPackageBytes(bytes) : null;
-    } catch {
-      metadata = null;
-    }
-    if (!metadata) continue;
-
-    const sourceAttachment = currentPdfByKey.get(metadata.sourceAttachmentKey);
-    if (!sourceAttachment) {
-      try {
-        await deletePackageAttachment(item);
-        result.deleted += 1;
-      } catch {
-        result.failed += 1;
-      }
-      continue;
-    }
-
-    await packageProvenanceMatchesSource(metadata, sourceAttachment);
-  }
-
-  return result;
-}
-
-/**
- * Gives this PDF's sync packages that predate `sourcePdfMd5` the PDF's
- * fingerprint, so they still match after Zotero's copy link is gone. Only
- * packages the matcher proves are the PDF's own (its key, or a copy link)
- * are rewritten, in place; Zotero uploads each changed file on its next
- * file sync. Returns how many packages were rewritten.
- */
-async function addPdfFingerprintToPackages(
-  sourceAttachment: Zotero.Item,
-): Promise<number> {
-  const candidates = await findPackageCandidatesForSource(sourceAttachment, {
-    loadBytes: true,
-    requireReadable: true,
-  });
-  const stale = candidates.filter(
-    (candidate) => candidate.metadata && !candidate.metadata.sourcePdfMd5,
-  );
-  if (!stale.length) return 0;
-  const pdfMd5 = await getPdfMd5(sourceAttachment);
-  if (!pdfMd5) return 0;
-
-  let rewritten = 0;
-  for (const candidate of stale) {
-    if (!candidate.bytes || !candidate.metadata) continue;
-    const libraryID = getLibraryIdOf(candidate.item);
-    const library = libraryID !== null ? Zotero.Libraries.get(libraryID) : null;
-    if (!library || !library.filesEditable) continue;
-    const path = await (
-      candidate.item as unknown as {
-        getFilePathAsync?: () => Promise<string | false>;
-      }
-    ).getFilePathAsync?.();
-    if (!path) continue;
-    const entries = unzipSync(candidate.bytes);
-    entries[MINERU_SYNC_METADATA_FILE] = new TextEncoder().encode(
-      JSON.stringify({ ...candidate.metadata, sourcePdfMd5: pdfMd5 }, null, 2),
-    );
-    await writeFileBytes(path, zipSync(entries, { level: 6 }));
-    clearPackageTitleIndexes();
-    rewritten += 1;
-  }
-  return rewritten;
-}
-
+/** Repair local files and recover missing caches when WebDAV is enabled. */
 export async function repairMineruCaches(
   options: MineruCacheRepairOptions = {},
+): Promise<MineruCacheRepairResult> {
+  return repairDavCaches(options);
+}
+
+/** Reconcile caches with the private directory and report batch progress. */
+export async function publishExistingMineruCaches(
+  options: MineruSyncMigrationOptions = {},
+): Promise<MineruSyncMigrationResult> {
+  return publishDavCaches(options);
+}
+
+/** Reconcile WebDAV packages using the same conflict checks as publication. */
+export async function repairMineruSyncPackages(
+  options: MineruSyncMigrationOptions = {},
+): Promise<MineruSyncMigrationResult> {
+  return publishExistingMineruCaches(options);
+}
+
+/** Remove only verifiable MinerU archives in the authorized account. */
+export async function cleanSyncedMineruPackages(): Promise<MineruSyncCleanupResult> {
+  return cleanDavPackages();
+}
+
+/** Take one directory snapshot for the entire user-requested batch. */
+async function openMineruBatch() {
+  const store = await openMineruDav();
+  return { store, index: await readMineruIndex(store) };
+}
+
+type MineruBatch = Awaited<ReturnType<typeof openMineruBatch>>;
+
+/** Select the newest verified package, including copies with a matching PDF. */
+async function selectDavPackage(source: Zotero.Item, batch?: MineruBatch) {
+  const { store, index } = batch ?? (await openMineruBatch());
+  store.assertActive();
+  if (!index.bySource.size) return null;
+  const packages = await findMineruDavPackages(
+    store,
+    source,
+    readMineruSyncMetadataFromPackageBytes,
+    await getPdfMd5(source),
+    index,
+  );
+  packages.sort(
+    (a, b) => packageTimestamp(b.metadata) - packageTimestamp(a.metadata),
+  );
+  for (const candidate of packages) {
+    const extracted = extractPackageFiles(candidate.bytes);
+    if (extracted) return { store, extracted };
+  }
+  return null;
+}
+
+/** Turn package creation time into a stable sorting key. */
+function packageTimestamp(metadata: MineruSyncMetadata): number {
+  const time = Date.parse(metadata.updatedAt || metadata.createdAt);
+  return Number.isFinite(time) ? time : 0;
+}
+
+/** Publish the existing local cache with an ETag precondition. */
+async function publishDavCache(
+  attachmentId: number,
+  batch?: MineruBatch,
+): Promise<MineruSyncPublishResult> {
+  if (!isMineruSyncEnabled()) return { status: "disabled", attachmentId };
+  const source = Zotero.Items.get(attachmentId);
+  if (!source) return { status: "not_found", attachmentId };
+  if (!isPdfAttachment(source)) return { status: "not_pdf", attachmentId };
+  if (!getItemKey(source)) return { status: "missing_key", attachmentId };
+  try {
+    const content = await collectMineruSyncPackageContent(source);
+    if (!content) return { status: "no_cache", attachmentId };
+    const store = batch?.store ?? (await openMineruDav());
+    const bytes = await packMineruSyncPackage(source, content);
+    const status = await putMineruDavPackage(
+      store,
+      source,
+      bytes,
+      content.contentHash,
+      readMineruSyncMetadataFromPackageBytes,
+      (current, hash) => extractPackageFiles(current)?.contentHash === hash,
+      batch?.index,
+    );
+    store.assertActive();
+    await writeLocalSyncState({
+      attachmentId,
+      sourceAttachmentKey: getItemKey(source),
+      sourceLibrary: zoteroAttachmentIdentity(source).library,
+      cacheContentHash: content.contentHash,
+    });
+    return { status, attachmentId };
+  } catch (error) {
+    return {
+      status: "error",
+      attachmentId,
+      reason: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+/** Restore a verified remote cache under the local cache write lock. */
+async function restoreDavCache(
+  source: Zotero.Item,
+  repair = false,
+  batch?: MineruBatch,
+): Promise<MineruSyncRestoreResult> {
+  const attachmentId = source.id;
+  if (!isMineruSyncEnabled()) return { status: "disabled", attachmentId };
+  if (!isPdfAttachment(source)) return { status: "not_pdf", attachmentId };
+  const sourceKey = getItemKey(source);
+  if (!sourceKey) return { status: "missing_key", attachmentId };
+  try {
+    const result = await withMineruCacheWrite<MineruSyncRestoreResult>(
+      attachmentId,
+      async (write) => {
+        if (!repair && (await hasCachedMineruMd(attachmentId))) {
+          return { status: "already_cached", attachmentId };
+        }
+        const selected = await selectDavPackage(source, batch);
+        if (!selected?.extracted) return { status: "no_package", attachmentId };
+        const packageContentHash = selected.extracted.contentHash;
+        const localContentHash = repair
+          ? await computeLocalMineruCacheContentHash(attachmentId)
+          : null;
+        selected.store.assertActive();
+        if (localContentHash === packageContentHash) {
+          await writeLocalSyncState({
+            attachmentId,
+            sourceAttachmentKey: sourceKey,
+            sourceLibrary: zoteroAttachmentIdentity(source).library,
+            cacheContentHash: packageContentHash,
+          });
+          return {
+            status: "already_cached",
+            attachmentId,
+            localContentHash,
+            packageContentHash,
+          };
+        }
+        if (localContentHash) {
+          return {
+            status: "already_cached",
+            attachmentId,
+            localContentHash,
+            packageContentHash,
+            diverged: true,
+          };
+        }
+        // Keep the old cache intact until the replacement is validated.
+        await write(selected.extracted.mdContent, selected.extracted.files);
+        await writeRestoredSourceProvenance({
+          sourceAttachment: source,
+          cacheContentHash: packageContentHash,
+        });
+        await writeLocalSyncState({
+          attachmentId,
+          sourceAttachmentKey: sourceKey,
+          sourceLibrary: zoteroAttachmentIdentity(source).library,
+          cacheContentHash: packageContentHash,
+        });
+        await invalidateMineruRuntimeCache(attachmentId);
+        return {
+          status: "restored",
+          attachmentId,
+          localContentHash: localContentHash || undefined,
+          packageContentHash,
+        };
+      },
+      { skipIfBusy: true },
+    );
+    return result ?? { status: "busy", attachmentId };
+  } catch (error) {
+    return {
+      status: "error",
+      attachmentId,
+      reason: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+/** Delete a package only when its stable source identity still matches. */
+async function removeDavCache(source: Zotero.Item): Promise<number> {
+  const identity = zoteroAttachmentIdentity(source);
+  return removeDavCacheByIdentity(identity.library, identity.key);
+}
+
+/** Remove only archives proven to belong to one saved PDF identity. */
+async function removeDavCacheByIdentity(
+  library: string,
+  key: string,
+): Promise<number> {
+  if (!isMineruSyncEnabled()) return 0;
+  const store = await openMineruDav();
+  const prefix = `cache-${library.replace(/:/g, "-")}-${key}-`;
+  let removed = 0;
+  for (const file of (await store.list("mineru")).values()) {
+    if (!file.name.startsWith(prefix)) continue;
+    const info = parseMineruDavName(file.name);
+    if (!info) continue;
+    const bytes = await store.get("mineru", file.name, file.etag);
+    if ((await sha256Hex(bytes)) !== info.sha256) continue;
+    const metadata = readMineruSyncMetadataFromPackageBytes(bytes);
+    if (!metadataMatchesName(metadata, info)) continue;
+    await removeMineruDavPackage(store, file.name, file.etag);
+    removed++;
+  }
+  return removed;
+}
+
+/** Clean local cache and the exact remote package for a live PDF. */
+async function cleanDavArtifacts(
+  attachmentId: number,
+  removed: boolean,
+): Promise<MineruAttachmentCleanupResult> {
+  const id = normalizeAttachmentId(attachmentId);
+  if (id === null)
+    return {
+      attachmentId,
+      localCacheDeleted: false,
+      removedSyncPackages: 0,
+      failed: 0,
+      skippedReason: "invalid_attachment_id",
+    };
+  const item = Zotero.Items.get(id);
+  if (item && !item.isAttachment?.())
+    return {
+      attachmentId: id,
+      localCacheDeleted: false,
+      removedSyncPackages: 0,
+      failed: 0,
+      skippedReason: "not_attachment",
+    };
+  if (item && !isPdfAttachment(item))
+    return {
+      attachmentId: id,
+      localCacheDeleted: false,
+      removedSyncPackages: 0,
+      failed: 0,
+      skippedReason: "not_pdf",
+    };
+  if (removed && item && !isDeletedItem(item))
+    return {
+      attachmentId: id,
+      localCacheDeleted: false,
+      removedSyncPackages: 0,
+      failed: 0,
+      skippedReason: "live_attachment_not_removed",
+    };
+  const localCacheDeleted = await pathExists(getMineruItemDir(id));
+  const savedIdentity = !item ? await readLocalDavIdentity(id) : null;
+  let removedSyncPackages = 0;
+  let failed = 0;
+  if (item && isMineruSyncEnabled()) {
+    try {
+      removedSyncPackages = await removeDavCache(item);
+    } catch {
+      failed += 1;
+    }
+  }
+  if (!item && savedIdentity && isMineruSyncEnabled()) {
+    try {
+      removedSyncPackages = await removeDavCacheByIdentity(
+        savedIdentity.library,
+        savedIdentity.key,
+      );
+    } catch {
+      failed++;
+    }
+  }
+  await invalidateMineruMd(id);
+  await invalidateMineruRuntimeCache(id);
+  return {
+    attachmentId: id,
+    localCacheDeleted,
+    removedSyncPackages,
+    failed,
+  };
+}
+
+/** Repair local caches and restore verified remote packages without library writes. */
+async function repairDavCaches(
+  options: MineruCacheRepairOptions,
 ): Promise<MineruCacheRepairResult> {
   const result: MineruCacheRepairResult = {
     checked: 0,
@@ -2458,77 +1353,46 @@ export async function repairMineruCaches(
     removedOrphanSyncPackages: 0,
     failed: 0,
   };
-  const batchSize =
-    Number.isFinite(options.batchSize) && Number(options.batchSize) > 0
-      ? Math.floor(Number(options.batchSize))
-      : 20;
-  const yieldMs =
-    Number.isFinite(options.yieldMs) && Number(options.yieldMs) >= 0
-      ? Math.floor(Number(options.yieldMs))
-      : 10;
-
-  // Every library: a local cache whose PDF is in a group library is not
-  // an orphan, and a group PDF's packages need restoring and fingerprints.
-  const pdfAttachments =
-    await getPdfAttachmentsInLibraries(getKnownLibraryIds());
-  const currentPdfIds = new Set(pdfAttachments.map((item) => item.id));
-  const currentPdfByKey = new Map<string, Zotero.Item>();
-  for (const item of pdfAttachments) {
-    const key = getItemKey(item);
-    if (key) currentPdfByKey.set(key, item);
-  }
-
-  for (const cacheId of await listLocalNumericCacheIds()) {
-    if (currentPdfIds.has(cacheId)) continue;
+  const batch = isMineruSyncEnabled() ? await openMineruBatch() : undefined;
+  const attachments = await getPdfAttachmentsInLibraries(getKnownLibraryIds());
+  const activeIds = new Set(attachments.map((item) => item.id));
+  for (const id of await listLocalNumericCacheIds()) {
+    if (activeIds.has(id)) continue;
     try {
-      await removePath(getMineruItemDir(cacheId));
-      result.removedOrphanCaches += 1;
+      // An incomplete library scan cannot prove an item was erased
+      if (Zotero.Items.get(id)) continue;
+      await removePath(getMineruItemDir(id));
+      result.removedOrphanCaches++;
     } catch {
-      result.failed += 1;
+      result.failed++;
     }
   }
-
-  for (const item of pdfAttachments) {
-    result.checked += 1;
+  for (const item of attachments) {
+    result.checked++;
     try {
       if (await hasCachedMineruMd(item.id)) {
-        const migrated = await finalizeExistingMineruCache(item.id);
-        if (migrated) {
+        if (await finalizeExistingMineruCache(item.id))
           await invalidateMineruRuntimeCache(item.id);
-        }
-      } else {
-        const restored = await repairSyncedMineruCacheForAttachment(item, {
-          ignoreSyncPreference: true,
-        });
-        if (restored.status === "restored") {
-          result.restored += 1;
-        } else if (restored.status === "error") {
-          result.failed += 1;
-        }
+      } else if (batch && packagesForSource(batch.index, item).length) {
+        const restored = await restoreDavCache(item, true, batch);
+        if (restored.status === "restored") result.restored++;
+        if (restored.status === "error") result.failed++;
       }
-      result.fingerprinted += await addPdfFingerprintToPackages(item);
-    } catch (error) {
-      result.failed += 1;
-      appLogger.warn("LLM: MinerU cache repair failed", item.id, error);
+    } catch {
+      result.failed++;
     }
-
-    if (result.checked % batchSize === 0) {
+    if (result.checked % Math.max(1, options.batchSize || 20) === 0) {
       options.onProgress?.(cloneRepairResult(result));
-      await yieldToUi(yieldMs);
+      await yieldToUi(options.yieldMs ?? 10);
     }
   }
-
-  const orphanPackages =
-    await cleanupOrphanSyncedMineruPackages(currentPdfByKey);
-  result.removedOrphanSyncPackages += orphanPackages.deleted;
-  result.failed += orphanPackages.failed;
-
   options.onProgress?.(cloneRepairResult(result));
   return result;
 }
 
-export async function publishExistingMineruCaches(
-  options: MineruSyncMigrationOptions = {},
+/** Publish and reconcile every known local PDF cache to the private folder. */
+async function publishDavCaches(
+  options: MineruSyncMigrationOptions,
 ): Promise<MineruSyncMigrationResult> {
   const result: MineruSyncMigrationResult = {
     scanned: 0,
@@ -2540,86 +1404,55 @@ export async function publishExistingMineruCaches(
     failed: 0,
   };
   if (!isMineruSyncEnabled()) return result;
-
-  const batchSize =
-    Number.isFinite(options.batchSize) && Number(options.batchSize) > 0
-      ? Math.floor(Number(options.batchSize))
-      : 5;
-  const yieldMs =
-    Number.isFinite(options.yieldMs) && Number(options.yieldMs) >= 0
-      ? Math.floor(Number(options.yieldMs))
-      : 25;
-
-  for (const item of await getPdfAttachmentsInLibraries(getUserLibraryIds())) {
-    result.scanned += 1;
-    try {
-      const restored = await repairSyncedMineruCacheForAttachment(item);
-      if (restored.status === "restored") result.restored += 1;
-      if (restored.diverged) result.diverged += 1;
-      if (restored.status === "error") {
-        result.failed += 1;
-      } else {
-        const published = await publishMineruCachePackageForAttachment(item.id);
-        if (published.status === "published") {
-          result.published += 1;
-        } else if (published.status === "up_to_date") {
-          result.upToDate += 1;
-        } else if (published.status === "error") {
-          result.failed += 1;
-        } else {
-          result.skipped += 1;
-        }
-      }
-    } catch {
-      result.failed += 1;
-    }
-
-    if (result.scanned % batchSize === 0) {
+  const batch = await openMineruBatch();
+  const attachments = await getPdfAttachmentsInLibraries(getKnownLibraryIds());
+  for (const item of attachments) {
+    batch.store.assertActive();
+    result.scanned++;
+    // Look up copies by PDF hash on demand, never hash an entire library
+    if (packagesForSource(batch.index, item).length) {
+      const restored = await restoreDavCache(item, true, batch);
+      if (restored.status === "restored") result.restored++;
+      else if (restored.diverged) {
+        result.diverged++;
+        result.skipped++;
+      } else if (restored.status === "already_cached") result.upToDate++;
+      else if (restored.status === "error") result.failed++;
+      else result.skipped++;
+    } else if (await hasCachedMineruMd(item.id)) {
+      const published = await publishDavCache(item.id, batch);
+      if (published.status === "published") result.published++;
+      else if (published.status === "up_to_date") result.upToDate++;
+      else if (published.status === "error") result.failed++;
+      else result.skipped++;
+    } else result.skipped++;
+    if (result.scanned % Math.max(1, options.batchSize || 5) === 0) {
       options.onProgress?.(cloneMigrationResult(result));
-      await yieldToUi(yieldMs);
+      await yieldToUi(options.yieldMs ?? 25);
     }
   }
-
   options.onProgress?.(cloneMigrationResult(result));
   return result;
 }
 
-export async function repairMineruSyncPackages(
-  options: MineruSyncMigrationOptions = {},
-): Promise<MineruSyncMigrationResult> {
-  return publishExistingMineruCaches(options);
-}
-
-function getLibraryIdsForCleanup(): number[] {
-  return getKnownLibraryIds();
-}
-
-export async function cleanSyncedMineruPackages(): Promise<MineruSyncCleanupResult> {
+/** Remove only readable Lite MinerU packages in the selected account. */
+async function cleanDavPackages(): Promise<MineruSyncCleanupResult> {
   const result: MineruSyncCleanupResult = { deleted: 0, failed: 0 };
-  for (const libraryID of getLibraryIdsForCleanup()) {
-    let items: Zotero.Item[];
+  if (!isMineruSyncEnabled()) return result;
+  const store = await openMineruDav();
+  for (const file of (await store.list("mineru")).values()) {
+    const info = parseMineruDavName(file.name);
+    if (!info) continue;
     try {
-      items = await Zotero.Items.getAll(libraryID, false, false, false);
+      const bytes = await store.get("mineru", file.name, file.etag);
+      if ((await sha256Hex(bytes)) !== info.sha256) continue;
+      const metadata = readMineruSyncMetadataFromPackageBytes(bytes);
+      if (metadataMatchesName(metadata, info)) {
+        await removeMineruDavPackage(store, file.name, file.etag);
+        result.deleted++;
+      }
     } catch {
-      continue;
-    }
-    for (const item of items) {
-      if (!item?.isAttachment?.()) continue;
-      let shouldDelete = isMineruSyncPackageAttachment(item);
-      if (!shouldDelete) {
-        try {
-          shouldDelete = await packageAttachmentHasMetadata(item);
-        } catch {
-          shouldDelete = false;
-        }
-      }
-      if (!shouldDelete) continue;
-      try {
-        await deletePackageAttachment(item);
-        result.deleted += 1;
-      } catch {
-        result.failed += 1;
-      }
+      result.failed++;
     }
   }
   return result;
