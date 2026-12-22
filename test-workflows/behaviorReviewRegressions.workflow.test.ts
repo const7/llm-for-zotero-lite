@@ -50,7 +50,7 @@ describe("workflow: behavior audit shared-owner regressions", function () {
         `Create one collection named "${name}" in My Library. Do not merge them yet and do not create any papers or notes.`,
       );
       registry.register(
-        (Zotero as any).LLMForZotero.api.agent.getToolDefinition(
+        (Zotero as any).LLMForZoteroLite.api.agent.getToolDefinition(
           "library_update",
         ),
       );
@@ -144,7 +144,7 @@ describe("workflow: behavior audit shared-owner regressions", function () {
         `Edit note ${note.id}.`,
       );
       registry.register(
-        (Zotero as any).LLMForZotero.api.agent.getToolDefinition(
+        (Zotero as any).LLMForZoteroLite.api.agent.getToolDefinition(
           "zotero_script",
         ),
       );
@@ -218,7 +218,7 @@ describe("workflow: behavior audit shared-owner regressions", function () {
           `In note ${note.id}, replace only "${example.find}" with "${example.replacement}".`,
         );
         registry.register(
-          (Zotero as any).LLMForZotero.api.agent.getToolDefinition(
+          (Zotero as any).LLMForZoteroLite.api.agent.getToolDefinition(
             "note_write",
           ),
         );

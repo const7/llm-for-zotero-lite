@@ -46,7 +46,7 @@ describe("workflow: quote acceptance from unique passage evidence", function () 
         Zotero.DataDirectory.dir.endsWith("/zotero-dev") ||
           Zotero.DataDirectory.dir.endsWith("/.scaffold/test/data"),
       );
-      const api = (Zotero as any).LLMForZotero.api
+      const api = (Zotero as any).LLMForZoteroLite.api
         .workflowTest as WorkflowTestApi;
       await api.reset();
       const { prose, quote, source } = scenario;
@@ -150,7 +150,7 @@ describe("workflow: quote acceptance from unique passage evidence", function () 
         // Clear the runtime history and reload the actual persisted answer.
         await api.reset();
         await api.openStandaloneForItem(item.id);
-        const win = (Zotero as any).LLMForZotero.data
+        const win = (Zotero as any).LLMForZoteroLite.data
           .standaloneWindow as Window;
         let card: HTMLElement | null = null;
         const deadline = Date.now() + 30000;
@@ -277,7 +277,7 @@ describe("workflow: quote acceptance from unique passage evidence", function () 
   }
 
   it("verifies a quoted reader selection that ends one letter into the next sentence", async function () {
-    const api = (Zotero as any).LLMForZotero.api
+    const api = (Zotero as any).LLMForZoteroLite.api
       .workflowTest as WorkflowTestApi;
     await api.reset();
     const selection =
@@ -334,7 +334,7 @@ describe("workflow: quote acceptance from unique passage evidence", function () 
 
       await api.reset();
       await api.openStandaloneForItem(item.id);
-      const win = (Zotero as any).LLMForZotero.data.standaloneWindow as Window;
+      const win = (Zotero as any).LLMForZoteroLite.data.standaloneWindow as Window;
       const settledCard = () =>
         (
           Array.from(

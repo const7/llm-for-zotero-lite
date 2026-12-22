@@ -27,7 +27,7 @@ import { resolvedAgentRequest } from "../test/helpers/resolvedAgentRequest";
 describe("workflow: expandable ranked discovery", function () {
   this.timeout(60000);
   it("expands twice in the native paper card, preserves unchecked rows, and never imports on Find more", async function () {
-    const api = (Zotero as any).LLMForZotero.api
+    const api = (Zotero as any).LLMForZoteroLite.api
       .workflowTest as WorkflowTestApi;
     const fixture = await api.createPaperWithPdfFixture({
       title: "Expandable discovery fixture",
@@ -173,7 +173,7 @@ describe("workflow: expandable ranked discovery", function () {
   });
   it("refuses a discovery's direct import in every mode, then its card imports only the user's choice, while an explicit import runs directly", async function () {
     const native = Zotero as any;
-    const api = native.LLMForZotero.api.workflowTest as WorkflowTestApi;
+    const api = native.LLMForZoteroLite.api.workflowTest as WorkflowTestApi;
     const fixture = await api.createPaperWithPdfFixture({
       title: "Discovery import fixture",
       pages: ["Disposable discovery import fixture."],
@@ -549,7 +549,7 @@ describe("workflow: expandable ranked discovery", function () {
   });
 
   it("runs the empty slash shortcut and structured custom limit with three tabs and preserved selections on Load more", async function () {
-    const addonApi = (Zotero as any).LLMForZotero.api;
+    const addonApi = (Zotero as any).LLMForZoteroLite.api;
     const api = addonApi.workflowTest as WorkflowTestApi;
     const agent = addonApi.agent as ReturnType<
       typeof import("../src/agent").getAgentApi

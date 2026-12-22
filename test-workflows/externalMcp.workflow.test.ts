@@ -67,7 +67,7 @@ describe("external MCP writes against native Zotero", function () {
       "externalMcpFilesEnabled",
       "externalMcpCommandsEnabled",
     ];
-    const prefix = "extensions.zotero.llmforzotero.";
+    const prefix = "extensions.zotero.llmforzoterolite.";
     const previous = legacyKeys.map((key) =>
       Zotero.Prefs.get(prefix + key, true),
     );

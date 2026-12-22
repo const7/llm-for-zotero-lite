@@ -16,7 +16,7 @@ import { stringPrefFromContents } from "./liveAgentCredentials";
 
 declare const Zotero: any;
 
-const PREF_PREFIX = "extensions.zotero.llmforzotero";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite";
 const SAVED_PREF_KEYS = [
   "modelProviderGroups",
   "modelProviderGroupsMigrationVersion",
@@ -176,7 +176,7 @@ describe("live DeepSeek web search", function () {
   });
 
   it("answers an Agent turn through DeepSeek search when DeepSeek is chosen", async function () {
-    const api = Zotero.LLMForZotero?.api?.agent;
+    const api = Zotero.LLMForZoteroLite?.api?.agent;
     assert.isOk(api, "agent API must be installed");
     const requested = environmentValue("LLM_FOR_ZOTERO_LIVE_MODEL");
     const model =

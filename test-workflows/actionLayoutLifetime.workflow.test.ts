@@ -11,7 +11,7 @@ describe("workflow: native action layout lifetime", function () {
   let originalLayout: unknown;
   let NativeResizeObserver: typeof ResizeObserver;
   const observers: Set<Element>[] = [];
-  const layoutPref = "extensions.zotero.llmforzotero.sidebarLayout";
+  const layoutPref = "extensions.zotero.llmforzoterolite.sidebarLayout";
 
   async function until(check: () => boolean, message: string) {
     const deadline = Date.now() + 10000;
@@ -55,7 +55,7 @@ describe("workflow: native action layout lifetime", function () {
 
   before(async function () {
     assert.include(Zotero.DataDirectory.dir, ".scaffold/test/data");
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     win = Zotero.getMainWindow();
     originalLayout = Zotero.Prefs.get(layoutPref, true);
@@ -261,7 +261,7 @@ describe("workflow: native action layout lifetime", function () {
     await api.openStandaloneForItem(fixture.parentItemId);
     const library = await api.clickStandaloneTab("open");
     assert.equal(library.activeTab, "open", JSON.stringify(library));
-    const standaloneWin = (Zotero as any).LLMForZotero.data
+    const standaloneWin = (Zotero as any).LLMForZoteroLite.data
       .standaloneWindow as Window;
     assert.isOk(standaloneWin, "the standalone window is open");
     const windowConversation = () =>
@@ -284,7 +284,7 @@ describe("workflow: native action layout lifetime", function () {
       await Zotero.Promise.delay(500);
       assert.isFalse(standaloneWin.closed, "the window stays open");
       assert.strictEqual(
-        (Zotero as any).LLMForZotero.data.standaloneWindow,
+        (Zotero as any).LLMForZoteroLite.data.standaloneWindow,
         standaloneWin,
         "no second window is opened",
       );

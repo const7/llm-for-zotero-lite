@@ -7,7 +7,7 @@ import type {
 
 declare const Zotero: any;
 
-const PREF_PREFIX = "extensions.zotero.llmforzotero";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite";
 const MODEL_ENTRY_ID = "live-chat-model";
 
 async function withPrefs<T>(
@@ -47,7 +47,7 @@ describe("live: ordinary chat turn completion in the panel", function () {
       credentials!.providerProtocol,
     );
 
-    const api = Zotero.LLMForZotero.api.workflowTest as WorkflowTestApi;
+    const api = Zotero.LLMForZoteroLite.api.workflowTest as WorkflowTestApi;
     await api.reset();
     let fixture: WorkflowTestFixture | null = null;
     try {

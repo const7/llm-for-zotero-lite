@@ -12,7 +12,7 @@ describe("workflow: document and chat quote parity", function () {
   this.timeout(120000);
 
   it("renders a persisted multi-paper CSL group once with exact source links", async function () {
-    const api = (Zotero as any).LLMForZotero.api
+    const api = (Zotero as any).LLMForZoteroLite.api
       .workflowTest as WorkflowTestApi;
     const a = await api.createPaperWithPdfFixture({
       title: "Group source A",
@@ -146,7 +146,7 @@ describe("workflow: document and chat quote parity", function () {
   });
 
   it("shows one quote card for the live manual-subspan plus adjacent-token layout", async function () {
-    const api = (Zotero as any).LLMForZotero.api
+    const api = (Zotero as any).LLMForZoteroLite.api
       .workflowTest as WorkflowTestApi;
     const visible =
       "Hypothesis: stable readout can coexist with representational drift.";
@@ -212,7 +212,7 @@ describe("workflow: document and chat quote parity", function () {
   });
 
   it("keeps authored document quotes interactive in the larger view, like regular chat", async function () {
-    const api = (Zotero as any).LLMForZotero.api
+    const api = (Zotero as any).LLMForZoteroLite.api
       .workflowTest as WorkflowTestApi;
     const quote =
       "Stable readout can coexist with representational drift across ten recording sessions.";

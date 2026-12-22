@@ -53,7 +53,7 @@ describe("workflow: registered operation script", function () {
       request.executionContext = createAgentExecutionContext(request, runId);
       const contracts = new ActionContractService(new ZoteroGateway());
       const registry = new AgentToolRegistry(contracts);
-      const agent = (Zotero as any).LLMForZotero.api.agent;
+      const agent = (Zotero as any).LLMForZoteroLite.api.agent;
       registry.register(agent.getToolDefinition("library_update"));
       await createAgentRun({
         runId,

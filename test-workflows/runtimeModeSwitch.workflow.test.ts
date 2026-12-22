@@ -26,7 +26,7 @@ import type {
 import { CONVERSATION_SYSTEMS } from "../src/core/conversations/conversationSystems";
 import { isConversationKeyForKind } from "../src/shared/conversationKeySpace";
 
-const PREF_PREFIX = "extensions.zotero.llmforzotero";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite";
 
 /** The control the reader presses to open the runtime menu. */
 const RUNTIME_BADGE_SELECTOR = "#llm-runtime-mode-toggle";
@@ -232,7 +232,7 @@ function buildUnfinishedCodexTraceEvents(
 }
 
 function getWorkflowTestApi(): WorkflowTestApi {
-  const api = (Zotero as any).LLMForZotero?.api?.workflowTest;
+  const api = (Zotero as any).LLMForZoteroLite?.api?.workflowTest;
   assert.isOk(api, "workflow test API should be installed");
   return api as WorkflowTestApi;
 }

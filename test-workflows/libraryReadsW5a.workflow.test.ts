@@ -157,7 +157,7 @@ describe("W5-A library reads against real Zotero", function () {
   }
 
   function tool(name: string) {
-    return Zotero.LLMForZotero.api.agent.getToolDefinition(name);
+    return Zotero.LLMForZoteroLite.api.agent.getToolDefinition(name);
   }
 
   async function call(name: string, args: Record<string, unknown>) {
@@ -956,7 +956,7 @@ describe("W5-A library reads against real Zotero", function () {
     });
 
     describe("with a conversation in the library tab", function () {
-      const layoutPref = "extensions.zotero.llmforzotero.sidebarLayout";
+      const layoutPref = "extensions.zotero.llmforzoterolite.sidebarLayout";
       let originalLayout: unknown;
       let other: any;
 
@@ -1013,7 +1013,7 @@ describe("W5-A library reads against real Zotero", function () {
       });
 
       it("brings the same conversation back, intact, when the user returns from the reader", async function () {
-        const api = Zotero.LLMForZotero.api.workflowTest;
+        const api = Zotero.LLMForZoteroLite.api.workflowTest;
         await closeReaders();
         win().Zotero_Tabs.select("zotero-pane");
         await until(() => selectedTabId() === "zotero-pane", "library tab");

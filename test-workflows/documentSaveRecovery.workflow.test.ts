@@ -28,7 +28,7 @@ describe("workflow: document save recovery", function () {
   const temporaryPaths: string[] = [];
 
   beforeEach(async function () {
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     parent = new Zotero.Item("journalArticle");
     parent.libraryID = Zotero.Libraries.userLibraryID;
@@ -245,7 +245,7 @@ describe("workflow: document save recovery", function () {
       };
       await storeDocument();
       await initAgentChangeJournal();
-      const tool = (Zotero as any).LLMForZotero.api.agent.getToolDefinition(
+      const tool = (Zotero as any).LLMForZoteroLite.api.agent.getToolDefinition(
         "note_write",
       );
       const context = {
@@ -315,7 +315,7 @@ describe("workflow: document save recovery", function () {
   it("keeps its journal step when another transaction rolls back during the save", async function () {
     await storeDocument();
     await initAgentChangeJournal();
-    const tool = (Zotero as any).LLMForZotero.api.agent.getToolDefinition(
+    const tool = (Zotero as any).LLMForZoteroLite.api.agent.getToolDefinition(
       "note_write",
     );
     const input = tool.validate({
@@ -380,7 +380,7 @@ describe("workflow: document save recovery", function () {
   it("keeps the step's outcome when another transaction rolls back after the save", async function () {
     await storeDocument();
     await initAgentChangeJournal();
-    const tool = (Zotero as any).LLMForZotero.api.agent.getToolDefinition(
+    const tool = (Zotero as any).LLMForZoteroLite.api.agent.getToolDefinition(
       "note_write",
     );
     const input = tool.validate({
@@ -461,7 +461,7 @@ describe("workflow: document save recovery", function () {
   it("keeps the undo's step status when another transaction rolls back during the revert", async function () {
     await storeDocument();
     await initAgentChangeJournal();
-    const tool = (Zotero as any).LLMForZotero.api.agent.getToolDefinition(
+    const tool = (Zotero as any).LLMForZoteroLite.api.agent.getToolDefinition(
       "note_write",
     );
     const input = tool.validate({

@@ -6,7 +6,7 @@ describe("workflow: editable note review card", function () {
   this.timeout(60000);
 
   it("previews the real HTML note-edit payload without displaying markup or changing the saved format", async function () {
-    const api = (Zotero as any).LLMForZotero.api
+    const api = (Zotero as any).LLMForZoteroLite.api
       .workflowTest as WorkflowTestApi;
     const fixture = await api.createPaperWithPdfFixture({
       title: "HTML review fixture",
@@ -20,7 +20,7 @@ describe("workflow: editable note review card", function () {
     try {
       const html =
         "<h1>HTML review probe</h1><p>A <strong>formatted</strong> result.</p><blockquote><p>Quoted test text.</p></blockquote><ul><li>First point</li><li>Second point</li></ul>";
-      const tool = (Zotero as any).LLMForZotero.api.agent.getToolDefinition(
+      const tool = (Zotero as any).LLMForZoteroLite.api.agent.getToolDefinition(
         "note_write",
       );
       const input = tool.validate({
@@ -144,7 +144,7 @@ describe("workflow: editable note review card", function () {
   });
 
   it("previews the note in the document card, approves edited content once, and cancels without content", async function () {
-    const api = (Zotero as any).LLMForZotero.api
+    const api = (Zotero as any).LLMForZoteroLite.api
       .workflowTest as WorkflowTestApi;
     const fixture = await api.createPaperWithPdfFixture({
       title: "Note review fixture",

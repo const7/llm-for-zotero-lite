@@ -22,7 +22,7 @@ describe("workflow: Claude Code turn host", function () {
   let panelId = "";
 
   before(async function () {
-    api = (Zotero as any).LLMForZotero.api.workflowTest as WorkflowTestApi;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest as WorkflowTestApi;
     fixture = await api.createPaperWithPdfFixture({
       title: "Claude turn host fixture",
       pages: ["A disposable paper for Claude Code turn tests."],
@@ -78,7 +78,7 @@ describe("workflow: Claude Code turn host", function () {
   });
 
   describe("fast mode", function () {
-    const PREF = "extensions.zotero.llmforzotero.claudeCodeFastMode";
+    const PREF = "extensions.zotero.llmforzoterolite.claudeCodeFastMode";
     let previous: unknown;
     beforeEach(function () {
       previous = Zotero.Prefs.get(PREF, true);
@@ -359,7 +359,7 @@ describe("workflow: Claude Code turn host", function () {
   });
 
   describe("a permission mode picked while a card is open", function () {
-    const PREF = "extensions.zotero.llmforzotero.claudeCodePermissionMode";
+    const PREF = "extensions.zotero.llmforzoterolite.claudeCodePermissionMode";
     let savedMode: unknown;
     beforeEach(function () {
       savedMode = Zotero.Prefs.get(PREF, true);

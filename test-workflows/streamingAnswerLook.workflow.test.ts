@@ -24,7 +24,7 @@ type Look = {
 
 describe("workflow: streaming answer look", function () {
   this.timeout(120000);
-  const prefix = "extensions.zotero.llmforzotero.";
+  const prefix = "extensions.zotero.llmforzoterolite.";
   const preferences: Record<string, string | boolean> = {
     enableAgentMode: true,
     lastUsedRuntimeMode: "agent",
@@ -176,7 +176,7 @@ describe("workflow: streaming answer look", function () {
 
   beforeEach(async function () {
     assert.isTrue(Zotero.DataDirectory.dir.endsWith("/.scaffold/test/data"));
-    api = (Zotero as any).LLMForZotero.api.workflowTest as WorkflowTestApi;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest as WorkflowTestApi;
     await api.reset();
     for (const [name, value] of Object.entries(preferences)) {
       saved.set(name, Zotero.Prefs.get(prefix + name, true));

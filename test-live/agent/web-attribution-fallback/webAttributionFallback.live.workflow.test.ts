@@ -43,7 +43,7 @@ import {
 
 declare const Zotero: any;
 
-const PREF_PREFIX = "extensions.zotero.llmforzotero";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite";
 const FAILURE_TEXT = "could not safely attach";
 const PROMPTS = [
   "Search the web: what does the NIH Data Management and Sharing Policy require?",
@@ -256,7 +256,7 @@ describe("live: web answers always show their sources", function () {
         });
         const panel = await api.renderPanelForItem(fixture.parentItemId);
         await switchPanelToLibraryChat(panel.panelId);
-        const toolkit = Zotero.LLMForZotero.data.ztoolkit;
+        const toolkit = Zotero.LLMForZoteroLite.data.ztoolkit;
         const original = toolkit.getGlobal;
         let turns = 0;
         for (const prompt of PROMPTS) {

@@ -20,7 +20,7 @@ describe("workflow: streamed text in the activity list", function () {
   const runId = "workflow-streamed-text";
 
   before(function () {
-    api = (Zotero as any).LLMForZotero.api.workflowTest as WorkflowTestApi;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest as WorkflowTestApi;
   });
 
   const toRecords = (payloads: AgentEvent[]): AgentRunEventRecord[] =>

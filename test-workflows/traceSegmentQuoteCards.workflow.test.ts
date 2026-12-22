@@ -16,7 +16,7 @@ import type { AgentEvent, AgentRunEventRecord } from "../src/agent/types";
  */
 describe("workflow: quote cards in trace segments", function () {
   this.timeout(60000);
-  const prefix = "extensions.zotero.llmforzotero.";
+  const prefix = "extensions.zotero.llmforzoterolite.";
   const preferences = {
     enableCodexAppServerMode: true,
     enableClaudeCodeMode: false,
@@ -33,7 +33,7 @@ describe("workflow: quote cards in trace segments", function () {
   let previous = new Map<string, unknown>();
 
   beforeEach(async function () {
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     previous = new Map(
       Object.keys(preferences).map((name) => [

@@ -208,14 +208,14 @@ describe("workflow: note batch across a Zotero restart", function () {
   const recordPath = () =>
     PathUtils.join(Zotero.DataDirectory.dir, "note-batch-restart-record.json");
   const api = () =>
-    (Zotero as any).LLMForZotero.api.workflowTest as WorkflowTestApi;
+    (Zotero as any).LLMForZoteroLite.api.workflowTest as WorkflowTestApi;
 
   async function waitForStartup(): Promise<void> {
     await Zotero.initializationPromise;
     await Zotero.uiReadyPromise;
     for (
       let waited = 0;
-      waited < 100 && !Zotero.LLMForZotero?.api?.workflowTest;
+      waited < 100 && !Zotero.LLMForZoteroLite?.api?.workflowTest;
       waited += 1
     )
       await Zotero.Promise.delay(100);
@@ -287,7 +287,7 @@ describe("workflow: note batch across a Zotero restart", function () {
       new ActionContractService(new ZoteroGateway()),
     );
     registry.register(
-      (Zotero as any).LLMForZotero.api.agent.getToolDefinition("undo"),
+      (Zotero as any).LLMForZoteroLite.api.agent.getToolDefinition("undo"),
     );
     let prepared = await registry.prepareExecution(
       {
@@ -353,7 +353,7 @@ describe("workflow: note batch across a Zotero restart", function () {
       new ActionContractService(new ZoteroGateway()),
     );
     registry.register(
-      (Zotero as any).LLMForZotero.api.agent.getToolDefinition(
+      (Zotero as any).LLMForZoteroLite.api.agent.getToolDefinition(
         "note_write_batch",
       ),
     );

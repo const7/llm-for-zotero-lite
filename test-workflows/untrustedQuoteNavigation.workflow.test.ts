@@ -33,7 +33,7 @@ const ABSENT_QUOTE =
   "Grid cell modules realigned to the new enclosure geometry within minutes of the first exposure session";
 
 function getApi(): WorkflowTestApi {
-  const api = (Zotero as any).LLMForZotero?.api?.workflowTest;
+  const api = (Zotero as any).LLMForZoteroLite?.api?.workflowTest;
   assert.isOk(api, "workflow test API should be installed");
   return api as WorkflowTestApi;
 }
@@ -111,7 +111,8 @@ describe("workflow: library chat citation navigation", function () {
   async function openLibraryChat(itemId: number): Promise<Window> {
     await api.openStandaloneForItem(itemId);
     await api.clickStandaloneTab("open");
-    const win = (Zotero as any).LLMForZotero.data.standaloneWindow as Window;
+    const win = (Zotero as any).LLMForZoteroLite.data
+      .standaloneWindow as Window;
     await until(
       () =>
         (

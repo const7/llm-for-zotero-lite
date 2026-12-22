@@ -34,7 +34,7 @@ declare const IOUtils: any;
 declare const PathUtils: any;
 declare const Services: any;
 
-const PREF_PREFIX = "extensions.zotero.llmforzotero";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite";
 const MODEL_ENTRY_ID = "live-perf-model";
 const PROMPT = "summarize all papers for me and write a literature review";
 /** 1.3 times the 250 s baseline of the 2026-10-02 report. */
@@ -220,7 +220,7 @@ describe("live perf: agent library chat lag", function () {
       creds,
       `model ${requestedModel} must be configured in the live profile`,
     );
-    const api = Zotero.LLMForZotero.api.workflowTest as WorkflowTestApi;
+    const api = Zotero.LLMForZoteroLite.api.workflowTest as WorkflowTestApi;
     await api.reset();
     const libraryID = Zotero.Libraries.userLibraryID;
     const win = Zotero.getMainWindow();

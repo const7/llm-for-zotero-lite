@@ -6,7 +6,7 @@ declare const Zotero: any;
 
 // The text the model reads about a tool must match what the tool does (#580).
 describe("workflow: tool descriptions match tool behavior", function () {
-  const agent = () => Zotero.LLMForZotero.api.agent;
+  const agent = () => Zotero.LLMForZoteroLite.api.agent;
 
   function guidanceText(toolName: string): string {
     const tool = agent().getToolDefinition(toolName);

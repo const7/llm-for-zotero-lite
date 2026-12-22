@@ -7,7 +7,7 @@ import type {
 import { usePlainChatMode } from "./helpers/plainChatMode";
 
 function getWorkflowTestApi(): WorkflowTestApi {
-  const api = (Zotero as any).LLMForZotero?.api?.workflowTest;
+  const api = (Zotero as any).LLMForZoteroLite?.api?.workflowTest;
   assert.isOk(api, "workflow test API should be installed");
   return api as WorkflowTestApi;
 }
@@ -16,7 +16,7 @@ function diagnosticsMessage(value: unknown): string {
   return JSON.stringify(value, null, 2);
 }
 
-const PREF_PREFIX = "extensions.zotero.llmforzotero";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite";
 
 /** The fixed first line of every past-chat message the model reads. */
 const PAST_CHAT_TITLE =

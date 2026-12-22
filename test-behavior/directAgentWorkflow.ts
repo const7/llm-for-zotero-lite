@@ -237,7 +237,7 @@ export async function directAgentWorkflow(id: string, ctx: JourneyContext) {
         result: resumed.result,
       });
       const chatBox =
-        Zotero.LLMForZotero.data.standaloneWindow?.document.querySelector(
+        Zotero.LLMForZoteroLite.data.standaloneWindow?.document.querySelector(
           "#llm-chat-box",
         );
       if (chatBox) chatBox.scrollTop = chatBox.scrollHeight;

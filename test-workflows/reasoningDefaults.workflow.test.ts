@@ -11,9 +11,9 @@ import type {
 describe("workflow: custom endpoint reasoning defaults", function () {
   this.timeout(30000);
   it("renders Auto, selects Max, and preserves it through remount", async function () {
-    const api = (Zotero as any).LLMForZotero.api
+    const api = (Zotero as any).LLMForZoteroLite.api
       .workflowTest as WorkflowTestApi;
-    const prefix = "extensions.zotero.llmforzotero.";
+    const prefix = "extensions.zotero.llmforzoterolite.";
     const base = "https://relay.example/v1";
     const settings: Record<string, unknown> = {
       conversationSystem: "upstream",

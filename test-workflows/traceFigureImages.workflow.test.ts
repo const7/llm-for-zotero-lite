@@ -5,7 +5,7 @@ import { createFileIOTool } from "../src/agent/tools/write/fileIO";
 import { getMineruCacheDir } from "../src/services/mineru/mineruCache";
 
 const getApi = () =>
-  (Zotero as any).LLMForZotero.api.workflowTest as WorkflowTestApi;
+  (Zotero as any).LLMForZoteroLite.api.workflowTest as WorkflowTestApi;
 
 async function writePng(dir: string, name: string): Promise<string> {
   const doc = Zotero.getMainWindow().document;

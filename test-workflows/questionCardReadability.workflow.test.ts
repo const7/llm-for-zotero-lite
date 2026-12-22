@@ -6,7 +6,7 @@ describe("workflow: question card readability", function () {
   this.timeout(30000);
 
   it("contains long choice text and keeps the active question visible after resizing", async function () {
-    const api = (Zotero as any).LLMForZotero.api
+    const api = (Zotero as any).LLMForZoteroLite.api
       .workflowTest as WorkflowTestApi;
     const fixture = await api.createPaperWithPdfFixture({
       title: "Question card readability fixture",

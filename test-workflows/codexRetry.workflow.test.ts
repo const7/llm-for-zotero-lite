@@ -29,7 +29,7 @@ import {
  *   (b) A turn that sends the paper's PDF file sends it again on retry.
  */
 
-const PREFIX = "extensions.zotero.llmforzotero.";
+const PREFIX = "extensions.zotero.llmforzoterolite.";
 const MODEL: CodexAppServerModelCatalogEntry = {
   id: "gpt-workflow",
   model: "gpt-workflow",
@@ -59,7 +59,7 @@ describe("workflow: Codex retry", function () {
   };
 
   beforeEach(async function () {
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     api.configurePermissionCatalogs();
     api.configureCodexModelCatalogs([{ models: [MODEL] }]);

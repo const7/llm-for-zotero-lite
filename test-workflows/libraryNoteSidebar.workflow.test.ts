@@ -18,7 +18,7 @@ describe("workflow: a library note keeps the sidebar", function () {
   let win: any;
   let paper: WorkflowTestNoteFixture;
   let standalone: WorkflowTestStandaloneNoteFixture;
-  const layoutPref = "extensions.zotero.llmforzotero.sidebarLayout";
+  const layoutPref = "extensions.zotero.llmforzoterolite.sidebarLayout";
   let originalLayout: unknown;
 
   async function until(check: () => boolean, message: string) {
@@ -91,7 +91,7 @@ describe("workflow: a library note keeps the sidebar", function () {
 
   before(async function () {
     assert.include(Zotero.DataDirectory.dir, ".scaffold/test/data");
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     originalLayout = Zotero.Prefs.get(layoutPref, true);
     win = Zotero.getMainWindow();

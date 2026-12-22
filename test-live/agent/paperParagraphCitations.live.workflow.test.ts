@@ -11,7 +11,7 @@ describe("live: full-paper paragraph citations", function () {
   it("answers from the whole paper, retains the prefix on follow-up, and accepts an added paper", async function () {
     const credentials = await resolveLiveAgentCredentials();
     assert.isOk(credentials, "This opt-in test requires a configured provider");
-    const api = Zotero.LLMForZotero.api.workflowTest as WorkflowTestApi;
+    const api = Zotero.LLMForZoteroLite.api.workflowTest as WorkflowTestApi;
     await api.reset();
     const fixture = await api.createPaperWithPdfFixture({
       title: "Synthetic longitudinal neural coding experiment",
@@ -30,7 +30,7 @@ describe("live: full-paper paragraph citations", function () {
     const conversationKey = 920451;
     const captures: string[][] = [];
     const reports: any[] = [];
-    const toolkit = Zotero.LLMForZotero.data.ztoolkit;
+    const toolkit = Zotero.LLMForZoteroLite.data.ztoolkit;
     const originalGetGlobal = toolkit.getGlobal;
     const nativeFetch = originalGetGlobal.call(toolkit, "fetch");
     toolkit.getGlobal = function (name: string) {
@@ -85,7 +85,7 @@ describe("live: full-paper paragraph citations", function () {
         "Compare the newly added replication with the first study in one short paragraph. Cite the passages from both papers that support each sentence.",
       ].entries()) {
         const events: any[] = [];
-        const result = await Zotero.LLMForZotero.api.agent.runTurn(
+        const result = await Zotero.LLMForZoteroLite.api.agent.runTurn(
           {
             ...base,
             userText,

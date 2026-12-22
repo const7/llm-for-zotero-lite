@@ -30,7 +30,7 @@ describe("workflow: turn navigator above the composer", function () {
 
   before(async function () {
     assert.include(Zotero.DataDirectory.dir, ".scaffold/test/data");
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
   });
 
@@ -135,7 +135,7 @@ describe("workflow: turn navigator above the composer", function () {
       turns.push({ role: "assistant", text: PARAGRAPH });
     }
     await api.seedStandaloneConversation(turns);
-    const win = (Zotero as any).LLMForZotero.data.standaloneWindow as any;
+    const win = (Zotero as any).LLMForZoteroLite.data.standaloneWindow as any;
     const main = () =>
       win.document.querySelector(
         ".llm-standalone-content #llm-main",
@@ -216,7 +216,7 @@ describe("workflow: turn navigator above the composer", function () {
       await api.openStandaloneForItem(fixture.parentItemId);
       await api.resizeStandaloneWindow(1200, 760);
       await api.clickStandaloneTab("open");
-      const win = (Zotero as any).LLMForZotero.data.standaloneWindow as any;
+      const win = (Zotero as any).LLMForZoteroLite.data.standaloneWindow as any;
       const main = () =>
         win.document.querySelector(
           ".llm-standalone-content #llm-main",

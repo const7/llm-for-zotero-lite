@@ -36,7 +36,7 @@ describe("live multilingual external-search routing", function () {
   }
 
   async function runTurn(userText: string) {
-    const api = Zotero.LLMForZotero?.api?.agent;
+    const api = Zotero.LLMForZoteroLite?.api?.agent;
     assert.isOk(api, "agent API must be installed");
     assert.isOk(creds, "model credentials must be resolved before a live turn");
     const toolCalls: ToolCall[] = [];

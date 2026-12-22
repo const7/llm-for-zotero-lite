@@ -34,7 +34,7 @@ describe("workflow: standalone sidebar delete while generating", function () {
   }
 
   beforeEach(async function () {
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     fixture = await api.createPaperWithPdfFixture({
       title: "Standalone generating deletion",
@@ -42,7 +42,7 @@ describe("workflow: standalone sidebar delete while generating", function () {
     });
     await api.openStandaloneForItem(fixture.parentItemId);
     await api.resizeStandaloneWindow(1000, 700);
-    win = (Zotero as any).LLMForZotero.data.standaloneWindow;
+    win = (Zotero as any).LLMForZoteroLite.data.standaloneWindow;
   });
 
   afterEach(async function () {

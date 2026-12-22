@@ -15,7 +15,7 @@ describe("workflow: append to an open native note", function () {
       editor = await (Zotero.Notes as any).open(note.id);
       await Zotero.Promise.delay(500);
       await initAgentChangeJournal();
-      const tool = (Zotero as any).LLMForZotero.api.agent.getToolDefinition(
+      const tool = (Zotero as any).LLMForZoteroLite.api.agent.getToolDefinition(
         "note_write",
       );
       const input = tool.validate({

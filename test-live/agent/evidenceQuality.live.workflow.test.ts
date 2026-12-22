@@ -35,7 +35,7 @@ declare const Zotero: any;
 declare const IOUtils: any;
 declare const Services: any;
 
-const PREF_PREFIX = "extensions.zotero.llmforzotero";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite";
 
 function environmentValue(key: string): string {
   try {
@@ -251,7 +251,7 @@ describe("live two-turn evidence quality replay", function () {
       year: PAPER_YEAR,
     };
     if (!(globalThis as any).ztoolkit) {
-      (globalThis as any).ztoolkit = Zotero.LLMForZotero.data.ztoolkit;
+      (globalThis as any).ztoolkit = Zotero.LLMForZoteroLite.data.ztoolkit;
     }
     anchors = await resolveSelectedTextAnchors({
       selectedTextContexts: [
@@ -296,8 +296,8 @@ describe("live two-turn evidence quality replay", function () {
     params: Record<string, unknown>,
     captures: RequestCapture[],
   ) {
-    const api = Zotero.LLMForZotero.api.agent;
-    const toolkit = Zotero.LLMForZotero.data.ztoolkit;
+    const api = Zotero.LLMForZoteroLite.api.agent;
+    const toolkit = Zotero.LLMForZoteroLite.data.ztoolkit;
     const originalGetGlobal = toolkit.getGlobal;
     const nativeFetch = originalGetGlobal.call(toolkit, "fetch");
     let firstAgentRequestLastUserMessage = "";

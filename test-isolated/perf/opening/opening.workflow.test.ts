@@ -13,11 +13,11 @@ describe("measurement: opening chat and typing", function () {
       return;
     }
     assert.include(Zotero.DataDirectory.dir, ".scaffold/test/data");
-    const api = Zotero.LLMForZotero.api.workflowTest as WorkflowTestApi;
+    const api = Zotero.LLMForZoteroLite.api.workflowTest as WorkflowTestApi;
     const win = Zotero.getMainWindow();
     const details = win.document.getElementById("zotero-item-details");
     const section = () => details.querySelector(".llm-dedicated-chat-pane");
-    const layout = "extensions.zotero.llmforzotero.sidebarLayout";
+    const layout = "extensions.zotero.llmforzoterolite.sidebarLayout";
     const previous = Zotero.Prefs.get(layout, true);
     const samples = [];
     const now = () => win.performance.now();
@@ -55,7 +55,7 @@ describe("measurement: opening chat and typing", function () {
         const getInput = (): HTMLTextAreaElement | null => {
           const root = sidebar
             ? visible() && section()
-            : Zotero.LLMForZotero.data.standaloneWindow?.document.querySelector(
+            : Zotero.LLMForZoteroLite.data.standaloneWindow?.document.querySelector(
                 ".llm-standalone-content",
               );
           if (!root) return null;

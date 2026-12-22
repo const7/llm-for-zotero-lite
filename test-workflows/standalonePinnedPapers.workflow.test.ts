@@ -24,7 +24,7 @@ import {
 
 declare const Zotero: any;
 
-const PREF_PREFIX = "extensions.zotero.llmforzotero.";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite.";
 const API_BASE = "https://workflow-standalone-pinned-papers.invalid/v1";
 const GROUP_ID = "workflow-pinned-papers-group";
 const ENTRY_ID = "workflow-pinned-papers-model";
@@ -43,7 +43,7 @@ const SAVED_PREF_KEYS = [
 ];
 
 function getWorkflowTestApi(): WorkflowTestApi {
-  const api = (Zotero as any).LLMForZotero?.api?.workflowTest;
+  const api = (Zotero as any).LLMForZoteroLite?.api?.workflowTest;
   assert.isOk(api, "workflow test API should be installed");
   return api as WorkflowTestApi;
 }

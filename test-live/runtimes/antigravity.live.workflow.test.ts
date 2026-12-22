@@ -47,7 +47,7 @@ describe("live: Antigravity on the installed agy", function () {
 
   before(async function () {
     if (!enabled) this.skip();
-    api = (Zotero as any).LLMForZotero.api.workflowTest as WorkflowTestApi;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest as WorkflowTestApi;
   });
 
   beforeEach(async function () {

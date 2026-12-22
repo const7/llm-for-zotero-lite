@@ -7,9 +7,9 @@ import {
 import type { ModelCapabilityRegistry } from "./types";
 
 const LEGACY_REGISTRY_PREF =
-  "extensions.zotero.llmforzotero.modelCapabilitiesRegistry";
+  "extensions.zotero.llmforzoterolite.modelCapabilitiesRegistry";
 const LEGACY_TIMESTAMP_PREF =
-  "extensions.zotero.llmforzotero.modelCapabilitiesRegistryFetchedAt";
+  "extensions.zotero.llmforzoterolite.modelCapabilitiesRegistryFetchedAt";
 // Allow a little space for the cache envelope around the bounded registry.
 const CACHE_MAX_BYTES = MODEL_CAPABILITY_REGISTRY_MAX_BYTES + 1024;
 

@@ -3,7 +3,7 @@ import type { WorkflowTestApi } from "../src/modules/contextPanel/workflowTestTy
 import { createAgentRun } from "../src/agent/store/traceStore";
 import { usePlainChatMode } from "./helpers/plainChatMode";
 
-const PREF_PREFIX = "extensions.zotero.llmforzotero";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite";
 
 async function withPrefs<T>(
   prefs: Record<string, unknown>,
@@ -28,7 +28,7 @@ async function withPrefs<T>(
 declare const Zotero: any;
 
 function getWorkflowTestApi(): WorkflowTestApi {
-  const api = (Zotero as any).LLMForZotero?.api?.workflowTest;
+  const api = (Zotero as any).LLMForZoteroLite?.api?.workflowTest;
   assert.isOk(api, "workflow test API should be installed");
   return api as WorkflowTestApi;
 }

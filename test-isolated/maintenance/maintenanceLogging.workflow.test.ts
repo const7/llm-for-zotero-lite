@@ -9,7 +9,7 @@ declare const PathUtils: any;
 
 const OBSERVATION_MS = 12_000;
 const STARTUP_SETTLE_MS = 2_000;
-const LOG_LEVEL_PREF = "extensions.zotero.llmforzotero.logLevel";
+const LOG_LEVEL_PREF = "extensions.zotero.llmforzoterolite.logLevel";
 
 function wait(delayMs: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, delayMs));
@@ -93,7 +93,7 @@ describe("workflow: idle maintenance", function () {
     const previousLevel = Zotero.Prefs.get(LOG_LEVEL_PREF, true);
     const messages: string[] = [];
     const onDebug = (message: unknown) => messages.push(String(message));
-    const installedToolkit = Zotero.LLMForZotero?.data?.ztoolkit;
+    const installedToolkit = Zotero.LLMForZoteroLite?.data?.ztoolkit;
     assert.isFunction(
       installedToolkit?.log,
       "the startup-configured plugin toolkit should be installed",

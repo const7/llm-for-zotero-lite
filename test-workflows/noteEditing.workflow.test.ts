@@ -16,7 +16,7 @@ import type {
  * agent edits that note, and a selection in it becomes an "Editing" chip.
  */
 
-const PREF_PREFIX = "extensions.zotero.llmforzotero";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite";
 
 async function withPrefs<T>(
   prefs: Record<string, unknown>,
@@ -42,7 +42,7 @@ async function withPrefs<T>(
 }
 
 function getWorkflowTestApi(): WorkflowTestApi {
-  const api = (Zotero as any).LLMForZotero?.api?.workflowTest;
+  const api = (Zotero as any).LLMForZoteroLite?.api?.workflowTest;
   assert.isOk(api, "workflow test API should be installed");
   return api as WorkflowTestApi;
 }

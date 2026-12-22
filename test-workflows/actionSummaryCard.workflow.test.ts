@@ -42,7 +42,7 @@ describe("workflow: one action card for a mixed turn", function () {
   });
 
   it("puts command actions after the final answer and toggles their literal source", async function () {
-    const workflow = (Zotero as any).LLMForZotero.api
+    const workflow = (Zotero as any).LLMForZoteroLite.api
       .workflowTest as WorkflowTestApi;
     const parent = new Zotero.Item("journalArticle");
     parent.libraryID = Zotero.Libraries.userLibraryID;
@@ -113,7 +113,8 @@ describe("workflow: one action card for a mixed turn", function () {
     try {
       await workflow.openStandaloneForItem(parent.id);
       await workflow.resizeStandaloneWindow(900, 700);
-      const win = (Zotero as any).LLMForZotero.data.standaloneWindow as Window;
+      const win = (Zotero as any).LLMForZoteroLite.data
+        .standaloneWindow as Window;
       // Rebuild from serialized trace events as history rendering does.
       for (const recorded of [events, JSON.parse(JSON.stringify(events))]) {
         for (const pendingEvents of [recorded.slice(0, -1), recorded]) {
@@ -334,7 +335,7 @@ describe("workflow: one action card for a mixed turn", function () {
   });
 
   it("folds the note into one card and its chips move the live pane", async function () {
-    const api = (Zotero as any).LLMForZotero.api;
+    const api = (Zotero as any).LLMForZoteroLite.api;
     const workflow = api.workflowTest as WorkflowTestApi;
     const pane = Zotero.getActiveZoteroPane();
     const originalMode = getOriginalAgentPermissionMode();

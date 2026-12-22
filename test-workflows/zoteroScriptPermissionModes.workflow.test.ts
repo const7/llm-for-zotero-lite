@@ -61,7 +61,7 @@ describe("workflow: zotero_script in each permission mode", function () {
       currentAnswerText: "",
     };
     const registry = new AgentToolRegistry(contracts);
-    const api = (Zotero as any).LLMForZotero.api.agent;
+    const api = (Zotero as any).LLMForZoteroLite.api.agent;
     registry.register(api.getToolDefinition("zotero_script"));
     registry.register(api.getToolDefinition("undo"));
     return { registry, context };

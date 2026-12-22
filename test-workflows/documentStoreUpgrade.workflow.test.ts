@@ -97,7 +97,7 @@ describe("workflow: plan document store upgrade across a Zotero restart", functi
     await Zotero.uiReadyPromise;
     for (
       let waited = 0;
-      waited < 100 && !Zotero.LLMForZotero?.api?.workflowTest;
+      waited < 100 && !Zotero.LLMForZoteroLite?.api?.workflowTest;
       waited += 1
     )
       await Zotero.Promise.delay(100);

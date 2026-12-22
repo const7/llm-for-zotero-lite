@@ -10,7 +10,7 @@ describe("workflow: literature review action visibility", function () {
   this.timeout(60000);
 
   it("shows a paper-only shortlist, live import count and exact selection in the actual Zotero stylesheet", async function () {
-    const api = (Zotero as any).LLMForZotero.api
+    const api = (Zotero as any).LLMForZoteroLite.api
       .workflowTest as WorkflowTestApi;
     const fixture = await api.createPaperWithPdfFixture({
       title: "Literature selection visibility fixture",

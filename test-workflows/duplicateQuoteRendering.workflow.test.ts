@@ -7,7 +7,7 @@ describe("workflow: duplicate quote rendering", function () {
 
   it("shows one card before validation and after loading the stored mixed-syntax answer", async function () {
     assert.isTrue(Zotero.DataDirectory.dir.endsWith("/.scaffold/test/data"));
-    const api = (Zotero as any).LLMForZotero.api
+    const api = (Zotero as any).LLMForZoteroLite.api
       .workflowTest as WorkflowTestApi;
     await api.reset();
     const quote =
@@ -60,7 +60,7 @@ describe("workflow: duplicate quote rendering", function () {
       );
       await api.reset();
       await api.openStandaloneForItem(item.id);
-      const win = (Zotero as any).LLMForZotero.data.standaloneWindow as Window;
+      const win = (Zotero as any).LLMForZoteroLite.data.standaloneWindow as Window;
       const cards = win.document.querySelectorAll(".llm-quote-card");
       assert.lengthOf(cards, 1, "reopened raw history contains one quote card");
       assert.include(cards[0].textContent || "", quote);

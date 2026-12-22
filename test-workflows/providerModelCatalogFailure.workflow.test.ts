@@ -1,7 +1,7 @@
 import { assert } from "chai";
 import type { WorkflowTestApi } from "../src/modules/contextPanel/workflowTestTypes";
 
-const prefix = "extensions.zotero.llmforzotero.";
+const prefix = "extensions.zotero.llmforzoterolite.";
 const manualHint =
   "This provider did not return a model list; enter the model name manually.";
 
@@ -132,7 +132,7 @@ describe("workflow: model catalog failure hint in Preferences", function () {
   let savedTestMode: unknown;
 
   beforeEach(async function () {
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     savedTestMode = Zotero.Prefs.get(testModePref, true);
     Zotero.Prefs.set(testModePref, true, true);

@@ -41,7 +41,7 @@ describe("workflow: live progress of a long tool call", function () {
   ];
 
   before(async function () {
-    api = Zotero.LLMForZotero.api.workflowTest as WorkflowTestApi;
+    api = Zotero.LLMForZoteroLite.api.workflowTest as WorkflowTestApi;
     for (const [index, title] of titles.entries()) {
       const item = new Zotero.Item("journalArticle");
       item.libraryID = Zotero.Libraries.userLibraryID;

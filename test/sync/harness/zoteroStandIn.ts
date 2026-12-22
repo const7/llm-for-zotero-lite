@@ -1136,7 +1136,7 @@ export function installZoteroStandIn(options: StandInOptions): void {
     data: {
       config: {
         addonRef: "llmforzotero",
-        prefsPrefix: "extensions.zotero.llmforzotero",
+        prefsPrefix: "extensions.zotero.llmforzoterolite",
       },
     },
   };

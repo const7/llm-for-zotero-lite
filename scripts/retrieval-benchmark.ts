@@ -38,7 +38,7 @@ import {
 import type { PaperContextRef } from "../src/modules/contextPanel/types";
 import type { PdfContext } from "../src/services/paperContent/types";
 
-const PREF_PREFIX = "extensions.zotero.llmforzotero.";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite.";
 
 type Options = {
   dataDir: string;

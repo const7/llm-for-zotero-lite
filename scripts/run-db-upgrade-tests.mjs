@@ -113,7 +113,7 @@ const DEBUG_STORE_PREFS = [
   `user_pref("extensions.zotero.debug.store", true);`,
   `user_pref("extensions.zotero.debug.level", 3);`,
   `user_pref("extensions.zotero.debug.store.limit", 2000000);`,
-  `user_pref("extensions.zotero.llmforzotero.logLevel", "info");`,
+  `user_pref("extensions.zotero.llmforzoterolite.logLevel", "info");`,
 ].join("\n");
 
 const killCommandFor = (checkout) =>
@@ -504,8 +504,8 @@ async function runRealProfile() {
       prefs,
       [
         DEBUG_STORE_PREFS,
-        `user_pref("extensions.zotero.llmforzotero.enableClaudeCodeMode", true);`,
-        `user_pref("extensions.zotero.llmforzotero.enableCodexAppServerMode", true);`,
+        `user_pref("extensions.zotero.llmforzoterolite.enableClaudeCodeMode", true);`,
+        `user_pref("extensions.zotero.llmforzoterolite.enableCodexAppServerMode", true);`,
         "",
       ].join("\n"),
     );

@@ -24,7 +24,7 @@ describe("workflow: independently verify saved quote anchors", function () {
       Zotero.DataDirectory.dir.endsWith("/zotero-dev") ||
         Zotero.DataDirectory.dir.endsWith("/.scaffold/test/data"),
     );
-    const api = (Zotero as any).LLMForZotero.api
+    const api = (Zotero as any).LLMForZoteroLite.api
       .workflowTest as WorkflowTestApi;
     await api.reset();
     const mineruEnabled = isMineruEnabled();
@@ -158,7 +158,7 @@ describe("workflow: independently verify saved quote anchors", function () {
       for (let reload = 0; reload < 2; reload += 1) {
         await api.reset();
         await api.openStandaloneForItem(item.id);
-        const win = (Zotero as any).LLMForZotero.data
+        const win = (Zotero as any).LLMForZoteroLite.data
           .standaloneWindow as Window;
         const readCards = () =>
           Array.from(

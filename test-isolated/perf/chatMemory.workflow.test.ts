@@ -14,10 +14,10 @@ describe("measurement: closed reader panels and ordinary Chat", function () {
 
   it("records the same workload in a fresh disposable profile", async function () {
     assert.include(Zotero.DataDirectory.dir, ".scaffold/test/data");
-    const api = (Zotero as any).LLMForZotero.api
+    const api = (Zotero as any).LLMForZoteroLite.api
       .workflowTest as WorkflowTestApi;
     const win = Zotero.getMainWindow() as any;
-    const pref = "extensions.zotero.llmforzotero.sidebarLayout";
+    const pref = "extensions.zotero.llmforzoterolite.sidebarLayout";
     const previous = Zotero.Prefs.get(pref, true);
     const fixtures: WorkflowTestFixture[] = [];
     const report = {

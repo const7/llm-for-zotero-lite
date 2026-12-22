@@ -20,7 +20,7 @@ describe("workflow: long job resume", function () {
       Zotero.DataDirectory.dir,
       /(?:[/\\]zotero-dev|[/\\]\.scaffold[/\\]test[/\\]data)[/\\]?$/,
     );
-    const api = (Zotero as any).LLMForZotero.api
+    const api = (Zotero as any).LLMForZoteroLite.api
       .workflowTest as WorkflowTestApi;
     const libraryID = Zotero.Libraries.userLibraryID;
     const folder = new Zotero.Collection();
@@ -127,7 +127,7 @@ describe("workflow: long job resume", function () {
       Zotero.DataDirectory.dir,
       /(?:[/\\]zotero-dev|[/\\]\.scaffold[/\\]test[/\\]data)[/\\]?$/,
     );
-    const api = (Zotero as any).LLMForZotero.api
+    const api = (Zotero as any).LLMForZoteroLite.api
       .workflowTest as WorkflowTestApi;
     const libraryID = Zotero.Libraries.userLibraryID;
     const folder = new Zotero.Collection();

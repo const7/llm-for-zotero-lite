@@ -13,7 +13,7 @@ import type {
 
 declare const Zotero: any;
 
-const PREF_PREFIX = "extensions.zotero.llmforzotero";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite";
 const LAYOUT_PREF = `${PREF_PREFIX}.sidebarLayout`;
 const HEIGHT_PREF = `${PREF_PREFIX}.sidebarChatShellHeight`;
 
@@ -42,7 +42,7 @@ describe("workflow: sidebar chat height memory", function () {
 
   before(async function () {
     assert.include(Zotero.DataDirectory.dir, ".scaffold/test/data");
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     win = Zotero.getMainWindow();
     for (const key of [LAYOUT_PREF, HEIGHT_PREF]) {

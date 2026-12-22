@@ -28,7 +28,7 @@ describe("live: MinerU V1 in Zotero", function () {
 });
 
 async function parseLiveTwoPagePdf(tier: "flash" | "auto") {
-  const prefix = "extensions.zotero.llmforzotero.";
+  const prefix = "extensions.zotero.llmforzoterolite.";
   const settings = {
     mineruMode: "local",
     mineruLocalApiBase: "http://127.0.0.1:18746",
@@ -56,7 +56,9 @@ async function parseLiveTwoPagePdf(tier: "flash" | "auto") {
   try {
     for (const [key, value] of Object.entries(settings))
       Zotero.Prefs.set(prefix + key, value, true);
-    (globalThis as any).ztoolkit = (Zotero as any).LLMForZotero.data.ztoolkit;
+    (globalThis as any).ztoolkit = (
+      Zotero as any
+    ).LLMForZoteroLite.data.ztoolkit;
     const service = await testMineruLocalConnection(
       settings.mineruLocalApiBase,
     );

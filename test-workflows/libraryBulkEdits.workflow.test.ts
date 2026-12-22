@@ -116,7 +116,7 @@ describe("workflow: checkpointed bulk edits", function () {
         new ActionContractService(new ZoteroGateway()),
       );
       registry.register(
-        Zotero.LLMForZotero.api.agent.getToolDefinition("library_update"),
+        Zotero.LLMForZoteroLite.api.agent.getToolDefinition("library_update"),
       );
       let prepared = await registry.prepareExecution(
         {
@@ -262,7 +262,7 @@ describe("workflow: checkpointed bulk edits", function () {
     await Zotero.uiReadyPromise;
     for (
       let waited = 0;
-      waited < 100 && !Zotero.LLMForZotero?.api?.agent?.getToolDefinition;
+      waited < 100 && !Zotero.LLMForZoteroLite?.api?.agent?.getToolDefinition;
       waited += 1
     )
       await Zotero.Promise.delay(100);

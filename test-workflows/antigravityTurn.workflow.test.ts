@@ -220,7 +220,7 @@ describe("workflow: Antigravity turns", function () {
 
   // Each test gets its own paper, so no test inherits another's chat.
   beforeEach(async function () {
-    api = (Zotero as any).LLMForZotero.api.workflowTest as WorkflowTestApi;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest as WorkflowTestApi;
     store = createMemoryFakeAcpSessionStore();
     fixture = await api.createPaperWithPdfFixture({
       title: "Antigravity turn fixture",
@@ -934,7 +934,8 @@ describe("workflow: Antigravity turns", function () {
   });
 
   it("starts antigravityThoughtLevel pref at medium while preserving explicit Default (empty)", async function () {
-    const prefKey = "extensions.zotero.llmforzotero.antigravityThoughtLevel";
+    const prefKey =
+      "extensions.zotero.llmforzoterolite.antigravityThoughtLevel";
     const previous = Zotero.Prefs.get(prefKey, true);
     try {
       Zotero.Prefs.clear(prefKey, true);
@@ -1278,7 +1279,7 @@ describe("workflow: Antigravity turns", function () {
   });
 
   it("reopens the same Antigravity library chat after switching tabs and remounting", async function () {
-    const prefix = "extensions.zotero.llmforzotero.";
+    const prefix = "extensions.zotero.llmforzoterolite.";
     const prevEnabled = Zotero.Prefs.get(
       prefix + "enableAntigravityMode",
       true,

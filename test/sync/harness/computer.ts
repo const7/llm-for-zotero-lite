@@ -42,7 +42,7 @@ type Init = {
 const init = workerData as Init;
 installZoteroStandIn(init);
 
-const PREFIX = "extensions.zotero.llmforzotero.";
+const PREFIX = "extensions.zotero.llmforzoterolite.";
 setPref(`${PREFIX}syncComputerName`, init.name);
 
 // Plugin modules load only after the stand-in is in place.

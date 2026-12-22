@@ -17,7 +17,7 @@ import type { WorkflowTestApi } from "../src/modules/contextPanel/workflowTestTy
 describe("workflow: completed native note change", function () {
   this.timeout(60000);
   it("applies in Auto without a prompt, shows the verified historical diff, and undoes its exact action", async function () {
-    const api = (Zotero as any).LLMForZotero.api;
+    const api = (Zotero as any).LLMForZoteroLite.api;
     const workflow = api.workflowTest as WorkflowTestApi;
     const mode = getOriginalAgentPermissionMode();
     const notes: Zotero.Item[] = [];

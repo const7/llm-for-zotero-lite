@@ -16,7 +16,7 @@ describe("workflow: provider requests agree across chat, Agent mode and Test", f
     apiBase: string,
     reply: (request: SentRequest) => FakeReply,
   ): { requests: SentRequest[]; restore: () => void } {
-    const toolkit = (Zotero as any).LLMForZotero.data.ztoolkit;
+    const toolkit = (Zotero as any).LLMForZoteroLite.data.ztoolkit;
     const originalGetGlobal = toolkit.getGlobal;
     const requests: SentRequest[] = [];
     toolkit.getGlobal = function (name: string) {
@@ -79,7 +79,7 @@ describe("workflow: provider requests agree across chat, Agent mode and Test", f
           },
     );
     try {
-      const api = (Zotero as any).LLMForZotero.api
+      const api = (Zotero as any).LLMForZoteroLite.api
         .workflowTest as WorkflowTestApi;
       const result = await api.checkProviderConversationTransport({
         conversationKey: -57400574,
@@ -144,7 +144,7 @@ describe("workflow: provider requests agree across chat, Agent mode and Test", f
           };
     });
     try {
-      const api = (Zotero as any).LLMForZotero.api
+      const api = (Zotero as any).LLMForZoteroLite.api
         .workflowTest as WorkflowTestApi;
       const result = await api.checkProviderConversationTransport({
         conversationKey: -20015,
@@ -247,7 +247,7 @@ describe("workflow: provider requests agree across chat, Agent mode and Test", f
       };
     });
     try {
-      const api = (Zotero as any).LLMForZotero.api
+      const api = (Zotero as any).LLMForZoteroLite.api
         .workflowTest as WorkflowTestApi;
       const result = await api.sendDocumentContextRequest(request);
       assert.deepEqual(result, { chat: "OK", stream: "OK" });
@@ -278,7 +278,7 @@ describe("workflow: provider requests agree across chat, Agent mode and Test", f
   });
 
   it("keeps paper text out of the Anthropic system field and the Responses instructions", async function () {
-    const api = (Zotero as any).LLMForZotero.api
+    const api = (Zotero as any).LLMForZoteroLite.api
       .workflowTest as WorkflowTestApi;
     const anthropic = documentRequest({
       apiBase: "https://anthropic-relay-497.example",
@@ -339,7 +339,7 @@ describe("workflow: provider requests agree across chat, Agent mode and Test", f
   });
 
   it("sends retrieved snippets with the question they were chosen for", function () {
-    const api = (Zotero as any).LLMForZotero.api
+    const api = (Zotero as any).LLMForZoteroLite.api
       .workflowTest as WorkflowTestApi;
     const prepared = api.prepareDocumentContextRequest(
       documentRequest({ contextMode: "retrieval", history: EARLIER_TURN }),
@@ -361,7 +361,7 @@ describe("workflow: provider requests agree across chat, Agent mode and Test", f
   });
 
   it("anchors a full paper in the first user message and points to it from the question", async function () {
-    const api = (Zotero as any).LLMForZotero.api
+    const api = (Zotero as any).LLMForZoteroLite.api
       .workflowTest as WorkflowTestApi;
     // A full paper is resent on every turn. It has to sit in the same place
     // each time for a provider's prefix cache, such as DeepSeek's, to reuse it.
@@ -431,7 +431,7 @@ describe("workflow: provider requests agree across chat, Agent mode and Test", f
   // in the model's extra JSON (here `prompt_cache_key`) answers chat, because
   // chat sends that JSON, but the Test button once left it out.
   it("sends the model's extra JSON in the settings Test request", async function () {
-    const prefix = "extensions.zotero.llmforzotero.";
+    const prefix = "extensions.zotero.llmforzoterolite.";
     const keys = [
       "modelProviderGroups",
       "modelProviderGroupsMigrationVersion",

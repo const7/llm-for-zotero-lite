@@ -21,7 +21,7 @@ describe("live: note writing from typed workspace context", function () {
       creds,
       "DeepSeek credentials are required; this acceptance must not silently skip",
     );
-    const api = Zotero.LLMForZotero.api;
+    const api = Zotero.LLMForZoteroLite.api;
     const workflow = api.workflowTest;
     const fixture = await workflow.createPaperWithPdfFixture({
       title: "Note pipeline synthetic source",

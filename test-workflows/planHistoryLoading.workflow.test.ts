@@ -5,7 +5,7 @@ describe("workflow: plan history loading", function () {
   this.timeout(120000);
   for (const historyTurns of [2, 20]) {
     it(`retains loaded documents while hydrating ${historyTurns} historical plans`, async function () {
-      const api = (Zotero as any).LLMForZotero.api
+      const api = (Zotero as any).LLMForZoteroLite.api
         .workflowTest as WorkflowTestApi;
       const fixture = await api.createPaperWithPdfFixture({
         title: "Plan history performance",

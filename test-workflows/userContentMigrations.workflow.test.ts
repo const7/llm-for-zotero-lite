@@ -55,8 +55,8 @@ declare const Services: any;
 declare const IOUtils: any;
 declare const PathUtils: any;
 
-const P = "extensions.zotero.llmforzotero.";
-const L = "extensions.zotero.llmForZotero.";
+const P = "extensions.zotero.llmforzoterolite.";
+const L = "extensions.zotero.llmForZoteroLite.";
 
 // ---------------------------------------------------------------------------
 // Save and restore: these scenarios write to the test profile's real prefs
@@ -316,7 +316,7 @@ describe("workflow: user-content migrations", function () {
     >;
 
     before(async function () {
-      api = (Zotero as any).LLMForZotero.api.workflowTest;
+      api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
       paper = await api.createPaperWithPdfFixture({
         title: "Shortcut migration paper",
         pages: ["Disposable paper for the shortcut migration."],
@@ -586,7 +586,7 @@ describe("workflow: user-content migrations", function () {
     let savedPrefs: PrefBackup[];
 
     before(async function () {
-      api = (Zotero as any).LLMForZotero.api.workflowTest;
+      api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
       builtin = api.readBuiltinSkillFiles();
       const suffix = String(Date.now());
       canonicalBackup = await backupPath(

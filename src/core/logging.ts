@@ -11,7 +11,7 @@ export type AppLogger = {
   isEnabled: (level: AppLogLevel) => boolean;
 };
 
-const LOG_LEVEL_PREF = "extensions.zotero.llmforzotero.logLevel";
+const LOG_LEVEL_PREF = "extensions.zotero.llmforzoterolite.logLevel";
 const LEVEL_RANK: Record<AppLogLevel, number> = {
   error: 0,
   warn: 1,

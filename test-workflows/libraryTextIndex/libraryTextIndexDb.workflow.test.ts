@@ -59,7 +59,7 @@ describe("library text index database in the real Zotero runtime", function () {
   it("leaves an up-to-date database file unmodified when it is opened and closed", async function () {
     await (
       Zotero as any
-    ).LLMForZotero.api.workflowTest.waitForLibraryTextIndexIdle(30000);
+    ).LLMForZoteroLite.api.workflowTest.waitForLibraryTextIndexIdle(30000);
     assert.isOk(await openLibraryTextIndexDb(), "creates the database");
     await closeLibraryTextIndexDb();
     const path = getLibraryTextIndexDbPath();

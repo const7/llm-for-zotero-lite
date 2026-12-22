@@ -53,7 +53,7 @@ import { getIOUtils, type GeckoIOUtils } from "../../utils/geckoFs";
 // Body hash tracking — detect user modifications to skill files
 // ---------------------------------------------------------------------------
 
-const BODY_HASH_PREF_KEY = "extensions.zotero.llmForZotero.skillBodyHashes";
+const BODY_HASH_PREF_KEY = "extensions.zotero.llmForZoteroLite.skillBodyHashes";
 
 function getBodyHashes(): Record<string, string> {
   try {
@@ -378,7 +378,8 @@ async function migrateLegacyFlatSkills(
 // Seeded tracking — remember which files we've copied so user deletions stick
 // ---------------------------------------------------------------------------
 
-const SEEDED_PREF_KEY = "extensions.zotero.llmForZotero.seededBuiltinSkills";
+const SEEDED_PREF_KEY =
+  "extensions.zotero.llmForZoteroLite.seededBuiltinSkills";
 
 function getSeededSkills(): Set<string> {
   try {
@@ -402,7 +403,8 @@ function setSeededSkills(seeded: Set<string>): void {
 // the stored hashes and the finished legacy migration belong to this folder
 // only. Unset in profiles from before the pref existed; `pending:<dir>` while
 // a first start in <dir> runs, so an interrupted one is redone.
-const SEEDED_DIR_PREF_KEY = "extensions.zotero.llmForZotero.seededSkillsDir";
+const SEEDED_DIR_PREF_KEY =
+  "extensions.zotero.llmForZoteroLite.seededSkillsDir";
 
 function getSeededSkillsDir(): string | undefined {
   try {
@@ -428,7 +430,8 @@ function setSeededSkillsDir(value: string): void {
 // name a source, so the folder of another profile that shares the data
 // directory never is one. A source leaves the list once all its skills are in
 // the current folder; one not copied yet follows the profile to its next path.
-const OWN_SKILLS_COPY_PREF_KEY = "extensions.zotero.llmForZotero.ownSkillsCopy";
+const OWN_SKILLS_COPY_PREF_KEY =
+  "extensions.zotero.llmForZoteroLite.ownSkillsCopy";
 
 type OwnSkillsCopy = { from: string[]; to: string };
 

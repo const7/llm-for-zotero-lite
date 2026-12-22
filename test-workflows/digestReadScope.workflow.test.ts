@@ -99,7 +99,7 @@ describe("workflow: paper_digest reads what the read scope names", function () {
 
   before(async function () {
     assert.include(Zotero.DataDirectory.dir, ".scaffold/test/data");
-    api = Zotero.LLMForZotero.api.workflowTest;
+    api = Zotero.LLMForZoteroLite.api.workflowTest;
     await api.reset();
     libraryID = Zotero.Libraries.userLibraryID;
     const stamp = Date.now();

@@ -99,10 +99,12 @@ describe("workflow: a section-scoped digest picks the named part in any language
 
   before(async function () {
     assert.include(Zotero.DataDirectory.dir, ".scaffold/test/data");
-    api = Zotero.LLMForZotero.api.workflowTest;
+    api = Zotero.LLMForZoteroLite.api.workflowTest;
     await api.reset();
     libraryID = Zotero.Libraries.userLibraryID;
-    (globalThis as any).ztoolkit = (Zotero as any).LLMForZotero.data.ztoolkit;
+    (globalThis as any).ztoolkit = (
+      Zotero as any
+    ).LLMForZoteroLite.data.ztoolkit;
     const stamp = Date.now();
     chinese = await api.createPaperWithPdfFixture({
       title: `表征漂移 ${stamp}`,

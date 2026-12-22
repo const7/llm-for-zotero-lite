@@ -44,7 +44,7 @@ import {
 
 declare const Zotero: any;
 
-const PREF_PREFIX = "extensions.zotero.llmforzotero.";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite.";
 const API_BASE = "https://workflow-standalone-coexist.invalid/v1";
 const GROUP_ID = "workflow-coexist-group";
 const ENTRY_A = "workflow-coexist-model-a";
@@ -82,7 +82,7 @@ type SidebarState = {
 };
 
 function getWorkflowTestApi(): WorkflowTestApi {
-  const api = (Zotero as any).LLMForZotero?.api?.workflowTest;
+  const api = (Zotero as any).LLMForZoteroLite?.api?.workflowTest;
   assert.isOk(api, "workflow test API should be installed");
   return api as WorkflowTestApi;
 }
@@ -259,7 +259,7 @@ describe("workflow: standalone window coexists with the sidebar chat", function 
   // ── Standalone window ────────────────────────────────────────────────────
 
   const standaloneWin = (): Window | null => {
-    const win = (Zotero as any).LLMForZotero?.data?.standaloneWindow as
+    const win = (Zotero as any).LLMForZoteroLite?.data?.standaloneWindow as
       | Window
       | undefined;
     return win && !win.closed ? win : null;
@@ -1727,7 +1727,7 @@ describe("workflow: standalone window coexists with the sidebar chat", function 
     const paperItem = Zotero.Items.get(paper.parentItemId);
     paperItem.setCollections([folder.id]);
     await paperItem.saveTx();
-    const agentApi = (Zotero as any).LLMForZotero.api.agent;
+    const agentApi = (Zotero as any).LLMForZoteroLite.api.agent;
     const handle = await api.startTaskProgressReplay({
       surface: "standalone",
       followUp: true,

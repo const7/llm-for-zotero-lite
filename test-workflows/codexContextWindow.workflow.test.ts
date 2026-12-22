@@ -4,9 +4,9 @@ import type { WorkflowTestApi } from "../src/modules/contextPanel/workflowTestTy
 describe("workflow: Codex runtime context window", function () {
   this.timeout(30000);
   it("renders the runtime window and keeps it after remount", async function () {
-    const api = (Zotero as any).LLMForZotero.api
+    const api = (Zotero as any).LLMForZoteroLite.api
       .workflowTest as WorkflowTestApi;
-    const pref = "extensions.zotero.llmforzotero.enableCodexAppServerMode";
+    const pref = "extensions.zotero.llmforzoterolite.enableCodexAppServerMode";
     const previous = Zotero.Prefs.get(pref, true);
     Zotero.Prefs.set(pref, true, true);
     await api.reset();

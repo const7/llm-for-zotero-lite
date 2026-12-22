@@ -9,7 +9,7 @@ import { assert } from "chai";
 describe("workflow: opening a note keeps its paper's chat", function () {
   this.timeout(60000);
 
-  const api = () => (Zotero as any).LLMForZotero.api.workflowTest;
+  const api = () => (Zotero as any).LLMForZoteroLite.api.workflowTest;
 
   /** Diagnostics once the panel shows `marker` (history loads after mount). */
   async function waitForMessage(panelId: string, marker: string) {

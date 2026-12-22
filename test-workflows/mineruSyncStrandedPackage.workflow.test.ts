@@ -133,10 +133,11 @@ describe("workflow: MinerU sync package left behind when its PDF moves", functio
   // The library index restores synced caches in the background through the
   // plugin's own copy of the cache module, whose write lock this bundle's
   // writes do not share. Pause it so only this test writes the cache.
-  const indexPref = "extensions.zotero.llmforzotero.libraryTextIndexEnabled";
-  const syncPref = "extensions.zotero.llmforzotero.mineruSyncEnabled";
+  const indexPref =
+    "extensions.zotero.llmforzoterolite.libraryTextIndexEnabled";
+  const syncPref = "extensions.zotero.llmforzoterolite.mineruSyncEnabled";
   // MinerU results sync only while sync itself is on.
-  const syncOnPref = "extensions.zotero.llmforzotero.syncEnabled";
+  const syncOnPref = "extensions.zotero.llmforzoterolite.syncEnabled";
   let oldIndex: unknown;
   let oldSync: unknown;
   let oldSyncOn: unknown;
@@ -150,7 +151,9 @@ describe("workflow: MinerU sync package left behind when its PDF moves", functio
     oldSyncOn = Zotero.Prefs.get(syncOnPref, true);
     Zotero.Prefs.set(syncOnPref, true, true);
     originalToolkit = (globalThis as any).ztoolkit;
-    (globalThis as any).ztoolkit = (Zotero as any).LLMForZotero.data.ztoolkit;
+    (globalThis as any).ztoolkit = (
+      Zotero as any
+    ).LLMForZoteroLite.data.ztoolkit;
     restoreInvalidator = composeRetrievalCandidateInvalidation();
   });
   after(function () {

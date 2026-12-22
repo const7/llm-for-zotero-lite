@@ -19,7 +19,7 @@ import type { ConversationSystem } from "../src/shared/types";
  * real Codex or Claude Code turn after the open.
  */
 
-const PREF_PREFIX = "extensions.zotero.llmforzotero";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite";
 
 const ALL_RUNTIME_PREFS = {
   enableAgentMode: true,
@@ -53,7 +53,7 @@ async function withPrefs<T>(
 }
 
 function getWorkflowTestApi(): WorkflowTestApi {
-  const api = (Zotero as any).LLMForZotero?.api?.workflowTest;
+  const api = (Zotero as any).LLMForZoteroLite?.api?.workflowTest;
   assert.isOk(api, "workflow test API should be installed");
   return api as WorkflowTestApi;
 }
@@ -561,7 +561,7 @@ describe("workflow: unified history across Agent, Codex and Claude", function ()
       });
       await api.openStandaloneForItem(paper.parentItemId);
       await api.clickStandaloneTab("open");
-      const doc = ((Zotero as any).LLMForZotero.data.standaloneWindow as Window)
+      const doc = ((Zotero as any).LLMForZoteroLite.data.standaloneWindow as Window)
         .document;
 
       // The user clicks the paper tab and straight back to the library tab.
@@ -664,7 +664,7 @@ describe("workflow: unified history across Agent, Codex and Claude", function ()
         await api.openStandaloneForItem(paper.parentItemId);
         await api.clickStandaloneTab("open");
 
-        const win = (Zotero as any).LLMForZotero?.data?.standaloneWindow as
+        const win = (Zotero as any).LLMForZoteroLite?.data?.standaloneWindow as
           | Window
           | undefined;
         assert.isOk(win, "the window is open");

@@ -49,7 +49,9 @@ describe("workflow: native source-note copy", function () {
       const contracts = new ActionContractService(new ZoteroGateway());
       const registry = new AgentToolRegistry(contracts);
       registry.register(
-        (Zotero as any).LLMForZotero.api.agent.getToolDefinition("note_write"),
+        (Zotero as any).LLMForZoteroLite.api.agent.getToolDefinition(
+          "note_write",
+        ),
       );
       const request = resolvedAgentRequest({
         conversationKey: source.id,

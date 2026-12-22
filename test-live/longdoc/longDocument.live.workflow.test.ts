@@ -62,7 +62,7 @@ declare const Zotero: any;
 declare const IOUtils: any;
 declare const Services: any;
 const env = (key: string) => String(Services.env.get(key) || "");
-const prefix = "extensions.zotero.llmforzotero";
+const prefix = "extensions.zotero.llmforzoterolite";
 const directory = env("LLM_FOR_ZOTERO_QA_REPORT_DIR");
 const keyPath = env("LLM_FOR_ZOTERO_LONGDOC_KEY");
 const corpusDir = env("LLM_FOR_ZOTERO_LONGDOC_CORPUS");
@@ -402,7 +402,7 @@ describe("long document live evaluation", function () {
       const conversationKey =
         Math.floor(Date.now() / 10) +
         plan.findIndex((p) => p.entry === entry && p.condition === condition);
-      const toolkit = Zotero.LLMForZotero.data.ztoolkit;
+      const toolkit = Zotero.LLMForZoteroLite.data.ztoolkit;
       const failures: Array<{ turn: number; stage: string; message: string }> =
         [];
 
@@ -470,7 +470,7 @@ describe("long document live evaluation", function () {
         let result: any;
         let error: string | undefined;
         try {
-          result = await Zotero.LLMForZotero.api.agent.runTurn(
+          result = await Zotero.LLMForZoteroLite.api.agent.runTurn(
             {
               conversationKey,
               mode: "agent",
@@ -516,7 +516,7 @@ describe("long document live evaluation", function () {
               )
                 events.push({ ...event, atMs: Date.now() - start });
               if (event.type === "confirmation_required")
-                void Zotero.LLMForZotero.api.agent.resolveConfirmation(
+                void Zotero.LLMForZoteroLite.api.agent.resolveConfirmation(
                   event.requestId,
                   false,
                 );
@@ -654,7 +654,7 @@ describe("long document live evaluation", function () {
           pageIndex: s.pdf_page - 1,
         }));
         if (!(globalThis as any).ztoolkit)
-          (globalThis as any).ztoolkit = Zotero.LLMForZotero.data.ztoolkit;
+          (globalThis as any).ztoolkit = Zotero.LLMForZoteroLite.data.ztoolkit;
         selection = {
           contexts,
           anchors: await resolveSelectedTextAnchors({

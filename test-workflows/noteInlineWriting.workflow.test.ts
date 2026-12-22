@@ -24,7 +24,7 @@ import {
 
 declare const Zotero: any;
 
-const PREF_PREFIX = "extensions.zotero.llmforzotero.";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite.";
 const API_BASE = "https://workflow-note-inline.invalid/v1";
 const ENTRY_ID = "workflow-note-inline-model";
 const LONG_ENTRY_ID = "workflow-note-inline-long";
@@ -60,7 +60,7 @@ const NOTE_HTML =
 describe("workflow: inline writing popup in the note editor", function () {
   this.timeout(120_000);
 
-  const api = () => (Zotero as any).LLMForZotero.api.workflowTest;
+  const api = () => (Zotero as any).LLMForZoteroLite.api.workflowTest;
   const delay = (ms: number) => Zotero.Promise.delay(ms);
   let provider: HeldChatProvider;
   const previousPrefs = new Map<string, unknown>();

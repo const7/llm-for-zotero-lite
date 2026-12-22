@@ -8,7 +8,7 @@ import { resolveProviderTransportEndpoint } from "../src/utils/providerTransport
 import type { ProviderProtocol } from "../src/utils/providerProtocol";
 import type { ProviderPresetId } from "../src/utils/providerPresets";
 
-const prefix = "extensions.zotero.llmforzotero";
+const prefix = "extensions.zotero.llmforzoterolite";
 const groupId = "workflow-provider-selection";
 const presetSelector = `#llmforzotero-provider-preset-${groupId}`;
 const urlSelector = `#llmforzotero-api-base-${groupId}`;

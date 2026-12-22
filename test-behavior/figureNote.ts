@@ -123,7 +123,7 @@ export async function figureNoteJourney(id: string, ctx: JourneyContext) {
   await harness.clickStandaloneTab("paper");
   Zotero.getMainWindow().document.title =
     "Zotero-dev — Figure extraction acceptance";
-  Zotero.LLMForZotero.data.standaloneWindow.document.title =
+  Zotero.LLMForZoteroLite.data.standaloneWindow.document.title =
     "Zotero-dev — Crop-to-note acceptance";
   harness.enableLiveAgentSending();
   const before = await snapshot();

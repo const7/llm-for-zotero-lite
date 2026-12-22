@@ -6,7 +6,7 @@ declare const Zotero: any;
  * an outside client and need write or agent tools turn those groups on for
  * their suite, as a user would in settings, and put the pref back afterwards.
  */
-const MCP_TOOL_GROUPS_PREF = "extensions.zotero.llmforzotero.mcpToolGroups";
+const MCP_TOOL_GROUPS_PREF = "extensions.zotero.llmforzoterolite.mcpToolGroups";
 
 export function useMcpToolGroups(groups: string): void {
   let previous: unknown;

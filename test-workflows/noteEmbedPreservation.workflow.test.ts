@@ -157,7 +157,7 @@ describe("workflow: note embeds survive AI note edits", function () {
   }
 
   function noteWriteTool() {
-    return (Zotero as any).LLMForZotero.api.agent.getToolDefinition(
+    return (Zotero as any).LLMForZoteroLite.api.agent.getToolDefinition(
       "note_write",
     );
   }
@@ -226,7 +226,7 @@ describe("workflow: note embeds survive AI note edits", function () {
   }
 
   before(async function () {
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     await initAgentChangeJournal();
     fixture = await api.createItemNoteFixture({
@@ -806,7 +806,7 @@ describe("workflow: note embeds survive AI note edits", function () {
     const paper = await regularItem("Batch target paper", "Moreau", "2021");
     await paper.reload(["childItems"], true);
     const notesBefore = paper.getNotes();
-    const tool = (Zotero as any).LLMForZotero.api.agent.getToolDefinition(
+    const tool = (Zotero as any).LLMForZoteroLite.api.agent.getToolDefinition(
       "note_write_batch",
     );
     const validated = tool.validate({

@@ -59,7 +59,7 @@ describe("workflow: abstract-only papers and same-work marking", function () {
 
   before(async function () {
     assert.include(Zotero.DataDirectory.dir, ".scaffold/test/data");
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     libraryID = Zotero.Libraries.userLibraryID;
     const stamp = Date.now();
@@ -125,7 +125,7 @@ describe("workflow: abstract-only papers and same-work marking", function () {
 
   it("returns the no-PDF paper's abstract as a passage and marks the two versions as one work", async function () {
     const context = toolContext(`Which papers report a ${PHRASE}?`);
-    const tool = (Zotero as any).LLMForZotero.api.agent.getToolDefinition(
+    const tool = (Zotero as any).LLMForZoteroLite.api.agent.getToolDefinition(
       "library_retrieve",
     );
     const validated = tool.validate({

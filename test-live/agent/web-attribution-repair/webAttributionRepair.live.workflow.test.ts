@@ -127,7 +127,7 @@ describe("live: mid-line web source markers are repaired, not rejected", functio
           });
           const panel = await api.renderPanelForItem(fixture.parentItemId);
           await switchPanelToLibraryChat(panel.panelId);
-          const toolkit = Zotero.LLMForZotero.data.ztoolkit;
+          const toolkit = Zotero.LLMForZoteroLite.data.ztoolkit;
           const original = toolkit.getGlobal;
           for (let attempt = 1; attempt <= attempts; attempt += 1) {
             if (attempt > 1)

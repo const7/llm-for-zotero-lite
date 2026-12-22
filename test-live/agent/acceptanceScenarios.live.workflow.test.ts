@@ -6,7 +6,7 @@ import {
 
 declare const Zotero: any;
 
-const PREF_PREFIX = "extensions.zotero.llmforzotero";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite";
 
 /**
  * The six acceptance scenarios, run against a real library with a real model.
@@ -43,7 +43,7 @@ describe("acceptance scenarios, live", function () {
   }
 
   async function runTurn(userText: string) {
-    const api = Zotero.LLMForZotero?.api?.agent;
+    const api = Zotero.LLMForZoteroLite?.api?.agent;
     assert.isOk(api, "agent API must be installed");
     const toolCalls: string[] = [];
     const contractStates: string[] = [];

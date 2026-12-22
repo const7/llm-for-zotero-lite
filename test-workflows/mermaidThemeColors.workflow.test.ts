@@ -33,7 +33,7 @@ describe("workflow: mermaid diagrams with the named theme colors", function () {
   const fixtures: WorkflowTestFixture[] = [];
 
   before(function () {
-    api = (Zotero as any).LLMForZotero?.api?.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite?.api?.workflowTest;
     assert.isOk(api, "workflow test API should be installed");
   });
 

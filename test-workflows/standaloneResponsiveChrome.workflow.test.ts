@@ -14,14 +14,14 @@ describe("workflow: standalone responsive chrome", function () {
   let win: Window;
 
   beforeEach(async function () {
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     fixture = await api.createPaperWithPdfFixture({
       title: "Responsive chrome",
       pdfTitle: "Responsive chrome PDF",
     });
     await api.openStandaloneForItem(fixture.parentItemId);
-    win = (Zotero as any).LLMForZotero.data.standaloneWindow;
+    win = (Zotero as any).LLMForZoteroLite.data.standaloneWindow;
   });
 
   afterEach(async function () {
@@ -716,7 +716,7 @@ describe("workflow: standalone responsive chrome", function () {
   });
 
   it("stretches the chat column from its edge handles and the More menu, and resets it", async function () {
-    const key = "extensions.zotero.llmforzotero.standaloneChatWidth";
+    const key = "extensions.zotero.llmforzoterolite.standaloneChatWidth";
     Zotero.Prefs.clear(key, true);
     try {
       await api.resizeStandaloneWindow(1800, 800);
@@ -864,7 +864,7 @@ describe("workflow: standalone responsive chrome", function () {
   });
 
   it("steps the chat width from the reading column a small window shows", async function () {
-    const key = "extensions.zotero.llmforzotero.standaloneChatWidth";
+    const key = "extensions.zotero.llmforzoterolite.standaloneChatWidth";
     Zotero.Prefs.clear(key, true);
     try {
       await api.resizeStandaloneWindow(1200, 800);

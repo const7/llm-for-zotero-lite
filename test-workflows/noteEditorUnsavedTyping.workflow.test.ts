@@ -101,7 +101,7 @@ describe("workflow: note writes keep typing the open editor has not saved", func
   }
 
   async function rewriteSource(note: Zotero.Item, runId: string) {
-    const api = (Zotero as any).LLMForZotero.api;
+    const api = (Zotero as any).LLMForZoteroLite.api;
     const tool = api.agent.getToolDefinition("note_write");
     const validated = tool.validate({
       mode: "edit",
@@ -119,7 +119,7 @@ describe("workflow: note writes keep typing the open editor has not saved", func
   let note: Zotero.Item;
 
   beforeEach(async function () {
-    const api = (Zotero as any).LLMForZotero.api;
+    const api = (Zotero as any).LLMForZoteroLite.api;
     await api.workflowTest.reset();
     await initAgentChangeJournal();
     fixture = await api.workflowTest.createItemNoteFixture({
@@ -131,7 +131,7 @@ describe("workflow: note writes keep typing the open editor has not saved", func
   });
 
   afterEach(async function () {
-    const api = (Zotero as any).LLMForZotero.api;
+    const api = (Zotero as any).LLMForZoteroLite.api;
     await api.workflowTest.reset();
     if (fixture) await api.workflowTest.cleanupFixture(fixture);
     fixture = null;

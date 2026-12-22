@@ -99,7 +99,7 @@ describe("workflow: attachments and annotations (W5-C)", function () {
       );
       for (const name of ["library_update", "library_delete", "annotate_pdf"])
         registry.register(
-          Zotero.LLMForZotero.api.agent.getToolDefinition(name),
+          Zotero.LLMForZoteroLite.api.agent.getToolDefinition(name),
         );
       return await body(registry);
     } finally {

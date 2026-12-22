@@ -110,7 +110,8 @@ describe("workflow: Mermaid layout", function () {
     }
   });
   it("positions edge labels and sequence messages when a tab is hidden", async function () {
-    const api: WorkflowTestApi = (Zotero as any).LLMForZotero.api.workflowTest;
+    const api: WorkflowTestApi = (Zotero as any).LLMForZoteroLite.api
+      .workflowTest;
     await api.reset();
     const fixture = await api.createPaperWithPdfFixture({
       title: "Labelled diagrams",
@@ -157,7 +158,8 @@ describe("workflow: Mermaid layout", function () {
     }
   });
   it("measures a hidden answer, keeps the graph out of the next paragraph and reopens it at full size", async function () {
-    const api: WorkflowTestApi = (Zotero as any).LLMForZotero.api.workflowTest;
+    const api: WorkflowTestApi = (Zotero as any).LLMForZoteroLite.api
+      .workflowTest;
     await api.reset();
     const fixture = await api.createPaperWithPdfFixture({
       title: "Diagram layout",

@@ -62,8 +62,8 @@ describe("workflow: task progress moves between the chat and the side panel tab 
     ReturnType<WorkflowTestApi["createPaperWithPdfFixture"]>
   >;
   const prefs: Array<[string, unknown]> = [
-    ["extensions.zotero.llmforzotero.enableAgentMode", true],
-    ["extensions.zotero.llmforzotero.lastUsedRuntimeMode", "agent"],
+    ["extensions.zotero.llmforzoterolite.enableAgentMode", true],
+    ["extensions.zotero.llmforzoterolite.lastUsedRuntimeMode", "agent"],
   ];
   const saved = new Map<string, unknown>();
 
@@ -79,7 +79,7 @@ describe("workflow: task progress moves between the chat and the side panel tab 
 
   before(async function () {
     assert.include(Zotero.DataDirectory.dir, ".scaffold/test/data");
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     for (const [name, value] of prefs) {
       saved.set(name, Zotero.Prefs.get(name, true));
@@ -110,7 +110,7 @@ describe("workflow: task progress moves between the chat and the side panel tab 
   it("keeps the row at the top and what is open, both ways", async function () {
     await api.openStandaloneForItem(fixture.parentItemId);
     await api.clickStandaloneTab("open");
-    const win = (Zotero as any).LLMForZotero.data.standaloneWindow as any;
+    const win = (Zotero as any).LLMForZoteroLite.data.standaloneWindow as any;
     const doc = win.document as Document;
     const root = () =>
       doc.querySelector(".llm-standalone-content #llm-main") as HTMLElement;

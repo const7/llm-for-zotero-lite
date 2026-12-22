@@ -1,7 +1,7 @@
 import { assert } from "chai";
 import type { WorkflowTestApi } from "../src/modules/contextPanel/workflowTestTypes";
 
-const PREFIX = "extensions.zotero.llmforzotero.";
+const PREFIX = "extensions.zotero.llmforzoterolite.";
 
 /** What the stand-in agy answers to `session/new`: two models with levels. */
 const SESSION = {
@@ -81,7 +81,7 @@ describe("workflow: Antigravity models fetched in Settings", function () {
 
   beforeEach(async function () {
     if (Zotero.isWin) this.skip();
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     await api.stopAntigravityProcesses();
     root = PathUtils.join(

@@ -85,7 +85,7 @@ describe("workflow: undo verification", function () {
       runId: `undo-verify-run:${suffix}:${key}`,
     } as AgentToolContext;
     const registry = new AgentToolRegistry(new ActionContractService(gateway));
-    const api = Zotero.LLMForZotero.api.agent;
+    const api = Zotero.LLMForZoteroLite.api.agent;
     for (const name of ["library_update", "library_settings", "undo"])
       registry.register(api.getToolDefinition(name));
     return { key, context, registry };

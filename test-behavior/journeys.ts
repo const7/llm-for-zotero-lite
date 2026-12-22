@@ -254,7 +254,7 @@ export async function executeJourneyStep(
         "none",
         () => harness.askStandalone(prompt),
       );
-      const chatDoc = Zotero.LLMForZotero.data.standaloneWindow
+      const chatDoc = Zotero.LLMForZoteroLite.data.standaloneWindow
         .document as Document;
       const card = (
         Array.from(

@@ -22,12 +22,12 @@ const CODEX_FULL = {
 };
 
 function api(): WorkflowTestApi {
-  const value = (Zotero as any).LLMForZotero?.api?.workflowTest;
+  const value = (Zotero as any).LLMForZoteroLite?.api?.workflowTest;
   assert.isOk(value, "workflow test API should be installed");
   return value as WorkflowTestApi;
 }
 
-const P = "extensions.zotero.llmforzotero.";
+const P = "extensions.zotero.llmforzoterolite.";
 
 describe("workflow: permission defaults", function () {
   describe("Claude Code", function () {

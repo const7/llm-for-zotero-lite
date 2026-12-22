@@ -9,7 +9,7 @@ describe("workflow: agent final delivery", function () {
         Zotero.DataDirectory.dir,
         /(?:[/\\]zotero-dev|[/\\]\.scaffold[/\\]test[/\\]data)[/\\]?$/,
       );
-      const api = (Zotero as any).LLMForZotero.api
+      const api = (Zotero as any).LLMForZoteroLite.api
         .workflowTest as WorkflowTestApi;
       const fixture = await api.createPaperWithPdfFixture({
         title: "Final delivery",

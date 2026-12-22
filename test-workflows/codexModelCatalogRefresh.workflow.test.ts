@@ -9,7 +9,7 @@ import type {
   WorkflowTestFixture,
 } from "../src/modules/contextPanel/workflowTestTypes";
 
-const PREFIX = "extensions.zotero.llmforzotero.";
+const PREFIX = "extensions.zotero.llmforzoterolite.";
 const olderModel = model("gpt-6-sol", ["low", "high"]);
 const newerModel = model("gpt-6.1-sol", ["low", "medium", "high", "max"]);
 
@@ -55,7 +55,7 @@ describe("workflow: Codex model catalog refresh", function () {
   };
 
   beforeEach(async function () {
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     api.configurePermissionCatalogs();
     previous = new Map(

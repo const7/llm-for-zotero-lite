@@ -52,12 +52,12 @@ describe("probe: deleting a conversation removes its batch jobs", function () {
     this.timeout(120_000);
     for (
       let waited = 0;
-      waited < 100 && !Zotero.LLMForZotero?.api?.workflowTest;
+      waited < 100 && !Zotero.LLMForZoteroLite?.api?.workflowTest;
       waited++
     ) {
       await new Promise((resolve) => setTimeout(resolve, 200));
     }
-    const api = Zotero.LLMForZotero.api.workflowTest as WorkflowTestApi;
+    const api = Zotero.LLMForZoteroLite.api.workflowTest as WorkflowTestApi;
     const results: unknown[] = [];
     for (const system of SYSTEMS) {
       const seed = () =>

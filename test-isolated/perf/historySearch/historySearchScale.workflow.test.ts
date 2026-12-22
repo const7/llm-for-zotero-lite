@@ -62,7 +62,7 @@ describe("perf: history search as stored chats grow", function () {
       return;
     }
     this.timeout(40 * 60_000);
-    const api = Zotero.LLMForZotero.api.workflowTest as WorkflowTestApi;
+    const api = Zotero.LLMForZoteroLite.api.workflowTest as WorkflowTestApi;
     await api.reset();
     const paper: WorkflowTestFixture = await api.createPaperWithPdfFixture({
       title: "History Search Bench",

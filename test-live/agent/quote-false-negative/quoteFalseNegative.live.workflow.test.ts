@@ -77,7 +77,7 @@ declare const Zotero: any;
 declare const IOUtils: any;
 declare const Services: any;
 
-const PREF_PREFIX = "extensions.zotero.llmforzotero";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite";
 
 function environmentValue(key: string): string {
   try {
@@ -340,7 +340,7 @@ describe("live: quote false negative replay (Haimerl & Machens 2025)", function 
         return;
       }
 
-      const api = Zotero.LLMForZotero.api.workflowTest as WorkflowTestApi;
+      const api = Zotero.LLMForZoteroLite.api.workflowTest as WorkflowTestApi;
       await api.reset();
       const panel = await api.renderPanelForItem(parentId);
       const mainDoc: Document = Zotero.getMainWindow().document;
@@ -358,7 +358,7 @@ describe("live: quote false negative replay (Haimerl & Machens 2025)", function 
 
       // Provider requests are searched for the paper context block.
       const requestTexts: string[] = [];
-      const toolkit = Zotero.LLMForZotero.data.ztoolkit;
+      const toolkit = Zotero.LLMForZoteroLite.data.ztoolkit;
       const originalGetGlobal = toolkit.getGlobal;
       const nativeFetch = originalGetGlobal.call(toolkit, "fetch");
       let currentTurnRequests: string[] = requestTexts;
@@ -437,7 +437,7 @@ describe("live: quote false negative replay (Haimerl & Machens 2025)", function 
           const turnRequests: string[] = [];
           currentTurnRequests = turnRequests;
           const events: any[] = [];
-          const result = await Zotero.LLMForZotero.api.agent.runTurn(
+          const result = await Zotero.LLMForZoteroLite.api.agent.runTurn(
             {
               conversationKey,
               mode: "agent",
@@ -455,7 +455,7 @@ describe("live: quote false negative replay (Haimerl & Machens 2025)", function 
             (event: any) => {
               events.push(event);
               if (event?.type === "confirmation_required" && event.requestId) {
-                void Zotero.LLMForZotero.api.agent.resolveConfirmation(
+                void Zotero.LLMForZoteroLite.api.agent.resolveConfirmation(
                   event.requestId,
                   true,
                 );

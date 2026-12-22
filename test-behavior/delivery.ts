@@ -89,7 +89,7 @@ export async function deliveryJourney(ctx: JourneyContext) {
     "The inspected UI shows the tested conversation",
   );
   assertExact(ui.statusText, "Ready", "The delivered outcome is ready");
-  const doc = Zotero.LLMForZotero.data.standaloneWindow.document as Document;
+  const doc = Zotero.LLMForZoteroLite.data.standaloneWindow.document as Document;
   const panel = doc.querySelector(".llm-standalone-content #llm-main")!;
   const summaries = [
     ...panel.querySelectorAll(".llm-agent-activity-summary"),

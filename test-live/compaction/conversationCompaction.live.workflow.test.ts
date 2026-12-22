@@ -24,7 +24,7 @@ import type {
 declare const Zotero: any;
 declare const IOUtils: any;
 
-const PREF_PREFIX = "extensions.zotero.llmforzotero";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite";
 const MODEL_ENTRY_ID = "live-compaction-model";
 const ENTRIES = 9;
 
@@ -75,7 +75,7 @@ describe("live: built-in agent context compaction", function () {
       liveModelName("gpt-6.2-sol"),
     );
     assert.isOk(credentials, "the live profile has a Codex Direct provider");
-    const api = Zotero.LLMForZotero.api.workflowTest as WorkflowTestApi;
+    const api = Zotero.LLMForZoteroLite.api.workflowTest as WorkflowTestApi;
     await api.reset();
     let fixture: WorkflowTestFixture | null = null;
     const report: Record<string, unknown> = { model: credentials!.model };

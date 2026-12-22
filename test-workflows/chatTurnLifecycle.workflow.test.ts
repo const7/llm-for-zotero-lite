@@ -33,7 +33,7 @@ import { usePlainChatMode } from "./helpers/plainChatMode";
 
 declare const Zotero: any;
 
-const PREF_PREFIX = "extensions.zotero.llmforzotero.";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite.";
 const API_BASE = "https://workflow-chat-turn.invalid/v1";
 const GROUP_ID = "workflow-chat-turn-group";
 const ENTRY_ID = "workflow-chat-turn-model";
@@ -74,7 +74,7 @@ type HeldStream = {
 };
 
 function getWorkflowTestApi(): WorkflowTestApi {
-  const api = (Zotero as any).LLMForZotero?.api?.workflowTest;
+  const api = (Zotero as any).LLMForZoteroLite?.api?.workflowTest;
   assert.isOk(api, "workflow test API should be installed");
   return api as WorkflowTestApi;
 }
@@ -207,7 +207,7 @@ describe("workflow: plain-chat turn lifecycle (send and retry)", function () {
   usePlainChatMode();
   this.timeout(180_000);
 
-  const toolkit = () => (Zotero as any).LLMForZotero.data.ztoolkit;
+  const toolkit = () => (Zotero as any).LLMForZoteroLite.data.ztoolkit;
   let originalGetGlobal: ((name: string) => unknown) | undefined;
   const streams: HeldStream[] = [];
   const previousPrefs = new Map<string, unknown>();

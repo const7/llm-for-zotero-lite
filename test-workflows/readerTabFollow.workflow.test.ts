@@ -10,7 +10,7 @@ describe("workflow: the reader-side panel follows the active reader tab", functi
     ReturnType<WorkflowTestApi["createPaperWithPdfFixture"]>
   >[] = [];
   const readers: any[] = [];
-  const layoutPref = "extensions.zotero.llmforzotero.sidebarLayout";
+  const layoutPref = "extensions.zotero.llmforzoterolite.sidebarLayout";
   let originalLayout: unknown;
 
   async function until(check: () => boolean, message: string, ms = 15000) {
@@ -21,7 +21,7 @@ describe("workflow: the reader-side panel follows the active reader tab", functi
 
   before(async function () {
     assert.include(Zotero.DataDirectory.dir, ".scaffold/test/data");
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     win = Zotero.getMainWindow();
     originalLayout = Zotero.Prefs.get(layoutPref, true);
@@ -145,7 +145,7 @@ describe("workflow: the reader-side panel follows the active reader tab", functi
     Zotero.Prefs.set(layoutPref, "independent", true);
     win.Zotero_Tabs.select(readers[0].tabID);
     await api.openStandaloneForItem(fixtures[0].parentItemId);
-    const standalone = (Zotero as any).LLMForZotero.data
+    const standalone = (Zotero as any).LLMForZoteroLite.data
       .standaloneWindow as Window;
     const root = () =>
       standalone.document.querySelector(

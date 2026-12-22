@@ -17,7 +17,7 @@ import type {
  * keeps the page open, and pressing Enter on subagent effort returns to the main list.
  */
 
-const PREFIX = "extensions.zotero.llmforzotero.";
+const PREFIX = "extensions.zotero.llmforzoterolite.";
 const ALPHA = { id: "workflow-reader-alpha", model: "alpha-main" };
 const ALPHA_2 = { id: "workflow-reader-alpha-2", model: "alpha-second" };
 const BETA = { id: "workflow-reader-beta", model: "beta-reader" };
@@ -110,7 +110,7 @@ describe("workflow: subagent model picker in the model menu", function () {
   let previous: Map<string, unknown>;
 
   beforeEach(async function () {
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     api.configurePermissionCatalogs();
     api.configureCodexModelCatalogs(
@@ -161,7 +161,7 @@ describe("workflow: subagent model picker in the model menu", function () {
     const standalone = await api.openStandaloneForItem(fixture.parentItemId);
     if (standalone.conversationSystem !== system)
       await api.pickStandaloneRuntime(system);
-    const win = (Zotero as any).LLMForZotero?.data?.standaloneWindow as
+    const win = (Zotero as any).LLMForZoteroLite?.data?.standaloneWindow as
       | Window
       | undefined;
     assert.isOk(win && !win.closed, "the standalone window must open");

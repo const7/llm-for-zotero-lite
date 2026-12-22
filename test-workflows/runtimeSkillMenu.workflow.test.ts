@@ -11,7 +11,7 @@ import type {
  * runtime then does with a forced skill is checked where its prompt is
  * assembled (runtimePromptParity, antigravityTurn).
  */
-const PREF_PREFIX = "extensions.zotero.llmforzotero";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite";
 const ALL_RUNTIME_PREFS = {
   enableAgentMode: true,
   enableClaudeCodeMode: true,
@@ -92,7 +92,7 @@ describe("workflow: skill menu on every runtime", function () {
   let fixture: WorkflowTestFixture | null = null;
 
   before(async function () {
-    api = (Zotero as any).LLMForZotero.api.workflowTest as WorkflowTestApi;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest as WorkflowTestApi;
     await api.reset();
   });
 

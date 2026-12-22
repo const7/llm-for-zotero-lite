@@ -179,7 +179,7 @@ function jsonResponse(ok: boolean, status: number, body: unknown) {
  * the fake host is a 404. Other hosts pass through to the real fetch.
  */
 export function installHeldChatProvider(apiBase: string): HeldChatProvider {
-  const toolkit = (Zotero as any).LLMForZotero.data.ztoolkit;
+  const toolkit = (Zotero as any).LLMForZoteroLite.data.ztoolkit;
   const originalGetGlobal = toolkit.getGlobal as (name: string) => unknown;
   const streams: HeldStream[] = [];
   const claimed = new Set<HeldStream>();

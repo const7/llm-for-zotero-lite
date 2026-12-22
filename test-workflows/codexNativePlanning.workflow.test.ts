@@ -8,9 +8,9 @@ import {
 describe("workflow: native Codex proposal review", function () {
   this.timeout(30000);
   it("offers no Plan entry: no chip, no Shift+Tab toggle, no /plan, and the old plan events send nothing", async function () {
-    const api = (Zotero as any).LLMForZotero.api
+    const api = (Zotero as any).LLMForZoteroLite.api
       .workflowTest as WorkflowTestApi;
-    const pref = "extensions.zotero.llmforzotero.enableCodexAppServerMode";
+    const pref = "extensions.zotero.llmforzoterolite.enableCodexAppServerMode";
     const previous = Zotero.Prefs.get(pref, true);
     Zotero.Prefs.set(pref, true, true);
     const fixture = await api.createPaperWithPdfFixture({
@@ -90,7 +90,7 @@ describe("workflow: native Codex proposal review", function () {
     }
   });
   it("requires explicit choices and free text in the native question card", async function () {
-    const api = (Zotero as any).LLMForZotero.api
+    const api = (Zotero as any).LLMForZoteroLite.api
       .workflowTest as WorkflowTestApi;
     const fixture = await api.createPaperWithPdfFixture({
       title: "Native question fixture",

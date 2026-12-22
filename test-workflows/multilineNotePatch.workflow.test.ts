@@ -13,7 +13,7 @@ describe("workflow: multiline note patch review and undo", function () {
   this.timeout(60000);
 
   it("carries a multiline selection through review, preserves native structure and images, and undoes exactly", async function () {
-    const api = (Zotero as any).LLMForZotero.api
+    const api = (Zotero as any).LLMForZoteroLite.api
       .workflowTest as WorkflowTestApi;
     await api.reset();
     const fixture = await api.createItemNoteFixture({
@@ -56,7 +56,7 @@ describe("workflow: multiline note patch review and undo", function () {
       assert.deepEqual(send.selectedTextSources, ["note", "note-edit"]);
       assert.equal(send.selectedTextNoteContexts?.[0]?.noteItemId, note.id);
       await initAgentChangeJournal();
-      const tool = (Zotero as any).LLMForZotero.api.agent.getToolDefinition(
+      const tool = (Zotero as any).LLMForZoteroLite.api.agent.getToolDefinition(
         "note_write",
       );
       const input = tool.validate({

@@ -6,7 +6,7 @@ import type {
 import type { ModelProviderGroup } from "../src/utils/modelProviders";
 import { usePlainChatMode } from "./helpers/plainChatMode";
 
-const PREF_PREFIX = "extensions.zotero.llmforzotero";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite";
 const MODEL_ENTRY_ID = "workflow-qwen38-model";
 
 function providerGroups(inputTokenCap: number): ModelProviderGroup[] {
@@ -51,7 +51,7 @@ async function withPrefs<T>(
 }
 
 function getWorkflowTestApi(): WorkflowTestApi {
-  const api = (Zotero as any).LLMForZotero?.api?.workflowTest;
+  const api = (Zotero as any).LLMForZoteroLite?.api?.workflowTest;
   assert.isOk(api, "workflow test API should be installed");
   return api as WorkflowTestApi;
 }

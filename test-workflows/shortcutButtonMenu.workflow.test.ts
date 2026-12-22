@@ -21,7 +21,7 @@ describe("workflow: shortcut button menu offers the row actions", function () {
   }
 
   beforeEach(async function () {
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     paper = await api.createPaperWithPdfFixture({
       title: "Shortcut menu paper",
@@ -30,7 +30,7 @@ describe("workflow: shortcut button menu offers the row actions", function () {
   });
 
   const SHORTCUT_PREFS = ["shortcutDeleted", "customShortcuts"].map(
-    (key) => `extensions.zotero.llmforzotero.${key}`,
+    (key) => `extensions.zotero.llmforzoterolite.${key}`,
   );
   let savedShortcutPrefs: unknown[] = [];
 

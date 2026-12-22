@@ -59,7 +59,7 @@ declare const IOUtils: {
   setModificationTime?: (path: string, time: number) => Promise<unknown>;
 };
 
-const P = "extensions.zotero.llmforzotero.";
+const P = "extensions.zotero.llmforzoterolite.";
 
 async function clearMemoryFolder(): Promise<void> {
   const dir = getMemoryDirectory();
@@ -315,7 +315,7 @@ describe("workflow: memory edits skip the permission prompt", function () {
     } as unknown as AgentPendingAction;
     assert.deepEqual(claudeEditTargets(claudeBash), []);
 
-    const api = (Zotero as any).LLMForZotero.api
+    const api = (Zotero as any).LLMForZoteroLite.api
       .workflowTest as WorkflowTestApi;
     const memory = await api.memoryEditApprovals([path]);
     assert.deepEqual(memory.codex, { approved: true, reason: "memory_files" });

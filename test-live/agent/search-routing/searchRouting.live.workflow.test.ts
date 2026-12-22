@@ -127,7 +127,7 @@ const selectedCases = new Set(
 );
 const papersDir = env("LLM_FOR_ZOTERO_ROUTING_PAPERS_DIR").replace(/\/+$/, "");
 const webProviderChoice = env("LLM_FOR_ZOTERO_ROUTING_WEB_PROVIDER");
-const PREF_PREFIX = "extensions.zotero.llmforzotero";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite";
 const MARK = `route${Date.now().toString(36)}`;
 /** Web prefs the suite may copy from the live profile for one run. */
 const WEB_PREF_KEYS = ["webAccessProvider", "tavilyApiKey", "anysearchApiKey"];
@@ -910,8 +910,8 @@ describe("live: search routing and the evidence ladder", function () {
     routingCase: RoutingCase,
     rep: number,
   ): Promise<RepRecord> {
-    const agent = Zotero.LLMForZotero.api.agent;
-    const toolkit = Zotero.LLMForZotero.data.ztoolkit;
+    const agent = Zotero.LLMForZoteroLite.api.agent;
+    const toolkit = Zotero.LLMForZoteroLite.data.ztoolkit;
     const original = toolkit.getGlobal;
     const fetch = original.call(toolkit, "fetch");
     const conversationKey = newConversationKey(routingCase.scope);
@@ -1085,7 +1085,7 @@ describe("live: search routing and the evidence ladder", function () {
       );
       this.skip();
     }
-    api = Zotero.LLMForZotero.api.workflowTest as WorkflowTestApi;
+    api = Zotero.LLMForZoteroLite.api.workflowTest as WorkflowTestApi;
     // No MinerU parse runs during the suite: the fixtures carry their text.
     Zotero.Prefs.set(`${PREF_PREFIX}.mineruGlobalAutoParse`, false, true);
     Zotero.Prefs.set(`${PREF_PREFIX}.mineruSyncEnabled`, false, true);

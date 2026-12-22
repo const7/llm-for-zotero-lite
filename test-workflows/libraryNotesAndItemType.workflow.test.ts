@@ -88,7 +88,7 @@ describe("workflow: notes and item type (W5-B)", function () {
       );
       for (const name of tools)
         registry.register(
-          Zotero.LLMForZotero.api.agent.getToolDefinition(name),
+          Zotero.LLMForZoteroLite.api.agent.getToolDefinition(name),
         );
       return await body(registry);
     } finally {
@@ -1008,7 +1008,7 @@ describe("workflow: notes and item type (W5-B)", function () {
       await paper.saveTx();
       created.items.push(paper.id);
       const before = await storedRecord(paper.id);
-      const workflow = Zotero.LLMForZotero.api.workflowTest as WorkflowTestApi;
+      const workflow = Zotero.LLMForZoteroLite.api.workflowTest as WorkflowTestApi;
       const doc: Document = Zotero.getMainWindow().document;
       const context = contextFor(paper.id, "Make this a book");
       try {

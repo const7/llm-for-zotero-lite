@@ -64,7 +64,7 @@ describe("workflow: bundled MinerU PDF splitter", function () {
     const io = (globalThis as any).IOUtils;
     const temp = Zotero.getTempDirectory().path;
     const path = PathUtils.join(temp, `mineru-pipeline-${Date.now()}.pdf`);
-    const prefix = "extensions.zotero.llmforzotero.";
+    const prefix = "extensions.zotero.llmforzoterolite.";
     const settings: Record<string, string | boolean> = {
       mineruMode: "local",
       mineruLocalBackend: "hybrid",
@@ -77,7 +77,7 @@ describe("workflow: bundled MinerU PDF splitter", function () {
         Zotero.Prefs.get(prefix + key, true),
       ]),
     );
-    const toolkit = (Zotero as any).LLMForZotero.data.ztoolkit;
+    const toolkit = (Zotero as any).LLMForZoteroLite.data.ztoolkit;
     const originalGetGlobal = toolkit.getGlobal;
     const originalToolkit = (globalThis as any).ztoolkit;
     const uploads: string[] = [];

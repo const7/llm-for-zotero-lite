@@ -153,8 +153,8 @@ export default defineConfig({
   test: {
     // Tests must never probe or announce the user's own old bridge on port 19787.
     prefs: {
-      "extensions.zotero.llmforzotero.claudeCodeLegacyDaemonCheck": false,
-      "extensions.zotero.llmforzotero.claudeCodeLegacyDaemonNoticeShown": true,
+      "extensions.zotero.llmforzoterolite.claudeCodeLegacyDaemonCheck": false,
+      "extensions.zotero.llmforzoterolite.claudeCodeLegacyDaemonNoticeShown": true,
       // The startup benchmark reads the early lifecycle trace from Debug.get().
       ...(process.env.LLM_FOR_ZOTERO_STARTUP_BENCH === "1"
         ? { "extensions.zotero.debug.store": true }

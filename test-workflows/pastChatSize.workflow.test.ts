@@ -9,7 +9,7 @@ import type { WorkflowTestApi } from "../src/modules/contextPanel/workflowTestTy
  */
 describe("workflow: attached past chat size", function () {
   const api = () =>
-    (Zotero as any).LLMForZotero.api.workflowTest as WorkflowTestApi;
+    (Zotero as any).LLMForZoteroLite.api.workflowTest as WorkflowTestApi;
 
   it("outlines a chat whose rendered text is over the budget, though its words are under it", async function () {
     const messages = Array.from({ length: 2_400 }, (_value, index) => ({

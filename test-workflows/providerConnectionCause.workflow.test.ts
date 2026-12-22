@@ -25,7 +25,7 @@ describe("workflow: provider connection failures name their cause", function () 
   }
 
   async function chatError(apiBase: string): Promise<string> {
-    const api = (Zotero as any).LLMForZotero.api
+    const api = (Zotero as any).LLMForZoteroLite.api
       .workflowTest as WorkflowTestApi;
     try {
       await api.checkProviderConversationTransport({
@@ -42,7 +42,7 @@ describe("workflow: provider connection failures name their cause", function () 
   }
 
   it("shows a refused connection in the settings Test result", async function () {
-    const prefix = "extensions.zotero.llmforzotero.";
+    const prefix = "extensions.zotero.llmforzoterolite.";
     const keys = [
       "modelProviderGroups",
       "modelProviderGroupsMigrationVersion",

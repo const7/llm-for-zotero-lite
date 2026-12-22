@@ -5,7 +5,7 @@ import type {
 } from "../src/modules/contextPanel/workflowTestTypes";
 
 function getWorkflowTestApi(): WorkflowTestApi {
-  const api = (Zotero as any).LLMForZotero?.api?.workflowTest;
+  const api = (Zotero as any).LLMForZoteroLite?.api?.workflowTest;
   assert.isOk(api, "workflow test API should be installed");
   return api as WorkflowTestApi;
 }
@@ -129,7 +129,7 @@ describe("workflow: per-response larger document view", function () {
         ]);
         host = (
           Zotero as any
-        ).LLMForZotero.data.standaloneWindow.document.querySelector(
+        ).LLMForZoteroLite.data.standaloneWindow.document.querySelector(
           ".llm-standalone-content",
         );
       }
@@ -307,7 +307,7 @@ describe("workflow: per-response larger document view", function () {
         modelName: "Standalone Workflow Model",
       },
     ]);
-    const standaloneWin = (Zotero as any).LLMForZotero?.data
+    const standaloneWin = (Zotero as any).LLMForZoteroLite?.data
       ?.standaloneWindow as Window | undefined;
     const content = standaloneWin?.document?.querySelector(
       ".llm-standalone-content",

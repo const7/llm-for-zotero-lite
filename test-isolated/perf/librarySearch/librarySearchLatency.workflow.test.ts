@@ -12,7 +12,7 @@ import {
 declare const Zotero: any;
 declare const Services: any;
 
-const PREF_PREFIX = "extensions.zotero.llmforzotero";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite";
 const enabled = Services.env.get("LLM_FOR_ZOTERO_SEARCH_BENCH") === "1";
 const PAPERS = Number(
   Services.env.get("LLM_FOR_ZOTERO_SEARCH_BENCH_PAPERS") || "500",
@@ -42,7 +42,7 @@ describe("measurement: library search latency", function () {
       ".scaffold/test/data",
       "disposable profile only",
     );
-    const api = (Zotero as any).LLMForZotero.api
+    const api = (Zotero as any).LLMForZoteroLite.api
       .workflowTest as WorkflowTestApi;
     Zotero.Prefs.set(`${PREF_PREFIX}.mineruEnabled`, true, true);
     Zotero.Prefs.set(`${PREF_PREFIX}.mineruGlobalAutoParse`, false, true);

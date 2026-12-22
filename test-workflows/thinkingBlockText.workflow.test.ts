@@ -15,7 +15,7 @@ describe("workflow: thinking block text", function () {
   let fixture: WorkflowTestFixture | undefined;
 
   beforeEach(async function () {
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
   });
 
@@ -81,7 +81,8 @@ describe("workflow: thinking block text", function () {
       },
     ]);
 
-    const win = (Zotero as any).LLMForZotero.data.standaloneWindow as Window;
+    const win = (Zotero as any).LLMForZoteroLite.data
+      .standaloneWindow as Window;
     const shown = Array.from(
       win.document.querySelectorAll<HTMLElement>(".llm-agent-reasoning-text"),
       (block) => block?.textContent,

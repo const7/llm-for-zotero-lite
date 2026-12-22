@@ -7,7 +7,7 @@ import type {
 import { createFakeCodexAppServer } from "../test/helpers/fakeCodexAppServer";
 import { sendTurn } from "../test/helpers/panelTurnActions";
 
-const PREFIX = "extensions.zotero.llmforzotero.";
+const PREFIX = "extensions.zotero.llmforzoterolite.";
 const MODEL: CodexAppServerModelCatalogEntry = {
   id: "gpt-workflow",
   model: "gpt-workflow",
@@ -40,7 +40,7 @@ describe("workflow: a send keeps the earlier turns it drew", function () {
   const previous = new Map<string, unknown>();
 
   it("draws only the new turn and the one it changes", async function () {
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     api.configurePermissionCatalogs();
     api.configureCodexModelCatalogs([{ models: [MODEL] }]);

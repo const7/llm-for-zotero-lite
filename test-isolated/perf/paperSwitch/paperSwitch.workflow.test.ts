@@ -70,10 +70,10 @@ describe("measurement: switching papers in the library side panel", function () 
       ".scaffold/test/data",
       "disposable profile only",
     );
-    const api = (Zotero as any).LLMForZotero.api
+    const api = (Zotero as any).LLMForZoteroLite.api
       .workflowTest as WorkflowTestApi;
     const win = Zotero.getMainWindow() as any;
-    const layoutPref = "extensions.zotero.llmforzotero.sidebarLayout";
+    const layoutPref = "extensions.zotero.llmforzoterolite.sidebarLayout";
     const previousLayout = Zotero.Prefs.get(layoutPref, true);
     const fixtures: WorkflowTestFixture[] = [];
     const report = {

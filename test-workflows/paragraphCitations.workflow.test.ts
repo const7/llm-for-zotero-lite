@@ -12,7 +12,7 @@ describe("workflow: per-sentence citation marks", function () {
 
   it("reads full native PDFs, marks each cited sentence in place, reopens stored evidence and jumps to its passage", async function () {
     assert.isTrue(Zotero.DataDirectory.dir.endsWith("/.scaffold/test/data"));
-    const api = (Zotero as any).LLMForZotero.api
+    const api = (Zotero as any).LLMForZoteroLite.api
       .workflowTest as WorkflowTestApi;
     await api.reset();
     const methods =
@@ -75,7 +75,7 @@ describe("workflow: per-sentence citation marks", function () {
       );
       await api.reset();
       await api.openStandaloneForItem(item.id);
-      const win = (Zotero as any).LLMForZotero.data.standaloneWindow as Window;
+      const win = (Zotero as any).LLMForZoteroLite.data.standaloneWindow as Window;
       const doc = win.document;
       let chip: HTMLElement | null = null;
       const deadline = Date.now() + 15000;

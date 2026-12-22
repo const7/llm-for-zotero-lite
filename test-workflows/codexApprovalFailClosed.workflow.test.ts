@@ -13,7 +13,7 @@ async function journalActionCount(): Promise<number> {
 describe("workflow: Codex approval bridge fails closed", function () {
   this.timeout(60000);
   it("declines a Zotero write when the card is unavailable or the panel owner is stale", async function () {
-    const api = (Zotero as any).LLMForZotero.api
+    const api = (Zotero as any).LLMForZoteroLite.api
       .workflowTest as WorkflowTestApi;
     const tag = `codex-approval-${Date.now()}`;
     const paperA = await api.createPaperWithPdfFixture({

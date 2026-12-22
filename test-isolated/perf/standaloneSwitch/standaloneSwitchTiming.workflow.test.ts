@@ -23,7 +23,7 @@ describe("workflow: pop-out window chat switch timing", function () {
   before(async function () {
     if (!enabled) this.skip();
     assert.include(Zotero.DataDirectory.dir, ".scaffold/test/data");
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
   });
 
@@ -66,7 +66,8 @@ describe("workflow: pop-out window chat switch timing", function () {
       });
       fixtures.push(fixture);
       await api.openStandaloneForItem(fixture.parentItemId);
-      const win = (Zotero as any).LLMForZotero.data.standaloneWindow as Window;
+      const win = (Zotero as any).LLMForZoteroLite.data
+        .standaloneWindow as Window;
       const doc = win.document;
       const content = () =>
         doc.querySelector(".llm-standalone-content") as HTMLElement;

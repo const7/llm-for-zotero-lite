@@ -51,7 +51,7 @@ async function close(win: Window) {
 describe("workflow: MinerU Partial status", function () {
   this.timeout(60000);
   it("renders a purple Partial dot with saved pages, then a green completed dot after reopening", async function () {
-    const prefix = "extensions.zotero.llmforzotero.";
+    const prefix = "extensions.zotero.llmforzoterolite.";
     const settings: Record<string, string | number | boolean> = {
       mineruEnabled: true,
       mineruMode: "local",
@@ -62,7 +62,7 @@ describe("workflow: MinerU Partial status", function () {
     const old = new Map(
       Object.keys(settings).map((k) => [k, Zotero.Prefs.get(prefix + k, true)]),
     );
-    const toolkit = (Zotero as any).LLMForZotero.data.ztoolkit;
+    const toolkit = (Zotero as any).LLMForZoteroLite.data.ztoolkit;
     const getGlobal = toolkit.getGlobal;
     const record = await interruptRecoveryScenario("cancel");
     let win: Window | undefined;

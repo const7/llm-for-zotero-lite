@@ -1,7 +1,7 @@
 import { assert } from "chai";
 import type { WorkflowTestApi } from "../src/modules/contextPanel/workflowTestTypes";
 
-const prefix = "extensions.zotero.llmforzotero.";
+const prefix = "extensions.zotero.llmforzoterolite.";
 
 async function waitFor(check: () => boolean, message: string): Promise<void> {
   const deadline = Date.now() + 10000;
@@ -268,7 +268,7 @@ describe("workflow: searchable model field in Preferences", function () {
   let savedTestMode: unknown;
 
   beforeEach(async function () {
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     savedTestMode = Zotero.Prefs.get(testModePref, true);
     Zotero.Prefs.set(testModePref, true, true);

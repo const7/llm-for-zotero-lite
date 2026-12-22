@@ -8,7 +8,7 @@ import type {
 } from "../src/modules/contextPanel/workflowTestTypes";
 
 type AnyFixture = WorkflowTestFixture | WorkflowTestAttachmentFixture;
-const PREF_PREFIX = "extensions.zotero.llmforzotero";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite";
 
 async function withPrefs<T>(
   prefs: Record<string, unknown>,
@@ -34,7 +34,7 @@ async function withPrefs<T>(
 }
 
 function getWorkflowTestApi(): WorkflowTestApi {
-  const api = (Zotero as any).LLMForZotero?.api?.workflowTest;
+  const api = (Zotero as any).LLMForZoteroLite?.api?.workflowTest;
   assert.isOk(api, "workflow test API should be installed");
   return api as WorkflowTestApi;
 }
@@ -278,7 +278,8 @@ describe("workflow: standalone document chat", function () {
       "Hover must retain the original history",
     );
 
-    const win = (Zotero as any).LLMForZotero.data.standaloneWindow as Window;
+    const win = (Zotero as any).LLMForZoteroLite.data
+      .standaloneWindow as Window;
     const doc = win.document;
     const panel = doc.querySelector(".llm-standalone-sidebar-panel");
     const toolbar = doc.querySelector(".llm-standalone-tab-row")!;
@@ -917,7 +918,8 @@ describe("workflow: standalone document chat", function () {
     });
     fixtures.push(fixture);
     await api.openStandaloneForItem(fixture.parentItemId);
-    const win = (Zotero as any).LLMForZotero.data.standaloneWindow as Window;
+    const win = (Zotero as any).LLMForZoteroLite.data
+      .standaloneWindow as Window;
     const doc = win.document;
     const content = () =>
       doc.querySelector(".llm-standalone-content") as HTMLElement;

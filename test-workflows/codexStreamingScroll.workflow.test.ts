@@ -6,7 +6,7 @@ import type {
 
 describe("workflow: reading a full Codex panel during native streaming", function () {
   this.timeout(90000);
-  const prefix = "extensions.zotero.llmforzotero.";
+  const prefix = "extensions.zotero.llmforzoterolite.";
   const preferences = {
     enableCodexAppServerMode: true,
     enableClaudeCodeMode: false,
@@ -149,7 +149,7 @@ describe("workflow: reading a full Codex panel during native streaming", functio
   }
 
   beforeEach(async function () {
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     for (const [name, value] of Object.entries(preferences)) {
       saved.set(name, Zotero.Prefs.get(prefix + name, true));

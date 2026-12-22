@@ -33,7 +33,7 @@ import { liveModelName } from "../agent/liveAgentCredentials";
 declare const Zotero: any;
 declare const Services: any;
 
-const PREF_PREFIX = "extensions.zotero.llmforzotero.";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite.";
 const GROUP_ID = "live-inline-ask-codex-group";
 const ENTRY_ID = "live-inline-ask-codex-model";
 const DEFAULT_CODEX_MODEL = "gpt-5.5";
@@ -129,7 +129,7 @@ describe("live: Inline Ask answered by Codex Direct", function () {
     // The plugin modules bundled into this test read the plugin's toolkit
     // global; the test runner's window does not have it.
     const scope = globalThis as unknown as { ztoolkit?: unknown };
-    scope.ztoolkit ??= (Zotero as any).LLMForZotero?.data?.ztoolkit;
+    scope.ztoolkit ??= (Zotero as any).LLMForZoteroLite?.data?.ztoolkit;
     assert.isOk(scope.ztoolkit, "the plugin toolkit should be available");
     // Presence check only: booleans, never the token values.
     const auth = await loadCodexAuthJson();
@@ -162,7 +162,8 @@ describe("live: Inline Ask answered by Codex Direct", function () {
     }
 
     assert.include(Zotero.DataDirectory.dir, ".scaffold/test/data");
-    api = (Zotero as any).LLMForZotero?.api?.workflowTest as WorkflowTestApi;
+    api = (Zotero as any).LLMForZoteroLite?.api
+      ?.workflowTest as WorkflowTestApi;
     assert.isOk(api, "workflow test API should be installed");
     for (const key of SAVED_PREF_KEYS) {
       previousPrefs.set(key, Zotero.Prefs.get(PREF_PREFIX + key, true));

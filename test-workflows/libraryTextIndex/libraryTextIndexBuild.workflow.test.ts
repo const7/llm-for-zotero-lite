@@ -15,7 +15,7 @@ declare const Zotero: any;
 // The test bundle's imports are separate module copies; every index step goes
 // through the plugin's harness so it hits the plugin's scheduler and connection.
 function api(): WorkflowTestApi {
-  return (Zotero as any).LLMForZotero.api.workflowTest as WorkflowTestApi;
+  return (Zotero as any).LLMForZoteroLite.api.workflowTest as WorkflowTestApi;
 }
 
 async function waitFor(
@@ -54,7 +54,7 @@ describe("library text index fills in the background", function () {
 
   it("indexes new papers in the urgent lane, holds prefetch until idle, persists a question's paper by write-through, and removes a deleted one", async function () {
     Zotero.Prefs.set(
-      "extensions.zotero.llmforzotero.mineruEnabled",
+      "extensions.zotero.llmforzoterolite.mineruEnabled",
       true,
       true,
     );

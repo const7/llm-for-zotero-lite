@@ -100,14 +100,14 @@ describe("workflow: long chat draws the reading position first", function () {
 
   before(async function () {
     assert.include(Zotero.DataDirectory.dir, ".scaffold/test/data");
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     fixture = await api.createPaperWithPdfFixture({
       title: "Progressive render",
       pdfTitle: "Progressive render PDF",
     });
     await api.openStandaloneForItem(fixture.parentItemId);
-    win = (Zotero as any).LLMForZotero.data.standaloneWindow as Window;
+    win = (Zotero as any).LLMForZoteroLite.data.standaloneWindow as Window;
     await api.clickStandaloneTab("open");
     // Both chats start new, so neither has a saved reading position from
     // an earlier test (the window opens on the last library chat).

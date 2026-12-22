@@ -36,7 +36,7 @@ describe("workflow: Antigravity storage", function () {
   let enablePrefBefore: unknown;
 
   function storage() {
-    const api = (Zotero as any).LLMForZotero?.api?.workflowTest;
+    const api = (Zotero as any).LLMForZoteroLite?.api?.workflowTest;
     if (!api?.antigravityStorage) {
       throw new Error("Workflow test harness is not installed");
     }

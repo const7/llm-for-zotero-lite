@@ -58,7 +58,7 @@ describe("workflow: the host reader reads at the reader's reasoning level", func
   const fixtures: WorkflowTestFixture[] = [];
 
   before(async function () {
-    api = Zotero.LLMForZotero.api.workflowTest;
+    api = Zotero.LLMForZoteroLite.api.workflowTest;
     await api.reset();
     for (let i = 0; i < 4; i += 1) {
       fixtures.push(
@@ -431,7 +431,7 @@ describe("workflow: the host reader reads at the reader's reasoning level", func
         },
       }),
     );
-    const homeKey = "extensions.zotero.llmforzotero.codexHome";
+    const homeKey = "extensions.zotero.llmforzoterolite.codexHome";
     const previousHome = Zotero.Prefs.get(homeKey, true);
     Zotero.Prefs.set(homeKey, codexHome, true);
     const bodies: any[] = [];
@@ -453,7 +453,7 @@ describe("workflow: the host reader reads at the reader's reasoning level", func
     ]
       .map((event) => `data: ${JSON.stringify(event)}\n\n`)
       .join("");
-    const toolkit = Zotero.LLMForZotero.data.ztoolkit;
+    const toolkit = Zotero.LLMForZoteroLite.data.ztoolkit;
     const previousToolkit = (globalThis as any).ztoolkit;
     (globalThis as any).ztoolkit = {
       log: () => undefined,

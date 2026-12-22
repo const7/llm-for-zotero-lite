@@ -15,7 +15,7 @@ import type {
 declare const Zotero: any;
 
 function api(): WorkflowTestApi {
-  return (Zotero as any).LLMForZotero.api.workflowTest as WorkflowTestApi;
+  return (Zotero as any).LLMForZoteroLite.api.workflowTest as WorkflowTestApi;
 }
 
 async function waitFor(

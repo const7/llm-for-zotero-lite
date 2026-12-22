@@ -18,7 +18,7 @@ declare const PathUtils: any;
 
 const enabled = Services.env.get("LLM_FOR_ZOTERO_LONG_CHAT_PROBE") === "1";
 const SYSTEMS = ["upstream", "claude_code", "codex", "antigravity"] as const;
-const PREF_PREFIX = "extensions.zotero.llmforzotero";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite";
 const PREFS = {
   enableAgentMode: true,
   enableClaudeCodeMode: true,
@@ -122,12 +122,12 @@ describe("probe: a long conversation keeps every message", function () {
     this.timeout(600_000);
     for (
       let waited = 0;
-      waited < 100 && !Zotero.LLMForZotero?.api?.workflowTest;
+      waited < 100 && !Zotero.LLMForZoteroLite?.api?.workflowTest;
       waited++
     ) {
       await new Promise((resolve) => setTimeout(resolve, 200));
     }
-    api = Zotero.LLMForZotero.api.workflowTest as WorkflowTestApi;
+    api = Zotero.LLMForZoteroLite.api.workflowTest as WorkflowTestApi;
     await api.reset();
     for (const [key, value] of Object.entries(PREFS)) {
       const fullKey = `${PREF_PREFIX}.${key}`;

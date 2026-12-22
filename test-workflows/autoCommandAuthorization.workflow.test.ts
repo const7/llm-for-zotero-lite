@@ -6,7 +6,7 @@ import { initAgentChangeJournal } from "../src/agent/store/changeJournal";
 import type { AgentToolContext } from "../src/agent/types";
 
 const permissionPref =
-  "extensions.zotero.llmforzotero.originalAgentPermissionMode";
+  "extensions.zotero.llmforzoterolite.originalAgentPermissionMode";
 
 describe("workflow: automatic command permission", function () {
   this.timeout(30000);

@@ -18,7 +18,7 @@ import type {
 declare const Zotero: any;
 declare const ChromeUtils: any;
 
-const PREF_PREFIX = "extensions.zotero.llmforzotero";
+const PREF_PREFIX = "extensions.zotero.llmforzoterolite";
 const LAYOUT_PREF = `${PREF_PREFIX}.sidebarLayout`;
 const VIEW_PREF = `${PREF_PREFIX}.sidebarChatViewOpen`;
 

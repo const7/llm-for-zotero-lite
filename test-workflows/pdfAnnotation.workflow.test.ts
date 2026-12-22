@@ -19,7 +19,7 @@ describe("native PDF annotation workflow", function () {
   let path: string;
   let context: any;
   const tool = () =>
-    Zotero.LLMForZotero.api.agent.getToolDefinition("annotate_pdf");
+    Zotero.LLMForZoteroLite.api.agent.getToolDefinition("annotate_pdf");
   const content = (result: any) => result.content || result;
 
   before(async function () {
@@ -118,7 +118,7 @@ describe("native PDF annotation workflow", function () {
     assert.equal(content(retried).status, "already_exists");
     assert.lengthOf(attachment.getAnnotations(), 1);
     const read =
-      Zotero.LLMForZotero.api.agent.getToolDefinition("library_read");
+      Zotero.LLMForZoteroLite.api.agent.getToolDefinition("library_read");
     for (const id of [paper.id, attachment.id]) {
       const parsed = read.validate({
         itemIds: [id],

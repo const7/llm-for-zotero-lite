@@ -23,7 +23,7 @@ import type {
   WorkflowTestFixture,
 } from "../src/modules/contextPanel/workflowTestTypes";
 
-const LAYOUT_PREF = "extensions.zotero.llmforzotero.sidebarLayout";
+const LAYOUT_PREF = "extensions.zotero.llmforzoterolite.sidebarLayout";
 /** Half a CSS pixel either way: what a 2x screen can still show. */
 const TOLERANCE = 0.5;
 const STAGES = ["full", "compact", "menu", "tight"] as const;
@@ -119,7 +119,7 @@ describe("workflow: Stacked sidebar header capsule", function () {
   }
 
   before(async function () {
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     savedLayout = Zotero.Prefs.get(LAYOUT_PREF, true);
     Zotero.Prefs.set(LAYOUT_PREF, "stacked", true);

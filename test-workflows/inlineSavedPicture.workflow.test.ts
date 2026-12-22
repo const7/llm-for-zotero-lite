@@ -18,7 +18,7 @@ declare const PathUtils: any;
 // not repeated as a card under the answer.
 
 function api(): WorkflowTestApi {
-  return Zotero.LLMForZotero.api.workflowTest as WorkflowTestApi;
+  return Zotero.LLMForZoteroLite.api.workflowTest as WorkflowTestApi;
 }
 
 async function until(
@@ -233,7 +233,8 @@ describe("workflow: a saved picture named in the answer shows in the text (#579)
     const path = PathUtils.join(folder, "codex-plot.png");
     await writePlot(path);
     // Codex chats are listed only while Codex mode is on.
-    const codexPref = "extensions.zotero.llmforzotero.enableCodexAppServerMode";
+    const codexPref =
+      "extensions.zotero.llmforzoterolite.enableCodexAppServerMode";
     const previous = Zotero.Prefs.get(codexPref, true);
     Zotero.Prefs.set(codexPref, true, true);
     const seeded = await api().seedHistoryConversation({

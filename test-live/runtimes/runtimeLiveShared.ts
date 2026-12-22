@@ -15,7 +15,7 @@ import type { LiveAgentCredentials } from "../agent/liveAgentCredentials";
 declare const Zotero: any;
 declare const Services: any;
 
-export const PREF_PREFIX = "extensions.zotero.llmforzotero";
+export const PREF_PREFIX = "extensions.zotero.llmforzoterolite";
 export const LIVE_MODEL_ENTRY_ID = "live-runtime-model";
 
 /**
@@ -58,7 +58,7 @@ export function env(name: string): string {
 }
 
 export function workflowApi(): WorkflowTestApi {
-  const api = Zotero.LLMForZotero?.api?.workflowTest;
+  const api = Zotero.LLMForZoteroLite?.api?.workflowTest;
   if (!api) throw new Error("The workflow test API is not installed");
   return api as WorkflowTestApi;
 }

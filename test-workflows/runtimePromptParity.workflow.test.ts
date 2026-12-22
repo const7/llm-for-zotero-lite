@@ -97,7 +97,7 @@ describe("workflow: runtime prompt parity", function () {
   }
 
   before(async function () {
-    api = (Zotero as any).LLMForZotero.api.workflowTest as WorkflowTestApi;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest as WorkflowTestApi;
     await api.reset();
     paperA = await api.createPaperWithPdfFixture({
       title: "Parity Paper Alpha",

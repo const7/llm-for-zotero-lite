@@ -12,7 +12,7 @@ describe("workflow: agent context compaction", function () {
   this.timeout(180000);
 
   const api = () =>
-    (Zotero as any).LLMForZotero.api.workflowTest as WorkflowTestApi;
+    (Zotero as any).LLMForZoteroLite.api.workflowTest as WorkflowTestApi;
 
   async function withPanel<T>(
     run: (panelId: string) => Promise<T>,

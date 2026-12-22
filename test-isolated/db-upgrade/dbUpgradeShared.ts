@@ -115,7 +115,7 @@ export function readLastUsedPrefs(): Record<string, unknown> {
   const values: Record<string, unknown> = {};
   for (const key of LAST_USED_PREF_KEYS) {
     values[key] = Zotero.Prefs.get(
-      `extensions.zotero.llmforzotero.${key}`,
+      `extensions.zotero.llmforzoterolite.${key}`,
       true,
     );
   }

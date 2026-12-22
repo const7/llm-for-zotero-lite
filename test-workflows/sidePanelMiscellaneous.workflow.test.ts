@@ -121,7 +121,7 @@ describe("workflow: html preview, move buttons, and the Miscellaneous tab", func
     moveButtonsOfKind(mainBody(), kind)[0] || null;
 
   before(function () {
-    api = (Zotero as any).LLMForZotero?.api?.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite?.api?.workflowTest;
     assert.isOk(api, "workflow test API should be installed");
   });
 
@@ -265,7 +265,7 @@ describe("workflow: html preview, move buttons, and the Miscellaneous tab", func
       });
       fixtures.push(fixture);
       await api.openStandaloneForItem(fixture.parentItemId);
-      win = (Zotero as any).LLMForZotero.data.standaloneWindow as Window;
+      win = (Zotero as any).LLMForZoteroLite.data.standaloneWindow as Window;
       await api.seedStandaloneConversation([
         { role: "user", text: "Draw it in the theme colours" },
         {
@@ -323,7 +323,7 @@ describe("workflow: html preview, move buttons, and the Miscellaneous tab", func
     fixtures.push(fixture);
     await api.openStandaloneForItem(fixture.parentItemId);
     await api.resizeStandaloneWindow(1300, 800);
-    win = (Zotero as any).LLMForZotero.data.standaloneWindow as Window;
+    win = (Zotero as any).LLMForZoteroLite.data.standaloneWindow as Window;
     // A past chat for the History tab, then the main chat.
     const past = await api.seedStandaloneConversation([
       { role: "user", text: "misc-past-question" },
@@ -497,7 +497,7 @@ describe("workflow: html preview, move buttons, and the Miscellaneous tab", func
       ["text-smaller", "text-larger", "show-in-chat"],
       "code tab: text size - and +, and Show in chat",
     );
-    const sizePref = "extensions.zotero.llmforzotero.sideReaderTextSize";
+    const sizePref = "extensions.zotero.llmforzoterolite.sideReaderTextSize";
     const savedSize = Zotero.Prefs.get(sizePref, true);
     try {
       Zotero.Prefs.clear(sizePref, true);
@@ -577,7 +577,7 @@ describe("workflow: html preview, move buttons, and the Miscellaneous tab", func
     fixtures.push(fixture);
     await api.openStandaloneForItem(fixture.parentItemId);
     await api.resizeStandaloneWindow(1300, 800);
-    win = (Zotero as any).LLMForZotero.data.standaloneWindow as Window;
+    win = (Zotero as any).LLMForZoteroLite.data.standaloneWindow as Window;
     const past = await api.seedStandaloneConversation([
       { role: "user", text: "misc-past-question" },
       { role: "assistant", text: "misc-past-answer" },
@@ -864,7 +864,7 @@ describe("workflow: html preview, move buttons, and the Miscellaneous tab", func
     fixtures.push(fixture);
     await api.openStandaloneForItem(fixture.parentItemId);
     await api.resizeStandaloneWindow(1300, 800);
-    win = (Zotero as any).LLMForZotero.data.standaloneWindow as Window;
+    win = (Zotero as any).LLMForZoteroLite.data.standaloneWindow as Window;
     const toolEvent = (seq: number, toolName: string) => ({
       runId: "misc-trace",
       seq,
@@ -946,7 +946,7 @@ describe("workflow: html preview, move buttons, and the Miscellaneous tab", func
     });
     fixtures.push(fixture);
     await api.openStandaloneForItem(fixture.parentItemId);
-    win = (Zotero as any).LLMForZotero.data.standaloneWindow as Window;
+    win = (Zotero as any).LLMForZoteroLite.data.standaloneWindow as Window;
     const old = await api.seedStandaloneConversation([
       { role: "user", text: "misc-old-question" },
       { role: "assistant", text: `The old figure.\n\n${SVG_FENCE}` },

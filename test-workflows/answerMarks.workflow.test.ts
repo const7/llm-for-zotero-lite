@@ -10,7 +10,7 @@ describe("workflow: answer highlights", function () {
       Zotero.DataDirectory.dir.replace(/\\/g, "/"),
       ".scaffold/test/data",
     );
-    const api: WorkflowTestApi = (Zotero as any).LLMForZotero.api.workflowTest;
+    const api: WorkflowTestApi = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     const fixture = await api.createPaperWithPdfFixture({
       title: "Highlight test",

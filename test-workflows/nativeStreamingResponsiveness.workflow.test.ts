@@ -11,7 +11,7 @@ describe("workflow: streaming in actual native chat hosts", function () {
   >[] = [];
   const readers: any[] = [];
   const measurements: unknown[] = [];
-  const layoutPref = "extensions.zotero.llmforzotero.sidebarLayout";
+  const layoutPref = "extensions.zotero.llmforzoterolite.sidebarLayout";
   let originalLayout: unknown;
 
   async function until(check: () => boolean, message: string) {
@@ -22,7 +22,7 @@ describe("workflow: streaming in actual native chat hosts", function () {
 
   before(async function () {
     assert.include(Zotero.DataDirectory.dir, ".scaffold/test/data");
-    api = (Zotero as any).LLMForZotero.api.workflowTest;
+    api = (Zotero as any).LLMForZoteroLite.api.workflowTest;
     await api.reset();
     win = Zotero.getMainWindow();
     originalLayout = Zotero.Prefs.get(layoutPref, true);
@@ -83,7 +83,7 @@ describe("workflow: streaming in actual native chat hosts", function () {
             await api.openStandaloneForItem(fixtures[0].parentItemId);
             root = (
               Zotero as any
-            ).LLMForZotero.data.standaloneWindow.document.querySelector(
+            ).LLMForZoteroLite.data.standaloneWindow.document.querySelector(
               "#llm-main",
             );
           } else {
