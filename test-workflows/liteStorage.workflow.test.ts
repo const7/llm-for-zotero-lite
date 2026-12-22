@@ -5,6 +5,7 @@ import { readZoteroAttachment } from "../src/utils/zoteroAttachment";
 import { readAttachmentBytes } from "../src/services/attachmentStorage";
 import { assert } from "chai";
 import { config } from "../package.json";
+import { LITE_SHORTCUT_DEFAULTS } from "../src/modules/contextPanel/liteShortcutDefaults";
 import type { WorkflowTestApi } from "../src/modules/contextPanel/workflowTestTypes";
 import { getTestPluginDb } from "./helpers/pluginDatabase";
 
@@ -157,6 +158,57 @@ describe("Lite storage and paper prompts", function () {
         image,
       ]);
     } finally {
+      await api.reset();
+      await api.cleanupFixture(paper);
+    }
+  });
+
+  /** Exercise the actual panel, including a subsequent user override. */
+  it("renders the three Lite defaults once and preserves later edits", async function () {
+    const api: WorkflowTestApi = (Zotero as any)[config.addonInstance].api
+      .workflowTest;
+    await api.reset();
+    const paper = await api.createPaperWithPdfFixture({
+      title: "Lite defaults",
+      pages: ["Disposable paper"],
+    });
+    const pref = config.prefsPrefix + ".shortcuts";
+    const previous = Zotero.Prefs.get(pref, true);
+    try {
+      for (const custom of [false, true]) {
+        if (custom)
+          Zotero.Prefs.set(
+            pref,
+            JSON.stringify({ summarize: "Edited summary" }),
+            true,
+          );
+        else Zotero.Prefs.clear(pref, true);
+        const panel = await api.renderPanelForItem(paper.parentItemId);
+        const body = Zotero.getMainWindow().document.querySelector(
+          `[data-workflow-panel-id="${panel.panelId}"]`,
+        )!;
+        for (
+          let attempt = 0;
+          attempt < 100 && !body.querySelector(".llm-shortcut-btn");
+          attempt++
+        )
+          await Zotero.Promise.delay(50);
+        for (const [id, expected] of Object.entries(LITE_SHORTCUT_DEFAULTS)) {
+          const buttons = body.querySelectorAll<HTMLElement>(
+            `.llm-shortcut-btn[data-shortcut-id="${id}"]`,
+          );
+          assert.lengthOf(buttons, 1, id);
+          assert.equal(buttons[0].dataset.label, expected.label);
+          assert.equal(
+            buttons[0].dataset.prompt,
+            custom && id === "summarize" ? "Edited summary" : expected.prompt,
+          );
+        }
+        await api.reset();
+      }
+    } finally {
+      if (previous === undefined) Zotero.Prefs.clear(pref, true);
+      else Zotero.Prefs.set(pref, previous as string, true);
       await api.reset();
       await api.cleanupFixture(paper);
     }

@@ -1,5 +1,6 @@
 import { config } from "../../../package.json";
 import { t } from "../../utils/i18n";
+import { LITE_SHORTCUT_DEFAULTS } from "./liteShortcutDefaults";
 import {
   buildDefaultUpstreamGlobalConversationKey,
   isConversationKeyForKind,
@@ -81,9 +82,21 @@ export const ACTION_LAYOUT_DROPDOWN_ICON_WIDTH_PX = 36;
 export const CUSTOM_SHORTCUT_ID_PREFIX = "custom-shortcut";
 
 export const BUILTIN_SHORTCUT_FILES = [
-  { id: "summarize", label: "Summarize", file: "summarize.txt" },
-  { id: "key-points", label: "Key Points", file: "key-points.txt" },
-  { id: "methodology", label: "Methodology", file: "methodology.txt" },
+  {
+    id: "summarize",
+    label: LITE_SHORTCUT_DEFAULTS.summarize.label,
+    file: "summarize.txt",
+  },
+  {
+    id: "key-points",
+    label: LITE_SHORTCUT_DEFAULTS["key-points"].label,
+    file: "key-points.txt",
+  },
+  {
+    id: "methodology",
+    label: LITE_SHORTCUT_DEFAULTS.methodology.label,
+    file: "methodology.txt",
+  },
   { id: "limitations", label: "Limitations", file: "limitations.txt" },
   { id: "mermaid-diagram", label: "Diagram", file: "mermaid-diagram.txt" },
 ] as const;

@@ -34,6 +34,7 @@ import {
 import { showShortcutEditDialog } from "./shortcutEditDialog";
 import { showStandaloneConfirmationDialog } from "./standaloneConfirmationDialog";
 import { isChineseLocale, t } from "../../utils/i18n";
+import { LITE_SHORTCUT_DEFAULTS } from "./liteShortcutDefaults";
 
 const shortcutRenderGeneration = new WeakMap<Element, number>();
 
@@ -67,10 +68,15 @@ async function fetchShortcutFile(path: string): Promise<string | null> {
 }
 
 /**
- * Load a built-in shortcut prompt in the plugin's UI language, falling back
- * to the English file when no localized copy exists.
+ * Load Lite's three paper defaults, or an upstream prompt in the UI language.
+ * Upstream prompts fall back to English when no localized copy exists.
  */
 export async function loadShortcutText(file: string): Promise<string> {
+  const builtin = BUILTIN_SHORTCUT_FILES.find(
+    (shortcut) => shortcut.file === file,
+  );
+  const liteDefault = builtin && LITE_SHORTCUT_DEFAULTS[builtin.id];
+  if (liteDefault) return liteDefault.prompt;
   if (isChineseLocale()) {
     const localized = await fetchShortcutFile(`zh-CN/${file}`);
     if (localized !== null) return localized;
