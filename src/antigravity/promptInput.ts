@@ -1,3 +1,4 @@
+import { readZoteroAttachment } from "../utils/zoteroAttachment";
 /**
  * What an Antigravity turn sends agy: the prompt's content blocks, and the
  * files the user attached, which agy may read without a review card.
@@ -117,13 +118,30 @@ export async function buildAntigravityPromptInput(
   }
   for (const attachment of request.attachments || []) {
     if (!attachment) continue;
-    const storedPath = attachment.storedPath?.trim();
+    const native = attachment.zoteroAttachment
+      ? await readZoteroAttachment(
+          attachment.zoteroAttachment,
+          async (path) => {
+            const bytes = await readFileBytes(path);
+            if (!bytes)
+              throw new Error("Zotero attachment file cannot be read");
+            return bytes;
+          },
+        )
+      : null;
+    const storedPath = native?.path || attachment.storedPath?.trim();
     if (attachment.category === "image") {
-      const block = attachment.imageDataUrl
-        ? await imageBlockFromUrl(attachment.imageDataUrl)
-        : storedPath
-          ? await imageBlockFromFile(storedPath, attachment.mimeType)
-          : null;
+      const block = native
+        ? {
+            type: "image" as const,
+            mimeType: attachment.mimeType,
+            data: encodeBase64(native.bytes),
+          }
+        : attachment.imageDataUrl
+          ? await imageBlockFromUrl(attachment.imageDataUrl)
+          : storedPath
+            ? await imageBlockFromFile(storedPath, attachment.mimeType)
+            : null;
       if (block) blocks.push(block);
       continue;
     }

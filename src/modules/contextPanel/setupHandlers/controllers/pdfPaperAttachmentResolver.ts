@@ -3,46 +3,46 @@ import {
   MAX_UPLOAD_PDF_SIZE_BYTES,
 } from "../../constants";
 import {
-  persistAttachmentBlob,
+  computeSHA256Hex,
   readAttachmentBytes,
 } from "../../../../services/attachmentStorage";
+import {
+  readZoteroAttachment,
+  resolveZoteroAttachmentItem,
+  zoteroAttachmentForItem,
+} from "../../../../utils/zoteroAttachment";
 import type { ChatAttachment, PaperContextRef } from "../../types";
 
 type PdfPaperAttachmentResolverDeps = {
   logError?: (message: string, ...args: unknown[]) => void;
 };
 
-async function resolvePdfAttachmentFilePath(
-  contextItemId: number,
-): Promise<string | null> {
-  const attachment = Zotero.Items.get(contextItemId);
+/** Read a live selection by ID or resolve its persisted key and verify the original. */
+async function readPaperPdf(context: PaperContextRef) {
+  const ref = context.zoteroAttachment;
+  const source = ref
+    ? resolveZoteroAttachmentItem(ref)
+    : Zotero.Items.get(context.contextItemId);
   if (
-    !attachment?.isAttachment?.() ||
-    attachment.attachmentContentType !== "application/pdf"
+    !source?.isAttachment?.() ||
+    source.deleted ||
+    source.attachmentContentType !== "application/pdf" ||
+    (!ref && context.libraryID && context.libraryID !== source.libraryID)
   ) {
-    return null;
+    throw new Error("The selected Zotero PDF attachment is missing.");
   }
-  const asyncPath = await (
-    attachment as unknown as {
-      getFilePathAsync?: () => Promise<string | false>;
-    }
-  ).getFilePathAsync?.();
-  if (asyncPath) return asyncPath as string;
-  if (
-    typeof (attachment as { getFilePath?: () => string | undefined })
-      .getFilePath === "function"
-  ) {
-    return (
-      (attachment as { getFilePath: () => string | undefined }).getFilePath() ??
-      null
-    );
+  if (ref) {
+    return {
+      source,
+      ...(await readZoteroAttachment(ref, readAttachmentBytes)),
+    };
   }
-  return (
-    (attachment as unknown as { attachmentPath?: string }).attachmentPath ??
-    null
-  );
+  const path = await source.getFilePathAsync();
+  if (!path) throw new Error("The selected Zotero PDF attachment is missing.");
+  return { source, path, bytes: await readAttachmentBytes(path) };
 }
 
+/** Encode a rendered PDF page for a vision request. */
 function bytesToPngDataUrl(bytes: Uint8Array): string | null {
   if (bytes.byteLength <= 0) return null;
   let binaryStr = "";
@@ -55,6 +55,7 @@ function bytesToPngDataUrl(bytes: Uint8Array): string | null {
   return `data:image/png;base64,${btoa(binaryStr)}`;
 }
 
+/** Build PDF inputs from Zotero originals without copying those originals. */
 export function createPdfPaperAttachmentResolver(
   deps: PdfPaperAttachmentResolverDeps = {},
 ): {
@@ -76,36 +77,41 @@ export function createPdfPaperAttachmentResolver(
   ) => Promise<Uint8Array<ArrayBufferLike>>;
 } {
   return {
+    /** Capture the original PDF identity without adopting the file. */
     resolvePdfPaperAttachments: async (paperContexts) => {
       const results: ChatAttachment[] = [];
       for (const paperContext of paperContexts) {
         try {
-          const filePath = await resolvePdfAttachmentFilePath(
-            paperContext.contextItemId,
-          );
-          if (!filePath) continue;
-          const bytes = await readAttachmentBytes(filePath);
-          if (bytes.byteLength > MAX_UPLOAD_PDF_SIZE_BYTES) continue;
+          const {
+            source,
+            bytes,
+            path: filePath,
+          } = await readPaperPdf(paperContext);
+          if (bytes.byteLength > MAX_UPLOAD_PDF_SIZE_BYTES) {
+            throw new Error("The selected Zotero PDF exceeds the 50MB limit.");
+          }
           const fileName = filePath.split(/[\\/]/).pop() || "document.pdf";
-          const persisted = await persistAttachmentBlob(
-            fileName,
-            new Uint8Array(bytes),
-          );
           results.push({
-            id: `pdf-paper-${paperContext.contextItemId}-${Date.now()}`,
+            id: `pdf-paper-${source.id || paperContext.contextItemId}-${Date.now()}`,
             name: fileName,
             mimeType: "application/pdf",
             sizeBytes: bytes.byteLength,
             category: "pdf",
-            storedPath: persisted.storedPath,
-            contentHash: persisted.contentHash,
+            storedPath: filePath,
+            zoteroAttachment: zoteroAttachmentForItem(
+              source,
+              paperContext.zoteroAttachment?.sha256 ||
+                (await computeSHA256Hex(bytes)),
+            ),
           });
         } catch (err) {
           deps.logError?.("LLM: Failed to resolve PDF paper attachment", err);
+          throw err;
         }
       }
       return results;
     },
+    /** Render from the currently resolved attachment. */
     renderPdfPagesAsImages: async (paperContexts, maxImages) => {
       const { renderAllPdfPages } =
         await import("../../../../agent/services/pdfPageService");
@@ -114,7 +120,12 @@ export function createPdfPaperAttachmentResolver(
       for (const paperContext of paperContexts) {
         if (dataUrls.length >= limit) break;
         try {
-          const pages = await renderAllPdfPages(paperContext.contextItemId, {
+          const ref = paperContext.zoteroAttachment;
+          if (ref?.sha256) await readZoteroAttachment(ref, readAttachmentBytes);
+          const itemID = ref
+            ? resolveZoteroAttachmentItem(ref).id
+            : paperContext.contextItemId;
+          const pages = await renderAllPdfPages(itemID, {
             maxPages: Math.max(0, limit - dataUrls.length),
           });
           for (const page of pages) {
@@ -129,6 +140,7 @@ export function createPdfPaperAttachmentResolver(
             paperContext.contextItemId,
             err,
           );
+          if (paperContext.zoteroAttachment) throw err;
         }
       }
       return dataUrls;
@@ -139,12 +151,9 @@ export function createPdfPaperAttachmentResolver(
       const provider = detectPdfUploadProvider(params.apiBase);
       return uploadPdfForProvider({ provider, ...params });
     },
+    /** Read the original for a provider-specific upload. */
     resolvePdfBytes: async (paperContext) => {
-      const filePath = await resolvePdfAttachmentFilePath(
-        paperContext.contextItemId,
-      );
-      if (!filePath) throw new Error("Could not locate PDF file");
-      return readAttachmentBytes(filePath);
+      return (await readPaperPdf(paperContext)).bytes;
     },
   };
 }

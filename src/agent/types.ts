@@ -11,6 +11,7 @@ import type {
   AdvancedModelParams,
   AttachedConversationRef,
   ChatAttachment,
+  ZoteroAttachmentRef,
   CollectionContextRef,
   ConversationSystem,
   LocalDocumentResource,
@@ -861,8 +862,9 @@ export type AgentModelContentPart =
       file_ref: {
         name: string;
         mimeType: string;
-        storedPath: string;
+        storedPath?: string;
         contentHash?: string;
+        zoteroAttachment?: ZoteroAttachmentRef;
       };
     };
 

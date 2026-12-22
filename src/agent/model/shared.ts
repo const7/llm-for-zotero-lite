@@ -1,3 +1,5 @@
+import type { ZoteroAttachmentRef } from "../../shared/types";
+import { readZoteroAttachment } from "../../utils/zoteroAttachment";
 import type { AgentModelMessage, ToolSpec } from "../types";
 import { createMalformedToolArgumentsDiagnostic } from "../toolArgumentDiagnostics";
 export { parseDataUrl } from "../../shared/dataUrl";
@@ -95,9 +97,15 @@ export function encodeBytesBase64(bytes: Uint8Array): string {
   return btoaFn(out);
 }
 
-export async function readFileRefAsBase64(storedPath: string): Promise<string> {
+/** Read a model file reference after resolving its current Zotero identity. */
+export async function readFileRefAsBase64(
+  storedPath: string,
+  zoteroAttachment?: ZoteroAttachmentRef,
+): Promise<string> {
   const { readAttachmentBytes } =
     await import("../../services/attachmentStorage");
-  const bytes = await readAttachmentBytes(storedPath);
+  const bytes = zoteroAttachment
+    ? (await readZoteroAttachment(zoteroAttachment, readAttachmentBytes)).bytes
+    : await readAttachmentBytes(storedPath);
   return encodeBytesBase64(bytes);
 }

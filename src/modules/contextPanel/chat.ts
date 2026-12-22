@@ -443,7 +443,15 @@ import { shouldShowForkActionForAssistantTurn } from "./forkActionVisibility";
 import { readNoteSnapshot } from "../../services/notes/noteSnapshot";
 import { resolveNoteEditingScope } from "../../services/notes/scope";
 import { getAttachedOpenNote } from "./noteEditing/openNoteContext";
-import { messageFileHashes } from "../../services/attachmentStorage";
+import {
+  messageFileHashes,
+  readAttachmentBytes,
+} from "../../services/attachmentStorage";
+import {
+  normalizeZoteroAttachment,
+  readZoteroAttachment,
+  resolveZoteroAttachmentItem,
+} from "../../utils/zoteroAttachment";
 import { buildContextPlanSystemMessages } from "./requestSystemMessages";
 import { getWorkflowTestFinalRequestInterceptor } from "./workflowTestHooks";
 import { resolveSelectedTextAnchors } from "./selectedTextAnchors";
@@ -1040,10 +1048,18 @@ function resolveMultimodalRetryHint(
   return "";
 }
 
-function openStoredAttachmentFromMessage(attachment: ChatAttachment): boolean {
-  const fileUrl = toFileUrl(attachment.storedPath);
-  if (!fileUrl) return false;
-  return openGeneratedImageFileUrl(fileUrl);
+/** Open the current original only after checking its saved identity and digest. */
+async function openStoredAttachmentFromMessage(
+  attachment: ChatAttachment,
+): Promise<void> {
+  const ref = normalizeZoteroAttachment(attachment.zoteroAttachment);
+  const path = ref
+    ? (await readZoteroAttachment(ref, readAttachmentBytes)).path
+    : attachment.storedPath;
+  const fileUrl = toFileUrl(path);
+  if (!fileUrl || !openGeneratedImageFileUrl(fileUrl)) {
+    throw new Error(`Cannot open ${attachment.name}: the file is unavailable.`);
+  }
 }
 
 function normalizeSelectedTexts(
@@ -6098,6 +6114,7 @@ function buildLLMHistoryMessages(history: Message[]): ChatMessage[] {
   return history.map((message) => buildHistoryMessageForLLM(message));
 }
 
+/** Forward every selected file or fail before an attachment can be omitted. */
 function normalizeModelFileAttachments(
   attachments?: ChatAttachment[],
   options?: {
@@ -6114,29 +6131,32 @@ function normalizeModelFileAttachments(
   }
   if (!Array.isArray(attachments) || !attachments.length) return [];
   return attachments
-    .filter(
-      (attachment) =>
-        Boolean(attachment) &&
-        typeof attachment === "object" &&
-        attachment.category !== "image" &&
-        typeof attachment.name === "string" &&
-        attachment.name.trim() &&
-        typeof attachment.storedPath === "string" &&
-        attachment.storedPath.trim(),
-    )
-    .map((attachment) => ({
-      name: attachment.name.trim(),
-      mimeType:
-        typeof attachment.mimeType === "string" && attachment.mimeType.trim()
-          ? attachment.mimeType.trim()
-          : "application/octet-stream",
-      storedPath: attachment.storedPath?.trim(),
-      contentHash:
-        typeof attachment.contentHash === "string" &&
-        /^[a-f0-9]{64}$/i.test(attachment.contentHash.trim())
-          ? attachment.contentHash.trim().toLowerCase()
-          : undefined,
-    }));
+    .filter((attachment) => attachment?.category !== "image")
+    .map((attachment) => {
+      const name = attachment?.name?.trim();
+      if (!name) throw new Error("Cannot send an unnamed attachment.");
+      const zoteroAttachment = normalizeZoteroAttachment(
+        attachment.zoteroAttachment,
+      );
+      const storedPath = zoteroAttachment
+        ? undefined
+        : attachment.storedPath?.trim();
+      if (!zoteroAttachment && !storedPath) {
+        throw new Error(`Cannot send ${name}: its file is unavailable.`);
+      }
+      return {
+        name,
+        mimeType: attachment.mimeType?.trim() || "application/octet-stream",
+        storedPath,
+        zoteroAttachment,
+        contentHash: zoteroAttachment
+          ? undefined
+          : typeof attachment.contentHash === "string" &&
+              /^[a-f0-9]{64}$/i.test(attachment.contentHash.trim())
+            ? attachment.contentHash.trim().toLowerCase()
+            : undefined,
+      };
+    });
 }
 
 export type EditLatestTurnMarker = {
@@ -6153,6 +6173,7 @@ export type EditLatestTurnResult =
   | "cancelled"
   | "retry-failed";
 
+/** Keep stable Zotero references when a saved turn is edited or retried. */
 function normalizeEditableAttachments(
   attachments?: ChatAttachment[],
 ): ChatAttachment[] {
@@ -6186,20 +6207,28 @@ function normalizeEditableAttachments(
         ? attachment.textContent
         : undefined,
     storedPath:
-      typeof attachment.storedPath === "string" && attachment.storedPath.trim()
+      !attachment.zoteroAttachment &&
+      typeof attachment.storedPath === "string" &&
+      attachment.storedPath.trim()
         ? attachment.storedPath.trim()
         : undefined,
     contentHash:
+      !attachment.zoteroAttachment &&
       typeof attachment.contentHash === "string" &&
       /^[a-f0-9]{64}$/i.test(attachment.contentHash.trim())
         ? attachment.contentHash.trim().toLowerCase()
         : undefined,
+    zoteroAttachment: normalizeZoteroAttachment(attachment.zoteroAttachment),
   }));
 }
 
+/** Locate an original by key, falling back to the embedded ID only for legacy records. */
 function getPdfPaperAttachmentContextItemId(
   attachment: ChatAttachment,
 ): number | null {
+  if (attachment.zoteroAttachment && isPdfAttachment(attachment)) {
+    return resolveZoteroAttachmentItem(attachment.zoteroAttachment).id;
+  }
   if (typeof attachment.id !== "string") return null;
   const match = attachment.id.match(/^pdf-(?:paper|page)-(\d+)-/);
   if (!match) return null;
@@ -6254,11 +6283,20 @@ function bytesToDataUrl(bytes: Uint8Array, mimeType: string): string {
   return `data:${mimeType};base64,${btoa(binary)}`;
 }
 
+/** Recreate retry page images only from the unchanged Zotero original. */
 async function renderRetryPdfPaperImages(params: {
   attachments: ChatAttachment[];
   existingImages: string[];
   maxImages: number;
 }): Promise<string[]> {
+  for (const attachment of params.attachments) {
+    const contextItemId = getPdfPaperAttachmentContextItemId(attachment);
+    if (contextItemId === null || !attachment.zoteroAttachment) continue;
+    await readZoteroAttachment(
+      attachment.zoteroAttachment,
+      readAttachmentBytes,
+    );
+  }
   const contextItemIds = Array.from(
     new Set(
       params.attachments
@@ -6272,10 +6310,8 @@ async function renderRetryPdfPaperImages(params: {
     Math.floor(params.maxImages) - params.existingImages.length,
   );
   if (remaining <= 0) return [];
-  const [{ renderAllPdfPages }, { readAttachmentBytes }] = await Promise.all([
-    import("../../agent/services/pdfPageService"),
-    import("../../services/attachmentStorage"),
-  ]);
+  const { renderAllPdfPages } =
+    await import("../../agent/services/pdfPageService");
   const images: string[] = [];
   for (const contextItemId of contextItemIds) {
     if (images.length >= remaining) break;
@@ -6293,6 +6329,7 @@ async function renderRetryPdfPaperImages(params: {
   return images;
 }
 
+/** Rebuild retry model inputs and reject unavailable Zotero originals. */
 async function resolveRetryModelInputs(params: {
   userMessage: Message;
   previousAssistant?: Pick<
@@ -6370,7 +6407,8 @@ async function resolveRetryModelInputs(params: {
   const pdfUploadSystemMessages: string[] = [];
   if (pdfSupport === "upload" && pdfPaperAttachments.length) {
     const missingStoredPath = pdfPaperAttachments.find(
-      (attachment) => !(attachment.storedPath || "").trim(),
+      (attachment) =>
+        !attachment.zoteroAttachment && !(attachment.storedPath || "").trim(),
     );
     if (missingStoredPath) {
       const name =
@@ -6379,7 +6417,7 @@ async function resolveRetryModelInputs(params: {
           ? missingStoredPath.name.trim()
           : "the PDF";
       throw new Error(
-        `Cannot retry PDF upload because ${name} is missing its locally persisted PDF. Re-send the paper or switch models.`,
+        `Cannot retry PDF upload because ${name} is unavailable. Re-send the paper or switch models.`,
       );
     }
     const apiBase = (params.effectiveRequestConfig.apiBase || "").trim();
@@ -6397,11 +6435,19 @@ async function resolveRetryModelInputs(params: {
     const provider = detectPdfUploadProvider(apiBase);
     for (const attachment of pdfPaperAttachments) {
       const storedPath = (attachment.storedPath || "").trim();
+      const pdfBytes = attachment.zoteroAttachment
+        ? (
+            await readZoteroAttachment(
+              attachment.zoteroAttachment,
+              readAttachmentBytes,
+            )
+          ).bytes
+        : await readAttachmentBytes(storedPath);
       const result = await uploadPdfForProvider({
         provider,
         apiBase,
         apiKey,
-        pdfBytes: await readAttachmentBytes(storedPath),
+        pdfBytes,
         fileName:
           typeof attachment.name === "string" && attachment.name.trim()
             ? attachment.name.trim()
@@ -9924,13 +9970,26 @@ export async function sendQuestion(
     }
     return;
   }
-  const requestFileAttachments = normalizeModelFileAttachments(
-    modelAttachments ?? attachments,
-    {
-      authMode: effectiveRequestConfig.authMode,
-      runtimeMode: effectiveRuntimeMode,
-    },
-  );
+  let requestFileAttachments: ChatFileAttachment[];
+  try {
+    requestFileAttachments = normalizeModelFileAttachments(
+      modelAttachments ?? attachments,
+      {
+        authMode: effectiveRequestConfig.authMode,
+        runtimeMode: effectiveRuntimeMode,
+      },
+    );
+  } catch (error) {
+    removeMessageReference(provisionalHistory, optimisticUserMessage);
+    removeMessageReference(provisionalHistory, optimisticAssistantMessage);
+    optimisticHelpers.refreshChatSafely();
+    optimisticHelpers.setStatusSafely(
+      error instanceof Error ? error.message : String(error),
+      "error",
+    );
+    finishBeforeDispatch();
+    return;
+  }
   const selectedTextContextsForMessage = synthesizeSelectedTextContexts({
     selectedTextContexts,
     selectedTexts,
@@ -11442,6 +11501,7 @@ function syncedChatShown(
   return system ? { system, conversationKey } : null;
 }
 
+/** Render the panel conversation and its attachment actions. */
 function renderChatForPanel(
   body: Element,
   item?: Zotero.Item | null,
@@ -12429,7 +12489,24 @@ function renderChatForPanel(
         filesList.className = "llm-user-files-list";
 
         for (const attachment of fileAttachments) {
-          const canOpen = Boolean(toFileUrl(attachment.storedPath));
+          const canOpen = Boolean(
+            attachment.zoteroAttachment || toFileUrl(attachment.storedPath),
+          );
+          /** Show the attachment error beside the chat composer. */
+          const openAttachment = () => {
+            void openStoredAttachmentFromMessage(attachment).catch((error) => {
+              const status = body.querySelector(
+                "#llm-status",
+              ) as HTMLElement | null;
+              if (status) {
+                setStatus(
+                  status,
+                  error instanceof Error ? error.message : String(error),
+                  "error",
+                );
+              }
+            });
+          };
           const fileItem = (
             canOpen
               ? doc.createElementNS(HTML_NS, "button")
@@ -12445,7 +12522,7 @@ function renderChatForPanel(
               if (mouse.button !== 0) return;
               mouse.preventDefault();
               mouse.stopPropagation();
-              openStoredAttachmentFromMessage(attachment);
+              openAttachment();
             });
             fileItem.addEventListener("click", (e: Event) => {
               e.preventDefault();
@@ -12456,7 +12533,7 @@ function renderChatForPanel(
               if (keyEvent.key !== "Enter" && keyEvent.key !== " ") return;
               keyEvent.preventDefault();
               keyEvent.stopPropagation();
-              openStoredAttachmentFromMessage(attachment);
+              openAttachment();
             });
           }
 

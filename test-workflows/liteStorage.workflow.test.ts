@@ -1,5 +1,8 @@
 import "./hostSurfaceBootstrap";
 import { messageMediaReader } from "../src/utils/messageMedia";
+import { createPdfPaperAttachmentResolver } from "../src/modules/contextPanel/setupHandlers/controllers/pdfPaperAttachmentResolver";
+import { readZoteroAttachment } from "../src/utils/zoteroAttachment";
+import { readAttachmentBytes } from "../src/services/attachmentStorage";
 import { assert } from "chai";
 import { config } from "../package.json";
 import type { WorkflowTestApi } from "../src/modules/contextPanel/workflowTestTypes";
@@ -26,6 +29,79 @@ describe("Lite storage and paper prompts", function () {
         "SELECT name FROM sqlite_master WHERE name IN ('items', 'libraries')",
       ),
     );
+  });
+
+  /** Round-trip an actual Zotero PDF without adopting it into the file catalog. */
+  it("references the Zotero attachment key and keeps the PDF out of Lite", async function () {
+    const api: WorkflowTestApi = (Zotero as any)[config.addonInstance].api
+      .workflowTest;
+    await api.reset();
+    const paper = await api.createPaperWithPdfFixture({
+      title: "Native PDF identity",
+      pages: ["Original PDF content"],
+    });
+    try {
+      const attachment = Zotero.Items.get(paper.pdfAttachmentId);
+      const [pdf] =
+        await createPdfPaperAttachmentResolver().resolvePdfPaperAttachments([
+          {
+            itemId: paper.parentItemId,
+            contextItemId: paper.pdfAttachmentId,
+            title: "Native PDF identity",
+          },
+        ]);
+      assert.equal(pdf.zoteroAttachment?.key, attachment.key);
+      assert.notEqual(
+        pdf.zoteroAttachment?.key,
+        Zotero.Items.get(paper.parentItemId).key,
+      );
+      assert.match(pdf.zoteroAttachment!.sha256!, /^[0-9a-f]{64}$/);
+      const panel = await api.renderPanelForItem(paper.parentItemId);
+      const body = Zotero.getMainWindow().document.querySelector(
+        `[data-workflow-panel-id="${panel.panelId}"]`,
+      )!;
+      const turn = {
+        role: "user" as const,
+        text: "Use the original",
+        timestamp: Date.now(),
+        attachments: [pdf],
+        modelAttachments: [pdf],
+      };
+      const key = await api.seedMountedPanelConversationTurns(body, [turn]);
+      const db = getTestPluginDb();
+      const rows = await db.queryAsync(
+        "SELECT attachments_json AS files, model_attachments_json AS model FROM llm_for_zotero_chat_messages WHERE conversation_key=? AND timestamp=?",
+        [key, turn.timestamp],
+      );
+      for (const json of [rows?.[0].files, rows?.[0].model]) {
+        const [record] = JSON.parse(String(json));
+        assert.deepEqual(record.zoteroAttachment, pdf.zoteroAttachment);
+        assert.notProperty(record, "storedPath");
+        assert.notProperty(record, "contentHash");
+        const reopened = await messageMediaReader().attachments([record]);
+        assert.equal(
+          reopened?.[0].storedPath,
+          await attachment.getFilePathAsync(),
+        );
+        const original = await readZoteroAttachment(
+          record.zoteroAttachment,
+          readAttachmentBytes,
+        );
+        assert.equal(original.bytes.byteLength, pdf.sizeBytes);
+      }
+      assert.equal(
+        Number(
+          await db.valueQueryAsync(
+            "SELECT COUNT(*) FROM llm_for_zotero_attachment_blobs WHERE hash=?",
+            [pdf.zoteroAttachment!.sha256!],
+          ),
+        ),
+        0,
+      );
+    } finally {
+      await api.reset();
+      await api.cleanupFixture(paper);
+    }
   });
 
   /** Save a real panel turn, then load its two images from the same file. */

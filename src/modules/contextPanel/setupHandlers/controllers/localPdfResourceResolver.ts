@@ -4,6 +4,11 @@ import type {
 } from "../../../../shared/types";
 import { isAbsoluteLocalPath } from "../../../../utils/localPath";
 import {
+  readZoteroAttachment,
+  resolveZoteroAttachmentItem,
+} from "../../../../utils/zoteroAttachment";
+import { readAttachmentBytes } from "../../../../services/attachmentStorage";
+import {
   getZoteroAttachmentFilename,
   isZoteroPdfAttachmentCandidate,
 } from "./pdfAttachmentPolicy";
@@ -19,6 +24,7 @@ type LocalPdfResourceResolverDeps = {
   inspectFile?: (path: string) => Promise<LocalPdfFileInspection>;
 };
 
+/** Resolve and inspect each selected PDF without copying the original. */
 export function createLocalPdfResourceResolver(
   deps: LocalPdfResourceResolverDeps = {},
 ): {
@@ -41,6 +47,7 @@ export function createLocalPdfResourceResolver(
     });
 
   return {
+    /** Revalidate stored references before giving the provider local file access. */
     resolve: async (paperContexts) => {
       const resources: LocalDocumentResource[] = [];
       for (const paperContext of paperContexts) {
@@ -49,7 +56,10 @@ export function createLocalPdfResourceResolver(
             "Only an explicitly selected PDF source can become a raw PDF resource.",
           );
         }
-        const attachment = getItemById(paperContext.contextItemId);
+        const ref = paperContext.zoteroAttachment;
+        const attachment = ref
+          ? resolveZoteroAttachmentItem(ref)
+          : getItemById(paperContext.contextItemId);
         if (!attachment?.isAttachment?.()) {
           throw new Error("Selected PDF attachment no longer exists.");
         }
@@ -106,8 +116,9 @@ export function createLocalPdfResourceResolver(
         } catch {
           throw new Error("Selected PDF file is missing or unreadable.");
         }
-        const absolutePath =
-          typeof asyncPath === "string" && asyncPath
+        const absolutePath = ref?.sha256
+          ? (await readZoteroAttachment(ref, readAttachmentBytes)).path
+          : typeof asyncPath === "string" && asyncPath
             ? asyncPath
             : typeof fallbackPath === "string"
               ? fallbackPath

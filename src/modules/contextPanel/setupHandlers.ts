@@ -4849,6 +4849,7 @@ export function setupHandlers(
         }
         if (
           removedEntry?.storedPath &&
+          !removedEntry.zoteroAttachment &&
           !removedEntry.contentHash &&
           !isManagedBlobPath(removedEntry.storedPath)
         ) {
