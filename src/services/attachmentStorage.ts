@@ -1,3 +1,5 @@
+import { privateStoragePath } from "../utils/privateStoragePath";
+import { getPluginDb, getZoteroDb } from "../core/zoteroDb";
 import { appLogger } from "../core/logging";
 import {
   ensureDirFromParent,
@@ -8,13 +10,18 @@ import {
 import {
   fileUrlToPath,
   getLocalParentPath,
+  isAbsoluteLocalPath,
   joinLocalPath,
   toFileUrl,
 } from "../utils/localPath";
 import { CONVERSATION_CATALOG_TABLES } from "../shared/conversationStore/storeTables";
 import { withConversationWriteLock } from "../shared/conversationWriteFence";
+import {
+  resolveAttachmentPath,
+  toRelativeAttachmentPath,
+} from "../utils/liteAttachmentPaths";
 
-export const CHAT_ATTACHMENTS_DIR_NAME = "chat-attachments";
+export const CHAT_ATTACHMENTS_DIR_NAME = "attachments";
 
 export const ATTACHMENT_BLOBS_TABLE = "llm_for_zotero_attachment_blobs";
 
@@ -26,34 +33,15 @@ function sanitizeFileName(name: string): string {
     return code < 32 || code === 127 ? "_" : ch;
   }).join("");
   const sanitized = withoutControlChars.replace(/\s+/g, " ").trim();
-  return sanitized || "attachment";
+  const safe = sanitized.replace(/[. ]+$/, "") || "attachment";
+  return /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(safe)
+    ? `_${safe}`
+    : safe;
 }
 
-function getBaseWritableDir(): string {
-  const zotero = Zotero as unknown as {
-    DataDirectory?: { dir?: string };
-    Profile?: { dir?: string };
-    getTempDirectory?: () => { path?: string } | null;
-  };
-  const dataDir = zotero.DataDirectory?.dir;
-  if (typeof dataDir === "string" && dataDir.trim()) {
-    return dataDir.trim();
-  }
-  const profileDir = zotero.Profile?.dir;
-  if (typeof profileDir === "string" && profileDir.trim()) {
-    return profileDir.trim();
-  }
-  const tempDirObj = zotero.getTempDirectory?.();
-  if (typeof tempDirObj?.path === "string" && tempDirObj.path.trim()) {
-    return tempDirObj.path.trim();
-  }
-  throw new Error(
-    "Cannot resolve writable data directory for chat attachments",
-  );
-}
-
+/** Keep blobs beside their owning database in the current Zotero library. */
 export function getChatAttachmentsRootDir(): string {
-  return joinLocalPath(getBaseWritableDir(), CHAT_ATTACHMENTS_DIR_NAME);
+  return privateStoragePath(CHAT_ATTACHMENTS_DIR_NAME);
 }
 
 async function ensureDir(path: string): Promise<void> {
@@ -214,10 +202,18 @@ async function removePath(path: string, recursive: boolean): Promise<void> {
 }
 
 let blobTableInitTask: Promise<void> | null = null;
-async function ensureBlobTable(): Promise<void> {
+let blobTableInitDb: _ZoteroTypes.DB | null = null;
+
+/** Create the blob catalog and atomically relocate legacy absolute entries. */
+export async function ensureAttachmentBlobCatalog(): Promise<void> {
+  const db = getPluginDb();
+  if (blobTableInitDb !== db) {
+    blobTableInitDb = db;
+    blobTableInitTask = null;
+  }
   if (!blobTableInitTask) {
-    blobTableInitTask = (async () => {
-      await Zotero.DB.queryAsync(
+    const task = (async () => {
+      await db.queryAsync(
         `CREATE TABLE IF NOT EXISTS ${ATTACHMENT_BLOBS_TABLE} (
           hash TEXT PRIMARY KEY,
           path TEXT NOT NULL UNIQUE,
@@ -225,7 +221,33 @@ async function ensureBlobTable(): Promise<void> {
           created_at INTEGER NOT NULL
         )`,
       );
+      const rows = (await db.queryAsync(
+        `SELECT hash, path FROM ${ATTACHMENT_BLOBS_TABLE}`,
+      )) as Array<{ hash?: unknown; path?: unknown }> | undefined;
+      const changes: Array<{ hash: string; path: string }> = [];
+      for (const row of rows || []) {
+        if (typeof row.hash !== "string" || typeof row.path !== "string") {
+          throw new Error("Invalid Lite attachment catalog entry");
+        }
+        const relative = toRelativeAttachmentPath(row.path, row.hash);
+        if (relative !== row.path)
+          changes.push({ hash: row.hash, path: relative });
+      }
+      if (changes.length) {
+        await db.executeTransaction(async () => {
+          for (const change of changes) {
+            await db.queryAsync(
+              `UPDATE ${ATTACHMENT_BLOBS_TABLE} SET path = ? WHERE hash = ?`,
+              [change.path, change.hash],
+            );
+          }
+        });
+      }
     })();
+    blobTableInitTask = task;
+    task.catch(() => {
+      if (blobTableInitTask === task) blobTableInitTask = null;
+    });
   }
   await blobTableInitTask;
 }
@@ -251,41 +273,40 @@ function getBlobPath(contentHash: string, fileName: string): string {
   return joinLocalPath(dirPath, sanitizeFileName(fileName));
 }
 
+/** Accept only one filename inside the current library's content directory. */
 export function extractManagedBlobHash(storedPath: string | undefined): string {
-  const raw = (storedPath || "").trim();
-  if (!raw) return "";
-  const normalized = raw.replace(/\\/g, "/");
-  const root = getChatAttachmentsRootDir()
-    .replace(/\\/g, "/")
-    .replace(/\/+$/, "");
-  const prefix = `${root}/blobs/`;
-  if (!normalized.startsWith(prefix)) return "";
-  const rest = normalized.slice(prefix.length);
-  const hash = rest.split("/")[0] || "";
-  return normalizeHash(hash) || "";
+  try {
+    return toRelativeAttachmentPath(storedPath || "").split("/")[2];
+  } catch {
+    return "";
+  }
 }
 
 export function isManagedBlobPath(storedPath: string | undefined): boolean {
   return Boolean(extractManagedBlobHash(storedPath));
 }
 
+/** Save bytes under their hash, rejecting stale catalog paths outside the current store. */
 export async function persistAttachmentBlob(
   fileName: string,
   bytes: Uint8Array,
 ): Promise<{ storedPath: string; contentHash: string; sizeBytes: number }> {
-  await ensureBlobTable();
+  await ensureAttachmentBlobCatalog();
   const contentHash = await computeSHA256Hex(bytes);
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     `SELECT path
      FROM ${ATTACHMENT_BLOBS_TABLE}
      WHERE hash = ?
      LIMIT 1`,
     [contentHash],
   )) as Array<{ path?: unknown }> | undefined;
-  const existingPath =
+  const existingRelative =
     typeof rows?.[0]?.path === "string" && rows[0].path.trim()
       ? rows[0].path.trim()
       : "";
+  const existingPath = existingRelative
+    ? resolveAttachmentPath(existingRelative, contentHash)
+    : "";
   if (existingPath && (await pathExists(existingPath))) {
     return {
       storedPath: existingPath,
@@ -295,14 +316,17 @@ export async function persistAttachmentBlob(
   }
   const fallbackName = sanitizeFileName(fileName || "") || `${contentHash}.bin`;
   const storedPath = existingPath || getBlobPath(contentHash, fallbackName);
+  if (extractManagedBlobHash(storedPath) !== contentHash) {
+    throw new Error("Invalid managed attachment filename");
+  }
   await ensureDir(getLocalParentPath(storedPath));
   await writeBytes(storedPath, bytes);
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `INSERT OR REPLACE INTO ${ATTACHMENT_BLOBS_TABLE} (hash, path, size_bytes, created_at)
      VALUES (?, ?, ?, ?)`,
     [
       contentHash,
-      storedPath,
+      toRelativeAttachmentPath(storedPath, contentHash),
       Math.max(0, Math.floor(bytes.byteLength)),
       Date.now(),
     ],
@@ -320,13 +344,15 @@ export async function findAttachmentBlobPath(
 ): Promise<string> {
   const hash = normalizeHash(contentHash);
   if (!hash) return "";
-  await ensureBlobTable();
-  const rows = (await Zotero.DB.queryAsync(
+  await ensureAttachmentBlobCatalog();
+  const rows = (await getPluginDb().queryAsync(
     `SELECT path FROM ${ATTACHMENT_BLOBS_TABLE} WHERE hash = ? LIMIT 1`,
     [hash],
   )) as Array<{ path?: unknown }> | undefined;
-  const path = typeof rows?.[0]?.path === "string" ? rows[0].path.trim() : "";
-  return path && (await pathExists(path)) ? path : "";
+  const relative = typeof rows?.[0]?.path === "string" ? rows[0].path : "";
+  if (!relative) return "";
+  const path = resolveAttachmentPath(relative, hash);
+  return (await pathExists(path)) ? path : "";
 }
 
 /**
@@ -404,32 +430,37 @@ export async function adoptLocalFile(
   }
 }
 
+type FileReference = {
+  category?: string;
+  zoteroAttachment?: unknown;
+  contentHash?: string;
+  textBlobHash?: string;
+  imageBlobHash?: string;
+  storedPath?: string;
+};
+
 /** The parts of a chat message that can name a file in the store. */
 export type MessageWithStoredFiles = {
-  attachments?: Array<
-    | {
-        category?: string;
-        contentHash?: string;
-        storedPath?: string;
-      }
-    | null
-    | undefined
+  screenshotImages?: Array<
+    string | { hash?: string; contentHash?: string; storedPath?: string } | null
   >;
+  attachments?: Array<FileReference | null | undefined>;
+  modelAttachments?: Array<FileReference | null | undefined>;
   generatedImages?: Array<
     { contentHash?: string; path?: string } | null | undefined
   >;
 };
 
 /**
- * The store files the messages name: their uploaded files (pictures pasted
- * into the question stay inside the message) and the images an agent
- * generated. The one answer to "which files does this chat keep", so a
- * file a chat still shows is never cleaned up.
+ * Return hashes of every managed file a message still names: screenshots,
+ * uploaded files, model attachments and generated images. The GC uses this
+ * to keep files shown by active or carried messages.
  */
 export function messageFileHashes(
   messages: readonly MessageWithStoredFiles[],
 ): string[] {
   const hashes = new Set<string>();
+  /** Accept a catalog hash or a path under the managed directory. */
   const add = (contentHash: unknown, path: unknown) => {
     const hash =
       normalizeHash(contentHash) ||
@@ -438,10 +469,22 @@ export function messageFileHashes(
   };
   for (const message of messages) {
     if (!message) continue;
-    if (Array.isArray(message.attachments)) {
-      for (const attachment of message.attachments) {
-        if (!attachment || attachment.category === "image") continue;
+    if (Array.isArray(message.screenshotImages)) {
+      for (const screenshot of message.screenshotImages) {
+        if (typeof screenshot === "string") {
+          add(screenshot, screenshot);
+        } else if (screenshot) {
+          add(screenshot.hash || screenshot.contentHash, screenshot.storedPath);
+        }
+      }
+    }
+    for (const files of [message.attachments, message.modelAttachments]) {
+      if (!Array.isArray(files)) continue;
+      for (const attachment of files) {
+        if (!attachment || attachment.zoteroAttachment) continue;
         add(attachment.contentHash, attachment.storedPath);
+        add(attachment.imageBlobHash, undefined);
+        add(attachment.textBlobHash, undefined);
       }
     }
     if (Array.isArray(message.generatedImages)) {
@@ -464,8 +507,14 @@ export async function ensureAttachmentBlobFromPath(
   if (isManagedBlobPath(normalizedSource)) {
     const contentHash = extractManagedBlobHash(normalizedSource);
     if (contentHash) {
-      await ensureBlobTable();
-      await Zotero.DB.queryAsync(
+      const storedPath = resolveAttachmentPath(normalizedSource, contentHash);
+      if (
+        (await computeSHA256Hex(await readBytes(storedPath))) !== contentHash
+      ) {
+        throw new Error("Managed attachment content does not match its hash");
+      }
+      await ensureAttachmentBlobCatalog();
+      await getPluginDb().queryAsync(
         `INSERT OR REPLACE INTO ${ATTACHMENT_BLOBS_TABLE} (hash, path, size_bytes, created_at)
          VALUES (
            ?,
@@ -473,10 +522,24 @@ export async function ensureAttachmentBlobFromPath(
            COALESCE((SELECT size_bytes FROM ${ATTACHMENT_BLOBS_TABLE} WHERE hash = ?), 0),
            COALESCE((SELECT created_at FROM ${ATTACHMENT_BLOBS_TABLE} WHERE hash = ?), ?)
          )`,
-        [contentHash, normalizedSource, contentHash, contentHash, Date.now()],
+        [
+          contentHash,
+          toRelativeAttachmentPath(storedPath, contentHash),
+          contentHash,
+          contentHash,
+          Date.now(),
+        ],
       );
-      return { storedPath: normalizedSource, contentHash };
+      return { storedPath, contentHash };
     }
+  }
+  if (
+    !isAbsoluteLocalPath(normalizedSource) ||
+    /(?:^|[\\/])llm-for-zotero-lite[\\/]attachments[\\/]blobs[\\/]/i.test(
+      normalizedSource,
+    )
+  ) {
+    throw new Error("Invalid managed attachment source path");
   }
   const bytes = await readBytes(normalizedSource);
   const persisted = await persistAttachmentBlob(fileName, bytes);
@@ -496,8 +559,7 @@ async function removeConversationAttachmentFilesUnlocked(
   // key.  Never remove one by key alone: a newer instance may already own the
   // same directory after a restart or an explicit key reuse.
   if (!instanceID) return;
-  const db = (globalThis as { Zotero?: { DB?: { queryAsync?: unknown } } })
-    .Zotero?.DB;
+  const db = getZoteroDb();
   if (typeof db?.queryAsync !== "function") return;
   const catalogTables = [
     {
@@ -580,7 +642,7 @@ export async function removeConversationAttachmentFiles(
 export async function removeAttachmentFile(path: string): Promise<void> {
   const trimmed = (path || "").trim();
   if (!trimmed) return;
-  await removePath(trimmed, false);
+  await removePath(resolveAttachmentPath(trimmed), false);
 }
 
 export { fileUrlToPath, toFileUrl };

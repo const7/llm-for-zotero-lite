@@ -1,3 +1,4 @@
+import { getTestPluginDb } from "../../test-workflows/helpers/pluginDatabase";
 /**
  * Adaptive-loop scenarios, live: paper chat and library chat, actions, QA and
  * mixtures of both, run through the real Original Agent against a real model.
@@ -1121,7 +1122,7 @@ describe("adaptive loop scenarios, live", function () {
     // stored run status is the honest outcome.
     const storedStatus = result?.runId
       ? (
-          (await Zotero.DB.queryAsync(
+          (await getTestPluginDb().queryAsync(
             "SELECT status FROM llm_for_zotero_agent_runs WHERE run_id = ?",
             [result.runId],
           )) as Array<{ status?: string }> | undefined

@@ -1,3 +1,5 @@
+import "./hostSurfaceBootstrap";
+import { getTestPluginDb } from "./helpers/pluginDatabase";
 import { assert } from "chai";
 import { assertStandaloneTitles } from "./helpers/standaloneTitles";
 import {
@@ -527,7 +529,7 @@ describe("workflow: standalone side panel", function () {
     const markListed = (key: number, title: string) =>
       // History lists chats with a user turn; a real send counts it, the
       // seed does not, so count it here (and give the chat its title).
-      Zotero.DB.queryAsync(
+      getTestPluginDb().queryAsync(
         `UPDATE llm_for_zotero_paper_conversations
             SET user_turn_count = 1, title = ?, last_activity_at = ?
           WHERE conversation_key = ?`,

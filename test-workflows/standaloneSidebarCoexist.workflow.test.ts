@@ -1,3 +1,5 @@
+import "./hostSurfaceBootstrap";
+import { getTestPluginDb } from "./helpers/pluginDatabase";
 import { assert } from "chai";
 import {
   getModelEntryById,
@@ -2110,7 +2112,7 @@ describe("workflow: standalone window coexists with the sidebar chat", function 
 
   async function sessionRowFlag(conversationKey: number, query: any) {
     const rows = (await query.call(
-      Zotero.DB,
+      getTestPluginDb(),
       "SELECT webchat_session AS webchatSession FROM llm_for_zotero_paper_conversations WHERE conversation_key = ?",
       [conversationKey],
     )) as Array<{ webchatSession: number }>;
@@ -2154,13 +2156,16 @@ describe("workflow: standalone window coexists with the sidebar chat", function 
     offerWebChatModel();
     // Hold the sidebar's WebChat session lookup, so the window acts while
     // the sidebar is in WebChat but still on the shared chat.
-    const originalQuery = Zotero.DB.queryAsync;
+    const originalQuery = getTestPluginDb().queryAsync;
     let releaseSessionLookup!: () => void;
     const sessionLookupGate = new Promise<void>((resolve) => {
       releaseSessionLookup = resolve;
     });
     let lookupStarted = false;
-    Zotero.DB.queryAsync = async function (sql: string, ...args: unknown[]) {
+    getTestPluginDb().queryAsync = async function (
+      sql: string,
+      ...args: unknown[]
+    ) {
       if (
         sql.includes("FROM llm_for_zotero_paper_conversations") &&
         sql.includes("COALESCE(webchat_session, 0) = 1")
@@ -2168,7 +2173,7 @@ describe("workflow: standalone window coexists with the sidebar chat", function 
         lookupStarted = true;
         await sessionLookupGate;
       }
-      return Reflect.apply(originalQuery, Zotero.DB, [sql, ...args]);
+      return Reflect.apply(originalQuery, getTestPluginDb(), [sql, ...args]);
     };
     try {
       await pickSidebarWebChat();
@@ -2231,7 +2236,7 @@ describe("workflow: standalone window coexists with the sidebar chat", function 
       );
       assert.equal(toKey(sidebarRoot()?.dataset.itemId), sessionKey);
     } finally {
-      Zotero.DB.queryAsync = originalQuery;
+      getTestPluginDb().queryAsync = originalQuery;
       releaseSessionLookup();
       await leaveSidebarWebChatAndForgetModel();
     }
@@ -2287,7 +2292,7 @@ describe("workflow: standalone window coexists with the sidebar chat", function 
       assert.equal(
         await sessionRowFlag(
           toKey(sidebarRoot()?.dataset.itemId),
-          Zotero.DB.queryAsync,
+          getTestPluginDb().queryAsync,
         ),
         1,
         "the sidebar's WebChat session is a WebChat session row",

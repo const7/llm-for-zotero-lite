@@ -1,3 +1,4 @@
+import { getPluginDb } from "../../core/zoteroDb";
 import { renderMarkdownForNote } from "../../utils/markdown";
 import { canonicalJson } from "../services/libraryMutation/canonicalJson";
 import type { ZoteroGateway } from "../services/zoteroGateway";
@@ -319,7 +320,7 @@ export async function finalizeDocument(params: {
 export async function persistFinalizedDocument(
   finalized: FinalizedDocument,
 ): Promise<void> {
-  await Zotero.DB.executeTransaction(async () => {
+  await getPluginDb().executeTransaction(async () => {
     await savePlanDocumentInTransaction(finalized);
   });
 }

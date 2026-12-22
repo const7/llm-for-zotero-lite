@@ -34,13 +34,12 @@
  *   node scripts/run-db-upgrade-tests.mjs --rerun-verify <ref> [--worktree <path>]
  *
  * Real profile copy (--real-profile, read-only, no model calls): copies a
- * Zotero DB file (default ~/Zotero/zotero.sqlite.bak, Zotero's own
- * consistent backup) into a scratch directory outside any git tree, counts
+ * closed Lite full.sqlite snapshot to a scratch directory outside Git, counts
  * each conversation's rows with node:sqlite, starts this checkout's build on
  * the copy, and compares (test-isolated/db-upgrade/realProfile.workflow.test.ts).
  * Prints only counts and pass/fail. Deletes the copy afterwards.
  *
- *   node scripts/run-db-upgrade-tests.mjs --real-profile --scratch <dir> [--source <zotero.sqlite>]
+ *   node scripts/run-db-upgrade-tests.mjs --real-profile --scratch <dir> --source <full.sqlite>
  *
  * Every Zotero this script starts is killed with a command scoped to that
  * run's own test profile; the scaffold's default kill command is never used.
@@ -58,7 +57,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { existsSync, realpathSync } from "node:fs";
-import os from "node:os";
+
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
@@ -73,7 +72,7 @@ const options = {
   worktree: "",
   realProfile: false,
   scratch: "",
-  source: path.join(os.homedir(), "Zotero", "zotero.sqlite.bak"),
+  source: "",
   rerunVerify: "",
 };
 for (let i = 0; i < args.length; i++) {
@@ -127,6 +126,8 @@ async function stageTests(checkout, treeName, testFile) {
     `test-isolated/db-upgrade/${testFile}`,
     "test-isolated/db-upgrade/dbUpgradeShared.ts",
     "test-live/runtimes/runtimeLiveShared.ts",
+    "test-workflows/helpers/pluginDatabase.ts",
+    "package.json",
     "test-live/agent/liveAgentCredentials.ts",
   ];
   for (const file of files) {
@@ -323,7 +324,7 @@ async function runUpgrade() {
     });
     const seed = await snapshotRun(checkout, "after-seed");
     const pending = countPendingDeletions(
-      path.join(seed.data, "zotero.sqlite"),
+      path.join(seed.data, "llm-for-zotero-lite", "full.sqlite"),
     );
     console.log(
       `Pending deletion rows in the seeded DB: ${pending} (2 expected; fewer means one finalized before Zotero quit, so the startup sweep was not exercised for it)`,
@@ -475,7 +476,16 @@ function countConversationRows(sqlitePath) {
   return conversations;
 }
 
+/** Test an explicitly supplied closed Lite snapshot alongside a fresh library. */
 async function runRealProfile() {
+  if (!options.source || path.basename(options.source) !== "full.sqlite")
+    throw new Error("--source must point to a Lite full.sqlite snapshot");
+  if (
+    ["-wal", "-shm", "-journal"].some((suffix) =>
+      existsSync(options.source + suffix),
+    )
+  )
+    throw new Error("Close the source database before taking a snapshot");
   if (!options.scratch) throw new Error("--real-profile needs --scratch <dir>");
   const scratchRoot = path.resolve(options.scratch);
   await mkdir(scratchRoot, { recursive: true });
@@ -494,8 +504,10 @@ async function runRealProfile() {
   let failed = null;
   try {
     // Only the copy is ever opened; the source file is read once by cp.
-    await cp(source, path.join(data, "zotero.sqlite"));
-    const before = countConversationRows(path.join(data, "zotero.sqlite"));
+    const database = path.join(data, "llm-for-zotero-lite", "full.sqlite");
+    await mkdir(path.dirname(database), { recursive: true });
+    await cp(source, database);
+    const before = countConversationRows(database);
     const expectedPath = path.join(work, "expected.json");
     const resultPath = path.join(work, "result.json");
     await writeFile(expectedPath, JSON.stringify({ conversations: before }));

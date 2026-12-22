@@ -1,3 +1,4 @@
+import { getPluginDb } from "../../core/zoteroDb";
 /**
  * The tables plan mode wrote. Plan mode is gone, but no stored data is ever
  * dropped: every start still creates these tables exactly as plan mode did,
@@ -15,8 +16,8 @@ export const PLAN_AMENDMENT_PROPOSALS_TABLE =
 
 /** Create the plan tables, as plan mode created them, when they are missing. */
 export async function initDormantPlanTables(): Promise<void> {
-  await Zotero.DB.executeTransaction(async () => {
-    await Zotero.DB.queryAsync(
+  await getPluginDb().executeTransaction(async () => {
+    await getPluginDb().queryAsync(
       `CREATE TABLE IF NOT EXISTS ${PLAN_ARTIFACTS_TABLE} (
         plan_id TEXT NOT NULL,
         revision INTEGER NOT NULL,
@@ -30,11 +31,11 @@ export async function initDormantPlanTables(): Promise<void> {
         PRIMARY KEY (plan_id, revision)
       )`,
     );
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `CREATE INDEX IF NOT EXISTS llm_for_zotero_plan_artifacts_conversation_idx
        ON ${PLAN_ARTIFACTS_TABLE} (conversation_key, updated_at DESC)`,
     );
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `CREATE TABLE IF NOT EXISTS ${PLAN_EXECUTIONS_TABLE} (
         execution_id TEXT PRIMARY KEY,
         plan_id TEXT NOT NULL,
@@ -48,11 +49,11 @@ export async function initDormantPlanTables(): Promise<void> {
         completed_at INTEGER
       )`,
     );
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `CREATE INDEX IF NOT EXISTS llm_for_zotero_plan_executions_plan_idx
        ON ${PLAN_EXECUTIONS_TABLE} (plan_id, revision, updated_at DESC)`,
     );
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `CREATE TABLE IF NOT EXISTS ${PLAN_EXECUTION_TASKS_TABLE} (
         task_id TEXT PRIMARY KEY,
         execution_id TEXT NOT NULL,
@@ -65,11 +66,11 @@ export async function initDormantPlanTables(): Promise<void> {
         updated_at INTEGER NOT NULL
       )`,
     );
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `CREATE INDEX IF NOT EXISTS llm_for_zotero_plan_tasks_execution_idx
        ON ${PLAN_EXECUTION_TASKS_TABLE} (execution_id, task_order)`,
     );
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `CREATE TABLE IF NOT EXISTS ${PLAN_TASK_TRANSITIONS_TABLE} (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         execution_id TEXT NOT NULL,
@@ -80,11 +81,11 @@ export async function initDormantPlanTables(): Promise<void> {
         created_at INTEGER NOT NULL
       )`,
     );
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `CREATE INDEX IF NOT EXISTS llm_for_zotero_plan_transitions_execution_idx
        ON ${PLAN_TASK_TRANSITIONS_TABLE} (execution_id, id)`,
     );
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `CREATE TABLE IF NOT EXISTS ${PLAN_TASK_EVIDENCE_TABLE} (
         evidence_id TEXT PRIMARY KEY,
         execution_id TEXT NOT NULL,
@@ -95,11 +96,11 @@ export async function initDormantPlanTables(): Promise<void> {
         created_at INTEGER NOT NULL
       )`,
     );
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `CREATE INDEX IF NOT EXISTS llm_for_zotero_plan_evidence_task_idx
        ON ${PLAN_TASK_EVIDENCE_TABLE} (execution_id, task_id, created_at)`,
     );
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `CREATE TABLE IF NOT EXISTS ${PLAN_AMENDMENTS_TABLE} (
         grant_id TEXT PRIMARY KEY,
         proposal_digest TEXT NOT NULL UNIQUE,
@@ -115,11 +116,11 @@ export async function initDormantPlanTables(): Promise<void> {
         updated_at INTEGER NOT NULL
       )`,
     );
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `CREATE INDEX IF NOT EXISTS llm_for_zotero_plan_amendments_execution_idx
        ON ${PLAN_AMENDMENTS_TABLE} (execution_id, authorized_at ASC)`,
     );
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `CREATE TABLE IF NOT EXISTS ${PLAN_AMENDMENT_PROPOSALS_TABLE} (
         proposal_digest TEXT PRIMARY KEY,
         plan_id TEXT NOT NULL,
@@ -140,14 +141,16 @@ export async function initDormantPlanTables(): Promise<void> {
 export async function clearDormantPlanRowsInTransaction(
   conversationKey: number,
 ): Promise<void> {
-  const executionRows = (await Zotero.DB.queryAsync(
-    `SELECT execution_id AS executionId FROM ${PLAN_EXECUTIONS_TABLE}
+  const executionRows = (await getPluginDb()
+    .queryAsync(
+      `SELECT execution_id AS executionId FROM ${PLAN_EXECUTIONS_TABLE}
      WHERE conversation_key = ?`,
-    [conversationKey],
-  ).catch((error) => {
-    if (/no such table|no table/i.test(String(error))) return [];
-    throw error;
-  })) as Array<{ executionId?: unknown }>;
+      [conversationKey],
+    )
+    .catch((error) => {
+      if (/no such table|no table/i.test(String(error))) return [];
+      throw error;
+    })) as Array<{ executionId?: unknown }>;
   const executionIds = executionRows
     .map((row) =>
       typeof row.executionId === "string" ? row.executionId.trim() : "",
@@ -160,25 +163,25 @@ export async function clearDormantPlanRowsInTransaction(
       PLAN_TASK_TRANSITIONS_TABLE,
       PLAN_EXECUTION_TASKS_TABLE,
     ]) {
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `DELETE FROM ${table} WHERE execution_id IN (${placeholders})`,
         executionIds,
       );
     }
   }
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `DELETE FROM ${PLAN_AMENDMENT_PROPOSALS_TABLE} WHERE conversation_key = ?`,
     [conversationKey],
   );
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `DELETE FROM ${PLAN_AMENDMENTS_TABLE} WHERE conversation_key = ?`,
     [conversationKey],
   );
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `DELETE FROM ${PLAN_EXECUTIONS_TABLE} WHERE conversation_key = ?`,
     [conversationKey],
   );
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `DELETE FROM ${PLAN_ARTIFACTS_TABLE} WHERE conversation_key = ?`,
     [conversationKey],
   );

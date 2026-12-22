@@ -1,3 +1,4 @@
+import { getTestPluginDb } from "../../test-workflows/helpers/pluginDatabase";
 /**
  * Shared helpers for the live runtime tests (upstream, Claude Code, Codex,
  * Antigravity) and the DB upgrade phases.
@@ -303,7 +304,7 @@ export async function readStoredMessages(
   system: LiveSystem,
   conversationKey: number,
 ): Promise<StoredMessageRow[]> {
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getTestPluginDb().queryAsync(
     `SELECT id, role, text, timestamp, agent_run_id AS agentRunId
      FROM ${MESSAGE_TABLES[system]}
      WHERE conversation_key = ?
@@ -324,7 +325,7 @@ export async function readCatalogTitle(
   conversationKey: number,
 ): Promise<string> {
   for (const table of CATALOG_TABLES[system]) {
-    const rows = (await Zotero.DB.queryAsync(
+    const rows = (await getTestPluginDb().queryAsync(
       `SELECT title, first_user_title AS firstUserTitle FROM ${table} WHERE conversation_key = ?`,
       [conversationKey],
     )) as any[];
@@ -399,12 +400,12 @@ export async function readAgentRun(runId: string): Promise<{
   events: number;
 } | null> {
   if (!runId) return null;
-  const runs = (await Zotero.DB.queryAsync(
+  const runs = (await getTestPluginDb().queryAsync(
     "SELECT status FROM llm_for_zotero_agent_runs WHERE run_id = ?",
     [runId],
   )) as any[];
   if (!runs?.length) return null;
-  const events = (await Zotero.DB.queryAsync(
+  const events = (await getTestPluginDb().queryAsync(
     "SELECT COUNT(*) AS n FROM llm_for_zotero_agent_run_events WHERE run_id = ?",
     [runId],
   )) as any[];

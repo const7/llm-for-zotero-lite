@@ -2044,7 +2044,7 @@ async function findZoteroDuplicateSets(libraryID: number): Promise<number[][]> {
         // Not cached, as Zotero's own drop of this table is: a cached
         // statement would hold a handle on the table it just removed.
         await Zotero.DB.queryAsync(
-          `DROP TABLE IF EXISTS ${tempTable}`,
+          `DROP TABLE IF EXISTS temp.${tempTable}`,
           undefined,
           {
             noCache: true,

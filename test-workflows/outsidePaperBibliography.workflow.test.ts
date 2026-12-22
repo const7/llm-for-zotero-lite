@@ -1,3 +1,5 @@
+import "./hostSurfaceBootstrap";
+import { getTestPluginDb } from "./helpers/pluginDatabase";
 import { assert } from "chai";
 import type { OutsidePaperRecord } from "../src/agent/context/outsidePaperRecords";
 import {
@@ -65,7 +67,7 @@ describe("workflow: outside-paper bibliography", function () {
         Zotero.Items.getByLibraryAndKey(binding.libraryID, binding.itemKey);
       if (saved) await saved.eraseTx();
     }
-    await Zotero.DB.executeTransaction(() =>
+    await getTestPluginDb().executeTransaction(() =>
       clearPlanDocumentConversationRowsInTransaction(paper.id),
     );
     await paper.eraseTx();

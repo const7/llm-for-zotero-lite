@@ -1,3 +1,4 @@
+import { getPluginDb } from "../../core/zoteroDb";
 import { isEphemeralConversationKey } from "../../shared/conversationKeySpace";
 import { appLogger } from "../../core/logging";
 import {
@@ -37,7 +38,7 @@ export const PLAN_DOCUMENT_ASSET_CLEANUP_TABLE =
 type JsonRow = { payloadJson?: unknown };
 
 async function createDocumentsTable(tableName: string): Promise<void> {
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `CREATE TABLE IF NOT EXISTS ${tableName} (
       document_id TEXT PRIMARY KEY,
       origin_kind TEXT NOT NULL,
@@ -55,16 +56,16 @@ async function createDocumentsTable(tableName: string): Promise<void> {
 }
 
 async function migrateDocumentsTableV2(): Promise<void> {
-  const columns = (await Zotero.DB.queryAsync(
+  const columns = (await getPluginDb().queryAsync(
     `PRAGMA table_info(${PLAN_DOCUMENTS_TABLE})`,
   )) as Array<{ name?: unknown }> | undefined;
   if ((columns || []).some((column) => column.name === "origin_kind")) return;
   const legacyTable = `${PLAN_DOCUMENTS_TABLE}_v1_migration`;
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `ALTER TABLE ${PLAN_DOCUMENTS_TABLE} RENAME TO ${legacyTable}`,
   );
   await createDocumentsTable(PLAN_DOCUMENTS_TABLE);
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `INSERT INTO ${PLAN_DOCUMENTS_TABLE}
       (document_id, origin_kind, plan_id, plan_revision, execution_id, run_id,
        conversation_key, parent_task_id, content_hash, payload_json, created_at)
@@ -72,7 +73,7 @@ async function migrateDocumentsTableV2(): Promise<void> {
             conversation_key, parent_task_id, content_hash, payload_json, created_at
      FROM ${legacyTable}`,
   );
-  await Zotero.DB.queryAsync(`DROP TABLE ${legacyTable}`);
+  await getPluginDb().queryAsync(`DROP TABLE ${legacyTable}`);
 }
 
 function parse<T>(
@@ -84,22 +85,22 @@ function parse<T>(
 }
 
 export async function initPlanDocumentStore(): Promise<void> {
-  await Zotero.DB.executeTransaction(async () => {
+  await getPluginDb().executeTransaction(async () => {
     await createDocumentsTable(PLAN_DOCUMENTS_TABLE);
     await migrateDocumentsTableV2();
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `CREATE INDEX IF NOT EXISTS llm_plan_documents_conversation_idx
        ON ${PLAN_DOCUMENTS_TABLE} (conversation_key, created_at DESC)`,
     );
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `CREATE INDEX IF NOT EXISTS llm_plan_documents_execution_idx
        ON ${PLAN_DOCUMENTS_TABLE} (execution_id, created_at DESC)`,
     );
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `CREATE INDEX IF NOT EXISTS llm_documents_run_idx
        ON ${PLAN_DOCUMENTS_TABLE} (run_id, created_at DESC)`,
     );
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `CREATE TABLE IF NOT EXISTS ${PLAN_DOCUMENT_COVERAGE_TABLE} (
         document_id TEXT NOT NULL,
         ordinal INTEGER NOT NULL,
@@ -110,18 +111,18 @@ export async function initPlanDocumentStore(): Promise<void> {
         PRIMARY KEY (document_id, library_id, item_key)
       )`,
     );
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `CREATE INDEX IF NOT EXISTS llm_plan_document_coverage_status_idx
        ON ${PLAN_DOCUMENT_COVERAGE_TABLE} (document_id, status, ordinal)`,
     );
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `CREATE TABLE IF NOT EXISTS ${PLAN_DOCUMENT_ACTION_STATE_TABLE} (
         document_id TEXT PRIMARY KEY,
         payload_json TEXT NOT NULL,
         updated_at INTEGER NOT NULL
       )`,
     );
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `CREATE TABLE IF NOT EXISTS ${PLAN_DOCUMENT_OUTBOX_TABLE} (
         outbox_id TEXT PRIMARY KEY,
         document_id TEXT NOT NULL UNIQUE,
@@ -132,11 +133,11 @@ export async function initPlanDocumentStore(): Promise<void> {
         updated_at INTEGER NOT NULL
       )`,
     );
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `CREATE INDEX IF NOT EXISTS llm_plan_document_outbox_status_idx
        ON ${PLAN_DOCUMENT_OUTBOX_TABLE} (status, updated_at)`,
     );
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `CREATE TABLE IF NOT EXISTS ${PLAN_DOCUMENT_OWNERS_TABLE} (
         document_id TEXT NOT NULL,
         conversation_key INTEGER NOT NULL,
@@ -144,7 +145,7 @@ export async function initPlanDocumentStore(): Promise<void> {
         PRIMARY KEY (document_id, conversation_key)
       )`,
     );
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `CREATE TABLE IF NOT EXISTS ${PLAN_DOCUMENT_ASSETS_TABLE} (
         content_hash TEXT PRIMARY KEY,
         durable_path TEXT NOT NULL UNIQUE,
@@ -153,7 +154,7 @@ export async function initPlanDocumentStore(): Promise<void> {
         created_at INTEGER NOT NULL
       )`,
     );
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `CREATE TABLE IF NOT EXISTS ${PLAN_DOCUMENT_ASSET_REFS_TABLE} (
         document_id TEXT NOT NULL,
         content_hash TEXT NOT NULL,
@@ -161,11 +162,11 @@ export async function initPlanDocumentStore(): Promise<void> {
         PRIMARY KEY (document_id, asset_id)
       )`,
     );
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `CREATE INDEX IF NOT EXISTS llm_plan_document_asset_refs_hash_idx
        ON ${PLAN_DOCUMENT_ASSET_REFS_TABLE} (content_hash)`,
     );
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `CREATE TABLE IF NOT EXISTS ${PLAN_DOCUMENT_ASSET_CLEANUP_TABLE} (
         durable_path TEXT PRIMARY KEY,
         queued_at INTEGER NOT NULL
@@ -205,7 +206,7 @@ export async function materializePlanDocumentAssets(
   ) {
     throw new Error("Durable document asset storage is unavailable");
   }
-  const sizeRows = (await Zotero.DB.queryAsync(
+  const sizeRows = (await getPluginDb().queryAsync(
     `SELECT COALESCE(SUM(byte_length), 0) AS totalBytes
      FROM ${PLAN_DOCUMENT_ASSETS_TABLE}`,
   )) as Array<{ totalBytes?: unknown }> | undefined;
@@ -223,7 +224,7 @@ export async function materializePlanDocumentAssets(
         `Document asset ${asset.assetId} has an invalid SHA-256 hash`,
       );
     }
-    const existingRows = (await Zotero.DB.queryAsync(
+    const existingRows = (await getPluginDb().queryAsync(
       `SELECT durable_path AS durablePath, byte_length AS byteLength
        FROM ${PLAN_DOCUMENT_ASSETS_TABLE} WHERE content_hash = ? LIMIT 1`,
       [`sha256:${expected}`],
@@ -285,7 +286,7 @@ export async function savePlanDocumentInTransaction(params: {
     document.version === 2 && document.origin.kind === "direct"
       ? document.origin
       : undefined;
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `INSERT INTO ${PLAN_DOCUMENTS_TABLE}
      (document_id, origin_kind, plan_id, plan_revision, execution_id, run_id,
       conversation_key, parent_task_id, content_hash, payload_json, created_at)
@@ -306,7 +307,7 @@ export async function savePlanDocumentInTransaction(params: {
   );
   for (let ordinal = 0; ordinal < document.coverageItems.length; ordinal += 1) {
     const item = document.coverageItems[ordinal];
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `INSERT INTO ${PLAN_DOCUMENT_COVERAGE_TABLE}
        (document_id, ordinal, library_id, item_key, status, payload_json)
        VALUES (?, ?, ?, ?, ?, ?)`,
@@ -321,7 +322,7 @@ export async function savePlanDocumentInTransaction(params: {
     );
   }
   for (const asset of document.assets) {
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `INSERT OR IGNORE INTO ${PLAN_DOCUMENT_ASSETS_TABLE}
        (content_hash, durable_path, byte_length, payload_json, created_at)
        VALUES (?, ?, ?, ?, ?)`,
@@ -333,19 +334,19 @@ export async function savePlanDocumentInTransaction(params: {
         document.createdAt,
       ],
     );
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `INSERT INTO ${PLAN_DOCUMENT_ASSET_REFS_TABLE}
        (document_id, content_hash, asset_id) VALUES (?, ?, ?)`,
       [document.documentId, asset.contentHash, asset.assetId],
     );
   }
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `INSERT INTO ${PLAN_DOCUMENT_OWNERS_TABLE}
      (document_id, conversation_key, source_message_timestamp)
      VALUES (?, ?, ?)`,
     [document.documentId, document.conversationKey, outbox.messageTimestamp],
   );
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `INSERT INTO ${PLAN_DOCUMENT_OUTBOX_TABLE}
      (outbox_id, document_id, conversation_key, status, payload_json,
       created_at, updated_at)
@@ -365,7 +366,7 @@ export async function savePlanDocumentInTransaction(params: {
 async function loadCoverageItems(
   documentId: string,
 ): Promise<DocumentCoverageItem[]> {
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     `SELECT payload_json AS payloadJson FROM ${PLAN_DOCUMENT_COVERAGE_TABLE}
      WHERE document_id = ? ORDER BY ordinal ASC`,
     [documentId],
@@ -381,7 +382,7 @@ async function loadCoverageItems(
 export async function loadPlanDocument(
   documentId: string,
 ): Promise<PlanDocument | null> {
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     `SELECT payload_json AS payloadJson FROM ${PLAN_DOCUMENTS_TABLE}
      WHERE document_id = ? LIMIT 1`,
     [documentId],
@@ -421,7 +422,7 @@ function payloadDocumentKind(payloadJson: unknown): string {
 export async function loadLatestDocumentForRun(
   runId: string,
 ): Promise<PlanDocument | null> {
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     `SELECT document_id AS documentId, payload_json AS payloadJson
      FROM ${PLAN_DOCUMENTS_TABLE}
      WHERE run_id = ? ORDER BY created_at DESC, rowid DESC`,
@@ -449,7 +450,7 @@ export async function loadDocumentForRunByContentHash(params: {
   contentHash: string;
   documentKind: string;
 }): Promise<PlanDocument | null> {
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     `SELECT document_id AS documentId, payload_json AS payloadJson
      FROM ${PLAN_DOCUMENTS_TABLE}
      WHERE run_id = ? AND content_hash = ? ORDER BY created_at ASC, rowid ASC`,
@@ -480,7 +481,7 @@ export function directDocumentId(runId: string, sequence: number): string {
 export async function nextDirectDocumentSequence(
   runId: string,
 ): Promise<number> {
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     `SELECT document_id AS documentId FROM ${PLAN_DOCUMENTS_TABLE}
      WHERE run_id = ?`,
     [runId],
@@ -500,7 +501,7 @@ export async function nextDirectDocumentSequence(
 export async function loadPlanDocumentOutbox(
   documentId: string,
 ): Promise<PlanDocumentOutboxRecord | null> {
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     `SELECT payload_json AS payloadJson FROM ${PLAN_DOCUMENT_OUTBOX_TABLE}
      WHERE document_id = ? LIMIT 1`,
     [documentId],
@@ -511,14 +512,16 @@ export async function loadPlanDocumentOutbox(
 export async function listPlanDocumentOutboxForConversation(
   conversationKey: number,
 ): Promise<PlanDocumentOutboxRecord[]> {
-  const rows = (await Zotero.DB.queryAsync(
-    `SELECT payload_json AS payloadJson FROM ${PLAN_DOCUMENT_OUTBOX_TABLE}
+  const rows = (await getPluginDb()
+    .queryAsync(
+      `SELECT payload_json AS payloadJson FROM ${PLAN_DOCUMENT_OUTBOX_TABLE}
      WHERE conversation_key = ? ORDER BY created_at DESC`,
-    [conversationKey],
-  ).catch((error) => {
-    if (/no such table|no table/i.test(String(error))) return [];
-    throw error;
-  })) as JsonRow[] | undefined;
+      [conversationKey],
+    )
+    .catch((error) => {
+      if (/no such table|no table/i.test(String(error))) return [];
+      throw error;
+    })) as JsonRow[] | undefined;
   return (rows || [])
     .map((row) => parse(row, decodePlanDocumentOutbox))
     .filter((entry): entry is PlanDocumentOutboxRecord => Boolean(entry));
@@ -544,7 +547,7 @@ export async function markPlanDocumentDelivered(params: {
     deliveredAt,
     updatedAt: deliveredAt,
   };
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `UPDATE ${PLAN_DOCUMENT_OUTBOX_TABLE}
      SET status = ?, payload_json = ?, updated_at = ? WHERE document_id = ?`,
     [
@@ -555,7 +558,7 @@ export async function markPlanDocumentDelivered(params: {
     ],
   );
   if (Number.isFinite(params.messageTimestamp)) {
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `UPDATE ${PLAN_DOCUMENT_OWNERS_TABLE}
        SET source_message_timestamp = ?
        WHERE document_id = ? AND conversation_key = ?`,
@@ -574,7 +577,7 @@ export async function updateDocumentActionState(
   documentId: string,
   update: (current: DocumentActionState) => DocumentActionState,
 ): Promise<void> {
-  await Zotero.DB.executeTransaction(async () => {
+  await getPluginDb().executeTransaction(async () => {
     const current = (await loadDocumentActionState(documentId)) || {
       version: 1 as const,
       documentId,
@@ -585,7 +588,7 @@ export async function updateDocumentActionState(
       throw new Error(
         "A document action update cannot change its document identity.",
       );
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `INSERT OR REPLACE INTO ${PLAN_DOCUMENT_ACTION_STATE_TABLE}
        (document_id, payload_json, updated_at) VALUES (?, ?, ?)`,
       [documentId, JSON.stringify(next), next.updatedAt],
@@ -596,7 +599,7 @@ export async function updateDocumentActionState(
 export async function loadDocumentActionState(
   documentId: string,
 ): Promise<DocumentActionState | null> {
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     `SELECT payload_json AS payloadJson
      FROM ${PLAN_DOCUMENT_ACTION_STATE_TABLE}
      WHERE document_id = ? LIMIT 1`,
@@ -611,7 +614,7 @@ export async function addPlanDocumentOwner(params: {
   sourceMessageTimestamp: number;
 }): Promise<void> {
   if (isEphemeralConversationKey(params.conversationKey)) return;
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `INSERT OR IGNORE INTO ${PLAN_DOCUMENT_OWNERS_TABLE}
      (document_id, conversation_key, source_message_timestamp)
      VALUES (?, ?, ?)`,
@@ -623,16 +626,18 @@ export async function loadDocumentIdForMessageOwner(params: {
   conversationKey: number;
   sourceMessageTimestamp: number;
 }): Promise<string | null> {
-  const rows = (await Zotero.DB.queryAsync(
-    `SELECT document_id AS documentId
+  const rows = (await getPluginDb()
+    .queryAsync(
+      `SELECT document_id AS documentId
      FROM ${PLAN_DOCUMENT_OWNERS_TABLE}
      WHERE conversation_key = ? AND source_message_timestamp = ?
      ORDER BY document_id DESC LIMIT 1`,
-    [params.conversationKey, params.sourceMessageTimestamp],
-  ).catch((error) => {
-    if (/no such table|no table/i.test(String(error))) return [];
-    throw error;
-  })) as Array<{ documentId?: unknown }> | undefined;
+      [params.conversationKey, params.sourceMessageTimestamp],
+    )
+    .catch((error) => {
+      if (/no such table|no table/i.test(String(error))) return [];
+      throw error;
+    })) as Array<{ documentId?: unknown }> | undefined;
   const documentId = rows?.[0]?.documentId;
   return typeof documentId === "string" && documentId.trim()
     ? documentId.trim()
@@ -651,17 +656,19 @@ export async function loadDocumentIdsForMessageOwners(params: {
   const wanted = new Set(params.sourceMessageTimestamps);
   const result = new Map<number, string>();
   if (!wanted.size) return result;
-  const rows = (await Zotero.DB.queryAsync(
-    `SELECT document_id AS documentId,
+  const rows = (await getPluginDb()
+    .queryAsync(
+      `SELECT document_id AS documentId,
             source_message_timestamp AS sourceMessageTimestamp
      FROM ${PLAN_DOCUMENT_OWNERS_TABLE}
      WHERE conversation_key = ?
      ORDER BY document_id DESC`,
-    [params.conversationKey],
-  ).catch((error) => {
-    if (/no such table|no table/i.test(String(error))) return [];
-    throw error;
-  })) as
+      [params.conversationKey],
+    )
+    .catch((error) => {
+      if (/no such table|no table/i.test(String(error))) return [];
+      throw error;
+    })) as
     | Array<{ documentId?: unknown; sourceMessageTimestamp?: unknown }>
     | undefined;
   for (const row of rows || []) {
@@ -686,8 +693,9 @@ export async function copyPlanDocumentOwnersForFork(params: {
   sourceAssistantTimestamps: readonly number[];
   targetAssistantTimestamps: readonly number[];
 }): Promise<number> {
-  const rows = (await Zotero.DB.queryAsync(
-    `SELECT owners.document_id AS documentId,
+  const rows = (await getPluginDb()
+    .queryAsync(
+      `SELECT owners.document_id AS documentId,
             owners.source_message_timestamp AS sourceMessageTimestamp
      FROM ${PLAN_DOCUMENT_OWNERS_TABLE} owners
      JOIN ${PLAN_DOCUMENT_OUTBOX_TABLE} outbox
@@ -696,11 +704,12 @@ export async function copyPlanDocumentOwnersForFork(params: {
        AND owners.source_message_timestamp <= ?
        AND outbox.status = 'delivered'
      ORDER BY owners.source_message_timestamp ASC`,
-    [params.sourceConversationKey, params.throughAssistantTimestamp],
-  ).catch((error) => {
-    if (/no such table|no table/i.test(String(error))) return [];
-    throw error;
-  })) as Array<{
+      [params.sourceConversationKey, params.throughAssistantTimestamp],
+    )
+    .catch((error) => {
+      if (/no such table|no table/i.test(String(error))) return [];
+      throw error;
+    })) as Array<{
     documentId?: unknown;
     sourceMessageTimestamp?: unknown;
   }>;
@@ -724,25 +733,25 @@ export async function copyPlanDocumentOwnersForFork(params: {
 async function deleteUnownedPlanDocumentInTransaction(
   documentId: string,
 ): Promise<void> {
-  const remaining = (await Zotero.DB.queryAsync(
+  const remaining = (await getPluginDb().queryAsync(
     `SELECT COUNT(*) AS count FROM ${PLAN_DOCUMENT_OWNERS_TABLE}
      WHERE document_id = ?`,
     [documentId],
   )) as Array<{ count?: unknown }>;
   if (Number(remaining?.[0]?.count || 0) > 0) return;
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `DELETE FROM ${PLAN_DOCUMENT_ACTION_STATE_TABLE} WHERE document_id = ?`,
     [documentId],
   );
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `DELETE FROM ${PLAN_DOCUMENT_OUTBOX_TABLE} WHERE document_id = ?`,
     [documentId],
   );
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `DELETE FROM ${PLAN_DOCUMENT_COVERAGE_TABLE} WHERE document_id = ?`,
     [documentId],
   );
-  const assetRows = (await Zotero.DB.queryAsync(
+  const assetRows = (await getPluginDb().queryAsync(
     `SELECT assets.content_hash AS contentHash,
             assets.durable_path AS durablePath
      FROM ${PLAN_DOCUMENT_ASSETS_TABLE} assets
@@ -751,7 +760,7 @@ async function deleteUnownedPlanDocumentInTransaction(
      WHERE refs.document_id = ?`,
     [documentId],
   )) as Array<{ contentHash?: unknown; durablePath?: unknown }> | undefined;
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `DELETE FROM ${PLAN_DOCUMENT_ASSET_REFS_TABLE} WHERE document_id = ?`,
     [documentId],
   );
@@ -761,23 +770,23 @@ async function deleteUnownedPlanDocumentInTransaction(
     const durablePath =
       typeof asset.durablePath === "string" ? asset.durablePath : "";
     if (!contentHash || !durablePath) continue;
-    const refs = (await Zotero.DB.queryAsync(
+    const refs = (await getPluginDb().queryAsync(
       `SELECT COUNT(*) AS count FROM ${PLAN_DOCUMENT_ASSET_REFS_TABLE}
        WHERE content_hash = ?`,
       [contentHash],
     )) as Array<{ count?: unknown }> | undefined;
     if (Number(refs?.[0]?.count || 0) > 0) continue;
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `DELETE FROM ${PLAN_DOCUMENT_ASSETS_TABLE} WHERE content_hash = ?`,
       [contentHash],
     );
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `INSERT OR IGNORE INTO ${PLAN_DOCUMENT_ASSET_CLEANUP_TABLE}
        (durable_path, queued_at) VALUES (?, ?)`,
       [durablePath, Date.now()],
     );
   }
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `DELETE FROM ${PLAN_DOCUMENTS_TABLE} WHERE document_id = ?`,
     [documentId],
   );
@@ -786,18 +795,20 @@ async function deleteUnownedPlanDocumentInTransaction(
 export async function clearPlanDocumentConversationRowsInTransaction(
   conversationKey: number,
 ): Promise<void> {
-  const rows = (await Zotero.DB.queryAsync(
-    `SELECT document_id AS documentId FROM ${PLAN_DOCUMENT_OWNERS_TABLE}
+  const rows = (await getPluginDb()
+    .queryAsync(
+      `SELECT document_id AS documentId FROM ${PLAN_DOCUMENT_OWNERS_TABLE}
      WHERE conversation_key = ?`,
-    [conversationKey],
-  ).catch((error) => {
-    if (/no such table|no table/i.test(String(error))) return [];
-    throw error;
-  })) as Array<{ documentId?: unknown }>;
+      [conversationKey],
+    )
+    .catch((error) => {
+      if (/no such table|no table/i.test(String(error))) return [];
+      throw error;
+    })) as Array<{ documentId?: unknown }>;
   const documentIds = rows
     .map((row) => (typeof row.documentId === "string" ? row.documentId : ""))
     .filter(Boolean);
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `DELETE FROM ${PLAN_DOCUMENT_OWNERS_TABLE} WHERE conversation_key = ?`,
     [conversationKey],
   );
@@ -826,7 +837,7 @@ export async function clearPlanDocumentTurnRowsInTransaction(
   );
   if (!ids.length) return;
   const placeholders = ids.map(() => "?").join(", ");
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `DELETE FROM ${PLAN_DOCUMENT_OWNERS_TABLE}
      WHERE conversation_key = ? AND document_id IN (${placeholders})`,
     [conversationKey, ...ids],
@@ -837,7 +848,7 @@ export async function clearPlanDocumentTurnRowsInTransaction(
 }
 
 export async function sweepPlanDocumentStorage(): Promise<void> {
-  await Zotero.DB.executeTransaction(async () => {
+  await getPluginDb().executeTransaction(async () => {
     for (const [table, predicate] of [
       [
         PLAN_DOCUMENT_ACTION_STATE_TABLE,
@@ -870,9 +881,9 @@ export async function sweepPlanDocumentStorage(): Promise<void> {
           ")",
       ],
     ] as const) {
-      await Zotero.DB.queryAsync(`DELETE FROM ${table} WHERE ${predicate}`);
+      await getPluginDb().queryAsync(`DELETE FROM ${table} WHERE ${predicate}`);
     }
-    const unowned = (await Zotero.DB.queryAsync(
+    const unowned = (await getPluginDb().queryAsync(
       `SELECT document_id AS documentId FROM ${PLAN_DOCUMENTS_TABLE}
        WHERE document_id NOT IN (
          SELECT document_id FROM ${PLAN_DOCUMENT_OWNERS_TABLE}
@@ -883,7 +894,7 @@ export async function sweepPlanDocumentStorage(): Promise<void> {
         await deleteUnownedPlanDocumentInTransaction(row.documentId);
       }
     }
-    const orphanedAssets = (await Zotero.DB.queryAsync(
+    const orphanedAssets = (await getPluginDb().queryAsync(
       `SELECT content_hash AS contentHash, durable_path AS durablePath
        FROM ${PLAN_DOCUMENT_ASSETS_TABLE}
        WHERE content_hash NOT IN (
@@ -896,12 +907,12 @@ export async function sweepPlanDocumentStorage(): Promise<void> {
       const durablePath =
         typeof row.durablePath === "string" ? row.durablePath : "";
       if (!contentHash) continue;
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `DELETE FROM ${PLAN_DOCUMENT_ASSETS_TABLE} WHERE content_hash = ?`,
         [contentHash],
       );
       if (durablePath) {
-        await Zotero.DB.queryAsync(
+        await getPluginDb().queryAsync(
           `INSERT OR IGNORE INTO ${PLAN_DOCUMENT_ASSET_CLEANUP_TABLE}
            (durable_path, queued_at) VALUES (?, ?)`,
           [durablePath, Date.now()],
@@ -911,16 +922,18 @@ export async function sweepPlanDocumentStorage(): Promise<void> {
   });
   const io = (globalThis as unknown as { IOUtils?: any }).IOUtils;
   if (typeof io?.remove !== "function") return;
-  const queued = (await Zotero.DB.queryAsync(
-    `SELECT durable_path AS durablePath
+  const queued = (await getPluginDb()
+    .queryAsync(
+      `SELECT durable_path AS durablePath
      FROM ${PLAN_DOCUMENT_ASSET_CLEANUP_TABLE}`,
-  ).catch(() => [])) as Array<{ durablePath?: unknown }>;
+    )
+    .catch(() => [])) as Array<{ durablePath?: unknown }>;
   for (const row of queued) {
     const path = typeof row.durablePath === "string" ? row.durablePath : "";
     if (!path) continue;
     try {
       await io.remove(path, { ignoreAbsent: true });
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `DELETE FROM ${PLAN_DOCUMENT_ASSET_CLEANUP_TABLE}
          WHERE durable_path = ?`,
         [path],
@@ -937,7 +950,7 @@ export async function sweepPlanDocumentStorage(): Promise<void> {
   } catch {
     return;
   }
-  const referencedRows = (await Zotero.DB.queryAsync(
+  const referencedRows = (await getPluginDb().queryAsync(
     `SELECT durable_path AS durablePath FROM ${PLAN_DOCUMENT_ASSETS_TABLE}`,
   )) as Array<{ durablePath?: unknown }> | undefined;
   const referenced = new Set(

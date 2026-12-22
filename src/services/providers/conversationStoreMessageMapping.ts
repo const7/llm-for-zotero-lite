@@ -1,8 +1,9 @@
-declare const Zotero: any;
+import { reopenedPdfContext } from "../../utils/zoteroAttachment";
+import { messageMediaReader } from "../../utils/messageMedia";
+import { getPluginDb } from "../../core/zoteroDb";
 
-import type { GeneratedChatImage, QuoteCitation } from "../../shared/types";
+import type { QuoteCitation } from "../../shared/types";
 import type { StoredChatMessage } from "../../utils/chatStore";
-import { normalizeGeneratedChatImages } from "../../shared/generatedImages";
 import { normalizeAnswerFigureRecipes } from "../../shared/answerFigureRecipes";
 import {
   buildLatestStoredMessagesQuery,
@@ -50,7 +51,7 @@ export async function loadStoredConversationMessages(config: {
   /** Which messages; the newest when not given. */
   page?: StoredMessagePage;
 }): Promise<StoredChatMessage[]> {
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     buildLatestStoredMessagesQuery({
       tableName: config.messagesTable,
       selectColumnsSql: config.selectColumnsSql,
@@ -194,10 +195,7 @@ export async function loadStoredConversationMessages(config: {
       try {
         const normalized = normalizePaperContextRefs(
           JSON.parse(row.pdfPaperContextsJson) as unknown,
-        ).map((context) => ({
-          ...context,
-          contentSourceMode: "pdf" as const,
-        }));
+        ).map(reopenedPdfContext);
         return normalized.length ? normalized : undefined;
       } catch {
         return undefined;
@@ -287,45 +285,33 @@ export async function loadStoredConversationMessages(config: {
         return undefined;
       }
     })();
-    const screenshotImages = (() => {
-      if (typeof row.screenshotImages !== "string" || !row.screenshotImages)
-        return undefined;
-      try {
-        const parsed = JSON.parse(row.screenshotImages) as unknown;
-        const normalized = Array.isArray(parsed)
-          ? parsed.filter(
-              (entry): entry is string =>
-                typeof entry === "string" && Boolean(entry.trim()),
-            )
-          : [];
-        return normalized.length ? normalized : undefined;
-      } catch {
-        return undefined;
-      }
-    })();
-    const attachments = (() => {
-      if (typeof row.attachmentsJson !== "string" || !row.attachmentsJson)
-        return undefined;
-      try {
-        const parsed = JSON.parse(row.attachmentsJson) as unknown;
-        const normalized = Array.isArray(parsed)
-          ? parsed.filter(
-              (
-                entry,
-              ): entry is NonNullable<
-                StoredChatMessage["attachments"]
-              >[number] =>
-                Boolean(entry) &&
-                typeof entry === "object" &&
-                typeof (entry as { id?: unknown }).id === "string" &&
-                Boolean(String((entry as { id?: string }).id || "").trim()),
-            )
-          : [];
-        return normalized.length ? normalized : undefined;
-      } catch {
-        return undefined;
-      }
-    })();
+    const reader = messageMediaReader();
+    const screenshotImages = await reader.screenshots(row.screenshotImages);
+    const attachments = await reader.attachments(
+      (() => {
+        if (typeof row.attachmentsJson !== "string" || !row.attachmentsJson)
+          return undefined;
+        try {
+          const parsed = JSON.parse(row.attachmentsJson) as unknown;
+          const normalized = Array.isArray(parsed)
+            ? parsed.filter(
+                (
+                  entry,
+                ): entry is NonNullable<
+                  StoredChatMessage["attachments"]
+                >[number] =>
+                  Boolean(entry) &&
+                  typeof entry === "object" &&
+                  typeof (entry as { id?: unknown }).id === "string" &&
+                  Boolean(String((entry as { id?: string }).id || "").trim()),
+              )
+            : [];
+          return normalized.length ? normalized : undefined;
+        } catch {
+          return undefined;
+        }
+      })(),
+    );
     const figureRecipes = (() => {
       if (typeof row.figureRecipesJson !== "string" || !row.figureRecipesJson)
         return undefined;
@@ -338,21 +324,7 @@ export async function loadStoredConversationMessages(config: {
         return undefined;
       }
     })();
-    const generatedImages: GeneratedChatImage[] | undefined = (() => {
-      if (
-        typeof row.generatedImagesJson !== "string" ||
-        !row.generatedImagesJson
-      )
-        return undefined;
-      try {
-        const normalized = normalizeGeneratedChatImages(
-          JSON.parse(row.generatedImagesJson) as unknown,
-        );
-        return normalized.length ? normalized : undefined;
-      } catch {
-        return undefined;
-      }
-    })();
+    const generatedImages = reader.generated(row.generatedImagesJson);
     const forcedSkillIds = parseForcedSkillIdsJson(row.forcedSkillIdsJson);
 
     messages.push({

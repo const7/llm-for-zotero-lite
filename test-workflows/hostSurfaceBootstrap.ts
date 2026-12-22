@@ -28,15 +28,25 @@
  * bundle from building. No workflow bundle reaches the panel-internal bridges.
  */
 import { composeHostSurfaces } from "../src/modules/contextPanel/hostSurfaces";
+import { setPluginDatabase } from "../src/core/zoteroDb";
+import { config } from "../package.json";
 
 let disposeHostSurfaces: (() => void) | null = null;
 
+/** Bind this bundle's stores to the running plugin's private connection. */
 before(function () {
+  const db = (Zotero as any)[
+    config.addonInstance
+  ]?.api?.workflowTest?.getPluginDb?.();
+  if (!db) throw new Error("Workflow test private database is unavailable");
+  setPluginDatabase(db);
   disposeHostSurfaces?.();
   disposeHostSurfaces = composeHostSurfaces();
 });
 
+/** Release this bundle's private connection reference and host bridges. */
 after(function () {
   disposeHostSurfaces?.();
   disposeHostSurfaces = null;
+  setPluginDatabase(null);
 });

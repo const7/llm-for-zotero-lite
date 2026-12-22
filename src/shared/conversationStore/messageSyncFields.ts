@@ -1,3 +1,4 @@
+import { getPluginDb } from "../../core/zoteroDb";
 /**
  * The fields every stored chat message carries so that the same message can
  * be recognised on every computer, whatever happens to it here. Both chat
@@ -26,8 +27,6 @@
 import type { MessageConversationSelector } from "./messageConversationSelector";
 import { readAnswerHighlights, type AnswerHighlight } from "./answerHighlights";
 import { ensureChatRowRevisionTriggers } from "./chatRevisions";
-
-declare const Zotero: any;
 
 export const MESSAGE_SYNC_COLUMNS = [
   ["sync_id", "sync_id TEXT"],
@@ -94,27 +93,27 @@ export async function ensureMessageSyncColumns(
   );
   for (const [name, definition] of MESSAGE_SYNC_COLUMNS) {
     if (present.has(name)) continue;
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `ALTER TABLE ${tableName}
        ADD COLUMN ${definition}`,
     );
   }
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `CREATE INDEX IF NOT EXISTS ${tableName}_sync_id_idx
      ON ${tableName} (conversation_key, sync_id)`,
   );
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `CREATE INDEX IF NOT EXISTS ${tableName}_order_idx
      ON ${tableName} (conversation_key, order_at)`,
   );
   // A page of a chat (conversationMessageSql.ts) is read in this order, by
   // the chat's permanent ID: without it each page sorts the whole chat.
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `CREATE INDEX IF NOT EXISTS ${tableName}_conversation_id_order_idx
      ON ${tableName} (conversation_id, order_at)`,
   );
   const missing = Number(
-    await Zotero.DB.valueQueryAsync(
+    await getPluginDb().valueQueryAsync(
       `SELECT COUNT(*) FROM ${tableName} WHERE sync_id IS NULL`,
     ),
   );
@@ -124,7 +123,7 @@ export async function ensureMessageSyncColumns(
 }
 
 async function backfillMessageSyncColumns(tableName: string): Promise<void> {
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `UPDATE ${tableName}
      SET order_at = COALESCE(order_at, timestamp),
          edit_stamp = COALESCE(edit_stamp, timestamp),
@@ -133,7 +132,7 @@ async function backfillMessageSyncColumns(tableName: string): Promise<void> {
   );
   // Two rows of one chat with the same role and time: the later row takes
   // its row number too.
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `UPDATE ${tableName}
      SET sync_id = sync_id || '#' || id
      WHERE id IN (
@@ -145,7 +144,7 @@ async function backfillMessageSyncColumns(tableName: string): Promise<void> {
         AND earlier.id < later.id
      )`,
   );
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `UPDATE ${tableName}
      SET parent_sync_id = (
        SELECT ordered.previous
@@ -188,7 +187,7 @@ export async function messageSyncFieldsForAppend(params: {
       editStamp: Math.floor(Number(given.editStamp)) || orderAt,
     };
   }
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     `SELECT sync_id AS syncId, order_at AS orderAt
      FROM ${params.tableName}
      WHERE ${params.selector.whereSql}
@@ -219,7 +218,7 @@ export async function deleteMessagesBySyncIdInTransaction(
   const ids = [...new Set(syncIds)].filter(Boolean);
   for (let start = 0; start < ids.length; start += 400) {
     const chunk = ids.slice(start, start + 400);
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `DELETE FROM ${tableName}
        WHERE ${selector.whereSql}
          AND sync_id IN (${chunk.map(() => "?").join(", ")})`,

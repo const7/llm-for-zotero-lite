@@ -1,3 +1,5 @@
+import "./hostSurfaceBootstrap";
+import { getTestPluginDb } from "./helpers/pluginDatabase";
 import { assert } from "chai";
 import { assertStandaloneTitles } from "./helpers/standaloneTitles";
 import {
@@ -100,7 +102,7 @@ describe("workflow: a document read in the side panel", function () {
   after(async function () {
     await api.closeStandalone();
     if (conversationKey)
-      await Zotero.DB.executeTransaction(() =>
+      await getTestPluginDb().executeTransaction(() =>
         clearPlanDocumentConversationRowsInTransaction(conversationKey),
       );
     if (fixture) await api.cleanupFixture(fixture);
@@ -123,7 +125,8 @@ describe("workflow: a document read in the side panel", function () {
 
     await api.openStandaloneForItem(paper.id);
     await api.resizeStandaloneWindow(1400, 900);
-    const win = (Zotero as any).LLMForZoteroLite.data.standaloneWindow as Window;
+    const win = (Zotero as any).LLMForZoteroLite.data
+      .standaloneWindow as Window;
     const q = <T extends Element = HTMLElement>(sel: string) =>
       win.document.querySelector(sel) as T | null;
     const qa = <T extends Element = HTMLElement>(sel: string) =>

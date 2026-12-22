@@ -1,3 +1,5 @@
+import "./hostSurfaceBootstrap";
+import { getTestPluginDb } from "./helpers/pluginDatabase";
 import { assert } from "chai";
 import {
   getModelEntryById,
@@ -85,7 +87,7 @@ describe("workflow: side chat /btw and Continue as main chat", function () {
     title: string,
     lastActivityAt = Date.now(),
   ) {
-    await Zotero.DB.queryAsync(
+    await getTestPluginDb().queryAsync(
       `UPDATE llm_for_zotero_${table}_conversations
           SET user_turn_count = 1, title = ?, last_activity_at = ?
         WHERE conversation_key = ?`,

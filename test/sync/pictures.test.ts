@@ -385,6 +385,80 @@ describe("sync pictures", function () {
   );
 
   scenario(
+    "P10b. a Zotero attachment keeps its item reference without copying the file by matching content hash",
+    { computers: ["A", "B"] },
+    async (world) => {
+      const { A, B } = world.computers;
+      const key = await world.newChat(A, [["q0", "a0"]]);
+      await A.call("sendOldUpload", {
+        key,
+        question: "plugin file",
+        answer: "already synced",
+        at: await world.later(),
+        bytes: 20_000,
+      });
+      await world.settle();
+      const [pluginMessage] = (
+        await A.call<
+          Array<{
+            text: string;
+            attachments?: Array<{ storedPath?: string; contentHash?: string }>;
+          }>
+        >("storedMessages", { key })
+      ).filter((message) => message.text === "plugin file");
+      const pluginFile = pluginMessage.attachments?.[0];
+      const contentHash = /[a-f0-9]{64}/.exec(
+        livePictureItems(world)[0]?.title || "",
+      )?.[0];
+      assert.ok(pluginFile?.storedPath && contentHash);
+      assert.deepEqual(
+        await A.call("portableFileReferences", {
+          attachments: [
+            {
+              storedPath: pluginFile.storedPath,
+              contentHash,
+              zoteroAttachment: {
+                library: "u:4242",
+                key: "ABCDEFGH",
+                sha256: contentHash,
+              },
+            },
+          ],
+        }),
+        [],
+      );
+      const picturesBefore = livePictureItems(world).length;
+      await A.call("sendZoteroAttachment", {
+        key,
+        question: "Zotero source",
+        at: await world.later(),
+        storedPath: pluginFile.storedPath,
+        contentHash,
+      });
+      await world.settle();
+      assert.equal(livePictureItems(world).length, picturesBefore);
+      for (const computer of [A, B]) {
+        const localKey = await world.keyOf(computer, "q0");
+        const messages = await computer.call<
+          Array<{ text: string; attachments?: Array<Record<string, unknown>> }>
+        >("storedMessages", { key: localKey });
+        const attachment = messages.find(
+          (message) => message.text === "Zotero source",
+        )?.attachments?.[0];
+        assert.deepEqual(attachment?.zoteroAttachment, {
+          library: "u:4242",
+          key: "ABCDEFGH",
+          sha256: contentHash,
+        });
+        assert.equal(attachment?.contentHash, undefined);
+        if (computer === B) {
+          assert.equal(attachment?.storedPath, undefined);
+        }
+      }
+    },
+  );
+
+  scenario(
     "P12. a chat an older version trimmed: its set-aside turns and their pictures still travel and outlive the clean-up of unused files",
     { computers: ["A", "B"] },
     async (world) => {

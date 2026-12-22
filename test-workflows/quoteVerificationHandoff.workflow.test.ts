@@ -1,3 +1,5 @@
+import "./hostSurfaceBootstrap";
+import { getTestPluginDb } from "./helpers/pluginDatabase";
 import { assert } from "chai";
 import type { WorkflowTestApi } from "../src/modules/contextPanel/workflowTestTypes";
 import { buildQuoteCitation } from "../src/services/quotes/quoteCitations";
@@ -116,16 +118,16 @@ describe("workflow: independently verify saved quote anchors", function () {
         .conversationKey!;
       // The harness seeds only plain turns. Restore the historical metadata
       // through the native store before testing a fresh reload.
-      await Zotero.DB.queryAsync(
+      await getTestPluginDb().queryAsync(
         "UPDATE llm_for_zotero_chat_messages SET paper_contexts_json = ?, full_text_paper_contexts_json = ? WHERE conversation_key = ? AND role = 'user'",
         [JSON.stringify([context]), JSON.stringify([context]), conversationKey],
       );
-      await Zotero.DB.queryAsync(
+      await getTestPluginDb().queryAsync(
         "UPDATE llm_for_zotero_chat_messages SET quote_citations_json = ? WHERE conversation_key = ? AND role = 'assistant'",
         [JSON.stringify(citations), conversationKey],
       );
       const readStored = async () =>
-        (await Zotero.DB.queryAsync(
+        (await getTestPluginDb().queryAsync(
           "SELECT text, quote_citations_json FROM llm_for_zotero_chat_messages WHERE conversation_key = ? AND role = 'assistant' ORDER BY id",
           [conversationKey],
         ))!.map((row) => ({

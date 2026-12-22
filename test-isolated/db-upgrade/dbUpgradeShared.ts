@@ -1,3 +1,4 @@
+import { getTestPluginDb } from "../../test-workflows/helpers/pluginDatabase";
 /**
  * Shared state of the DB upgrade phases (see scripts/run-db-upgrade-tests.mjs).
  *
@@ -147,12 +148,12 @@ export async function recordConversation(params: {
 export async function readAgentRunRecord(
   runId: string,
 ): Promise<{ runId: string; status: string; events: number } | null> {
-  const runs = (await Zotero.DB.queryAsync(
+  const runs = (await getTestPluginDb().queryAsync(
     "SELECT status FROM llm_for_zotero_agent_runs WHERE run_id = ?",
     [runId],
   )) as any[];
   if (!runs?.length) return null;
-  const events = (await Zotero.DB.queryAsync(
+  const events = (await getTestPluginDb().queryAsync(
     "SELECT COUNT(*) AS n FROM llm_for_zotero_agent_run_events WHERE run_id = ?",
     [runId],
   )) as any[];
@@ -168,7 +169,7 @@ export async function rowsAnywhere(key: number): Promise<number> {
   let total = 0;
   for (const system of Object.keys(MESSAGE_TABLES) as LiveSystem[]) {
     for (const table of [MESSAGE_TABLES[system], ...CATALOG_TABLES[system]]) {
-      const rows = (await Zotero.DB.queryAsync(
+      const rows = (await getTestPluginDb().queryAsync(
         `SELECT COUNT(*) AS n FROM ${table} WHERE conversation_key = ?`,
         [key],
       )) as any[];

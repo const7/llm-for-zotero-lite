@@ -1,3 +1,5 @@
+import "./hostSurfaceBootstrap";
+import { getTestPluginDb } from "./helpers/pluginDatabase";
 import { assert } from "chai";
 import {
   clearPlanDocumentConversationRowsInTransaction,
@@ -24,7 +26,7 @@ describe("workflow: document save recovery", function () {
   let parent: Zotero.Item;
   let api: WorkflowTestApi;
   let document: PlanDocument;
-  let originalQuery: typeof Zotero.DB.queryAsync;
+  let originalQuery: ReturnType<typeof getTestPluginDb>["queryAsync"];
   const temporaryPaths: string[] = [];
 
   beforeEach(async function () {
@@ -34,7 +36,7 @@ describe("workflow: document save recovery", function () {
     parent.libraryID = Zotero.Libraries.userLibraryID;
     parent.setField("title", "Disposable document recovery parent");
     await parent.saveTx();
-    originalQuery = Zotero.DB.queryAsync;
+    originalQuery = getTestPluginDb().queryAsync;
     const now = Date.now();
     document = {
       version: 2,
@@ -72,7 +74,7 @@ describe("workflow: document save recovery", function () {
   });
 
   afterEach(async function () {
-    Zotero.DB.queryAsync = originalQuery;
+    getTestPluginDb().queryAsync = originalQuery;
     await api.reset();
     const state = await loadDocumentActionState(document.documentId);
     const binding = state?.savedNote || state?.pendingNote;
@@ -81,7 +83,7 @@ describe("workflow: document save recovery", function () {
       Zotero.Items.getByLibraryAndKey(binding.libraryID, binding.itemKey);
     if (saved && !saved.parentID) await saved.eraseTx();
     await parent.eraseTx();
-    await Zotero.DB.executeTransaction(() =>
+    await getTestPluginDb().executeTransaction(() =>
       clearPlanDocumentConversationRowsInTransaction(document.conversationKey),
     );
     for (const path of temporaryPaths.splice(0))
@@ -89,7 +91,7 @@ describe("workflow: document save recovery", function () {
   });
 
   async function storeDocument() {
-    await Zotero.DB.executeTransaction(() =>
+    await getTestPluginDb().executeTransaction(() =>
       savePlanDocumentInTransaction({
         document,
         outbox: {
@@ -109,7 +111,10 @@ describe("workflow: document save recovery", function () {
   }
 
   function injectCheckpointFailure(fail: (state: any) => boolean) {
-    (Zotero.DB as any).queryAsync = function (sql: string, ...args: any[]) {
+    (getTestPluginDb() as any).queryAsync = function (
+      sql: string,
+      ...args: any[]
+    ) {
       if (
         sql.includes(
           "INSERT OR REPLACE INTO llm_for_zotero_plan_document_action_state",
@@ -168,7 +173,7 @@ describe("workflow: document save recovery", function () {
     injectCheckpointFailure((state) => Boolean(state.savedNote));
     await clickSave(card);
     assert.include(card.status.textContent, "checkpoint failure");
-    Zotero.DB.queryAsync = originalQuery;
+    getTestPluginDb().queryAsync = originalQuery;
     const initial = (await loadDocumentActionState(document.documentId))!
       .pendingNote!;
     const note = Zotero.Items.getByLibraryAndKey(
@@ -201,7 +206,7 @@ describe("workflow: document save recovery", function () {
       noteId,
     );
     assert.equal(final.lastExportedName, `document-recovery-${parent.key}.md`);
-    const rows = await Zotero.DB.queryAsync(
+    const rows = await getTestPluginDb().queryAsync(
       "SELECT itemID FROM itemNotes WHERE note LIKE ?",
       [`%${document.visibleHtml}%`],
     );
@@ -281,7 +286,7 @@ describe("workflow: document save recovery", function () {
           (state) => state.pendingNote?.finalized === true,
         );
       await execute();
-      Zotero.DB.queryAsync = originalQuery;
+      getTestPluginDb().queryAsync = originalQuery;
       const state = (await loadDocumentActionState(document.documentId))!;
       const binding = state.savedNote || state.pendingNote!;
       if (failCheckpoint) {
@@ -330,7 +335,7 @@ describe("workflow: document save recovery", function () {
     // step must be written in a transaction of its own.
     let release!: () => void;
     const gate = new Promise<void>((resolve) => (release = resolve));
-    (Zotero.DB as any).queryAsync = async function (
+    (getTestPluginDb() as any).queryAsync = async function (
       sql: string,
       ...args: any[]
     ) {
@@ -341,12 +346,14 @@ describe("workflow: document save recovery", function () {
     };
     let started!: () => void;
     const begun = new Promise<void>((resolve) => (started = resolve));
-    const foreign = Zotero.DB.executeTransaction(async () => {
-      await originalQuery.call(Zotero.DB, "SELECT 1");
-      started();
-      await gate;
-      throw new Error("Workflow foreign transaction rolled back");
-    }).catch((error: unknown) => error);
+    const foreign = getTestPluginDb()
+      .executeTransaction(async () => {
+        await originalQuery.call(getTestPluginDb(), "SELECT 1");
+        started();
+        await gate;
+        throw new Error("Workflow foreign transaction rolled back");
+      })
+      .catch((error: unknown) => error);
     await begun;
     const save = tool.execute(input.value, {
       request: {
@@ -373,7 +380,7 @@ describe("workflow: document save recovery", function () {
       assert.equal(steps[0]!.status, "applied");
     } finally {
       clearTimeout(timer);
-      Zotero.DB.queryAsync = originalQuery;
+      getTestPluginDb().queryAsync = originalQuery;
     }
   });
 
@@ -398,7 +405,7 @@ describe("workflow: document save recovery", function () {
     let started!: () => void;
     const begun = new Promise<void>((resolve) => (started = resolve));
     let foreign: Promise<unknown> | undefined;
-    (Zotero.DB as any).queryAsync = async function (
+    (getTestPluginDb() as any).queryAsync = async function (
       sql: string,
       ...args: any[]
     ) {
@@ -409,12 +416,14 @@ describe("workflow: document save recovery", function () {
         )
       )
         return (originalQuery as any).call(this, sql, ...args);
-      foreign = Zotero.DB.executeTransaction(async () => {
-        await originalQuery.call(Zotero.DB, "SELECT 1");
-        started();
-        await gate;
-        throw new Error("Workflow foreign transaction rolled back");
-      }).catch((error: unknown) => error);
+      foreign = getTestPluginDb()
+        .executeTransaction(async () => {
+          await originalQuery.call(getTestPluginDb(), "SELECT 1");
+          started();
+          await gate;
+          throw new Error("Workflow foreign transaction rolled back");
+        })
+        .catch((error: unknown) => error);
       // A plain outcome write lets the foreign transaction begin and joins it.
       // A transactional one holds it off, so stop waiting after a while.
       await Promise.race([
@@ -454,7 +463,7 @@ describe("workflow: document save recovery", function () {
       });
       assert.equal(action?.status, "applied");
     } finally {
-      Zotero.DB.queryAsync = originalQuery;
+      getTestPluginDb().queryAsync = originalQuery;
     }
   });
 
@@ -495,7 +504,7 @@ describe("workflow: document save recovery", function () {
     let started!: () => void;
     const begun = new Promise<void>((resolve) => (started = resolve));
     let foreign: Promise<unknown> | undefined;
-    (Zotero.DB as any).queryAsync = async function (
+    (getTestPluginDb() as any).queryAsync = async function (
       sql: string,
       ...args: any[]
     ) {
@@ -507,12 +516,14 @@ describe("workflow: document save recovery", function () {
         args[0]?.[0] !== "reverted"
       )
         return (originalQuery as any).call(this, sql, ...args);
-      foreign = Zotero.DB.executeTransaction(async () => {
-        await originalQuery.call(Zotero.DB, "SELECT 1");
-        started();
-        await gate;
-        throw new Error("Workflow foreign transaction rolled back");
-      }).catch((error: unknown) => error);
+      foreign = getTestPluginDb()
+        .executeTransaction(async () => {
+          await originalQuery.call(getTestPluginDb(), "SELECT 1");
+          started();
+          await gate;
+          throw new Error("Workflow foreign transaction rolled back");
+        })
+        .catch((error: unknown) => error);
       // A plain write lets the foreign transaction begin and joins it. A
       // transactional one holds it off, so stop waiting after a while.
       await Promise.race([
@@ -540,7 +551,7 @@ describe("workflow: document save recovery", function () {
       const [action] = await listJournalActions({ actionId });
       assert.equal(action?.status, "reverted");
     } finally {
-      Zotero.DB.queryAsync = originalQuery;
+      getTestPluginDb().queryAsync = originalQuery;
     }
   });
 });

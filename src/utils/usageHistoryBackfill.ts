@@ -607,6 +607,7 @@ async function collectRows(db: ZoteroDb): Promise<PendingRow[]> {
   return rows;
 }
 
+/** Record historical token estimates and their private migration marker atomically. */
 async function runBackfill(): Promise<UsageHistoryBackfillResult> {
   const db = getZoteroDb();
   if (!db) return EMPTY_RESULT;
@@ -619,15 +620,6 @@ async function runBackfill(): Promise<UsageHistoryBackfillResult> {
     (row) => row.promptTokens > 0,
   ).length;
   let batches = 0;
-  // Zotero.DB.executeTransaction reads `this._callbacks`, so it must be called
-  // AS A METHOD of the connection.
-  const connection = (
-    globalThis as {
-      Zotero?: {
-        DB?: { executeTransaction?: (task: () => Promise<void>) => unknown };
-      };
-    }
-  ).Zotero?.DB;
   let applied = false;
   const apply = async (): Promise<void> => {
     // Re-check inside the transaction: a concurrent pass must not be able to
@@ -651,11 +643,7 @@ async function runBackfill(): Promise<UsageHistoryBackfillResult> {
     );
     applied = true;
   };
-  if (typeof connection?.executeTransaction === "function") {
-    await connection.executeTransaction(apply);
-  } else {
-    await apply();
-  }
+  await db.executeTransaction(apply);
   if (!applied) return EMPTY_RESULT;
   return {
     applied: true,
@@ -851,6 +839,7 @@ async function applyOutputUpdates(
   return batches;
 }
 
+/** Complete the output estimates in the same transaction as the migration marker. */
 async function runOutputBackfill(): Promise<UsageHistoryOutputBackfillResult> {
   const db = getZoteroDb();
   if (!db) return EMPTY_OUTPUT_RESULT;
@@ -868,13 +857,6 @@ async function runOutputBackfill(): Promise<UsageHistoryOutputBackfillResult> {
   const updates = await collectOutputUpdates(db);
   let batches = 0;
   let applied = false;
-  const connection = (
-    globalThis as {
-      Zotero?: {
-        DB?: { executeTransaction?: (task: () => Promise<void>) => unknown };
-      };
-    }
-  ).Zotero?.DB;
   const apply = async (): Promise<void> => {
     if (
       await hasConversationSchemaMigration(
@@ -889,11 +871,7 @@ async function runOutputBackfill(): Promise<UsageHistoryOutputBackfillResult> {
     );
     applied = true;
   };
-  if (typeof connection?.executeTransaction === "function") {
-    await connection.executeTransaction(apply);
-  } else {
-    await apply();
-  }
+  await db.executeTransaction(apply);
   if (!applied) return EMPTY_OUTPUT_RESULT;
   let completionTokens = 0;
   for (const update of updates) completionTokens += update.completionTokens;

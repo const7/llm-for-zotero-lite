@@ -1,3 +1,5 @@
+import "./hostSurfaceBootstrap";
+import { getTestPluginDb } from "./helpers/pluginDatabase";
 import { assert } from "chai";
 import type { WorkflowTestApi } from "../src/modules/contextPanel/workflowTestTypes";
 import { usePlainChatMode } from "./helpers/plainChatMode";
@@ -37,7 +39,7 @@ describe("workflow: standalone sidebar rename while generating", function () {
 
   /** The stored catalog title of an upstream conversation, either kind. */
   async function storedTitle(conversationKey: number): Promise<string> {
-    const title = await Zotero.DB.valueQueryAsync(
+    const title = await getTestPluginDb().valueQueryAsync(
       `SELECT title FROM llm_for_zotero_global_conversations
        WHERE conversation_key = ?
        UNION ALL

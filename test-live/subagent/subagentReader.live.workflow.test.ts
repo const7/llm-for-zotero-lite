@@ -1,3 +1,4 @@
+import { getTestPluginDb } from "../../test-workflows/helpers/pluginDatabase";
 /**
  * Live: the built-in agent's subagent (the "reader") reads the papers of a
  * folder question, on the model the user picked for it.
@@ -75,7 +76,7 @@ async function withPrefs<T>(
 async function latestRunId(conversationKey: number): Promise<string> {
   const deadline = Date.now() + 60_000;
   for (;;) {
-    const rows = await Zotero.DB.queryAsync(
+    const rows = await getTestPluginDb().queryAsync(
       "SELECT run_id, status FROM llm_for_zotero_agent_runs WHERE conversation_key = ? ORDER BY created_at DESC LIMIT 1",
       [conversationKey],
     );

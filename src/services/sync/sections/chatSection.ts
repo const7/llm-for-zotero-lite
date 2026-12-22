@@ -1,3 +1,4 @@
+import { getPluginDb } from "../../../core/zoteroDb";
 /**
  * Sync section for chats: library chats and paper chats of all four
  * conversation systems (the plugin's own agent, Claude Code, Codex and
@@ -18,9 +19,9 @@
  * out locally, but the message as it arrived is kept in the table, so this
  * computer sends it on unchanged and nothing is lost on the way.
  *
- * Files. Pictures inside messages travel as "blob:<sha256>:<type>" and
- * attachments by content hash; each file travels once, as a chat picture of
- * its own (chatPictures.ts).
+ * Files. Generated and pasted pictures travel by content hash. Zotero
+ * attachments travel by their library and item key only; Zotero owns their
+ * file sync and this section never copies their bytes (chatPictures.ts).
  *
  * Holding area. A chat whose library or paper is not on this computer is
  * kept in the table, never under a made-up local number, and placed once the
@@ -192,6 +193,21 @@ const DROPPED_FIELDS = new Set([
   "conversationGeneration",
   "conversationID",
 ]);
+const ZOTERO_ATTACHMENT_LOCAL_FIELDS = new Set([
+  "contentHash",
+  "imageDataUrl",
+  "storedPath",
+]);
+
+/** Whether a record names an attachment that Zotero itself synchronizes. */
+function hasZoteroAttachmentReference(value: unknown): boolean {
+  return Boolean(
+    value &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    (value as Record<string, unknown>).zoteroAttachment,
+  );
+}
 /** Links that mean something only on the computer that made the message. */
 const LOCAL_LINK_FIELDS = [
   "agentRunId",
@@ -253,7 +269,7 @@ type ChatNote = {
 };
 
 const ensureTable = oncePerDatabase(async () => {
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `CREATE TABLE IF NOT EXISTS ${SYNC_CHATS_TABLE} (
         sync_id TEXT PRIMARY KEY,
         system TEXT NOT NULL,
@@ -264,15 +280,15 @@ const ensureTable = oncePerDatabase(async () => {
         updated_at INTEGER NOT NULL
       )`,
   );
-  const columns = ((await Zotero.DB.queryAsync(
+  const columns = ((await getPluginDb().queryAsync(
     `PRAGMA table_info(${SYNC_CHATS_TABLE})`,
   )) || []) as Array<{ name?: unknown }>;
   if (!columns.some((column) => column.name === "note_json")) {
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `ALTER TABLE ${SYNC_CHATS_TABLE} ADD COLUMN note_json TEXT`,
     );
   }
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `CREATE INDEX IF NOT EXISTS ${SYNC_CHATS_TABLE}_local_idx
        ON ${SYNC_CHATS_TABLE} (system, conversation_key)`,
   );
@@ -317,7 +333,7 @@ function readRow(row: Record<string, unknown>): ChatRow | null {
 
 async function loadRows(): Promise<Map<string, ChatRow>> {
   await ensureTable();
-  const rows = ((await Zotero.DB.queryAsync(
+  const rows = ((await getPluginDb().queryAsync(
     `SELECT ${ROW_COLUMNS_SQL} FROM ${SYNC_CHATS_TABLE}`,
   )) || []) as Array<Record<string, unknown>>;
   const result = new Map<string, ChatRow>();
@@ -330,7 +346,7 @@ async function loadRows(): Promise<Map<string, ChatRow>> {
 
 async function saveRow(row: ChatRow): Promise<void> {
   await ensureTable();
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `INSERT OR REPLACE INTO ${SYNC_CHATS_TABLE}
      (sync_id, system, conversation_key, held_json, kept_json, note_json,
       updated_at)
@@ -350,7 +366,7 @@ async function saveRow(row: ChatRow): Promise<void> {
 
 async function deleteRow(syncId: string): Promise<void> {
   await ensureTable();
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `DELETE FROM ${SYNC_CHATS_TABLE} WHERE sync_id = ?`,
     [syncId],
   );
@@ -491,6 +507,7 @@ function inlinePicturesIn(value: unknown, found: string[] = []): string[] {
   } else if (Array.isArray(value)) {
     for (const entry of value) inlinePicturesIn(entry, found);
   } else if (value && typeof value === "object") {
+    if (hasZoteroAttachmentReference(value)) return found;
     for (const key in value) {
       inlinePicturesIn((value as Record<string, unknown>)[key], found);
     }
@@ -519,9 +536,9 @@ async function inlineToBlobRef(value: string): Promise<string | null> {
 }
 
 /**
- * The files an incoming value names: its file references in text
- * ("blob:<hash>:<type>") and its contentHash fields. Found without a
- * promise per field: a long chat has millions of fields and few files.
+ * The plugin files an incoming value names: references in text and content
+ * hashes, excluding files that Zotero owns. Scanning needs no promise per
+ * field: a long chat has millions of fields and few plugin files.
  */
 function fileNamesIn(
   value: unknown,
@@ -535,6 +552,7 @@ function fileNamesIn(
   } else if (Array.isArray(value)) {
     for (const entry of value) fileNamesIn(entry, found);
   } else if (value && typeof value === "object") {
+    if (hasZoteroAttachmentReference(value)) return found;
     const source = value as Record<string, unknown>;
     for (const key in source) {
       const entry = source[key];
@@ -612,7 +630,7 @@ function addReference(
   }
 }
 
-/** Every file a portable message names, by content hash. */
+/** Every plugin-owned file a portable message names, by content hash. */
 function collectMessageBlobs(
   value: unknown,
   into: Map<string, ChatBlobReference>,
@@ -627,6 +645,7 @@ function collectMessageBlobs(
     return;
   }
   if (!value || typeof value !== "object") return;
+  if (hasZoteroAttachmentReference(value)) return;
   const record = value as Record<string, unknown>;
   const hash = record.contentHash;
   if (typeof hash === "string" && /^[a-f0-9]{64}$/.test(hash)) {
@@ -737,6 +756,11 @@ function exportValueWith(
   const system = source.system;
   for (const [key, entry] of Object.entries(source)) {
     if (entry === undefined || DROPPED_FIELDS.has(key)) continue;
+    if (
+      hasZoteroAttachmentReference(source) &&
+      ZOTERO_ATTACHMENT_LOCAL_FIELDS.has(key)
+    )
+      continue;
     if (key === "libraryID") {
       const ref = refAnswer(lookup, "lib", entry);
       if (ref) out[key] = ref;
@@ -790,6 +814,11 @@ function importValueWith(
   const out: Record<string, unknown> = {};
   for (const [key, entry] of Object.entries(source)) {
     if (entry === undefined) continue;
+    if (
+      hasZoteroAttachmentReference(source) &&
+      ZOTERO_ATTACHMENT_LOCAL_FIELDS.has(key)
+    )
+      continue;
     if (key === "libraryID") {
       const id = typeof entry === "string" ? libraryIdFor(entry) : 0;
       if (id) out[key] = id;
@@ -842,6 +871,7 @@ function collectWaitingPointers(
     return;
   }
   if (!value || typeof value !== "object") return;
+  if (hasZoteroAttachmentReference(value)) return;
   for (const [key, entry] of Object.entries(value)) {
     if (key === "libraryID") {
       if (typeof entry === "string" && !libraryIdFor(entry)) {
@@ -982,9 +1012,8 @@ async function portableGeneratedImages(value: unknown): Promise<unknown> {
 }
 
 /**
- * Uploaded files named by content. Pictures pasted into the question are
- * inside the message already; an older upload known only by its path is
- * put in the store first.
+ * Adopt plugin uploads named only by a local path. Zotero attachments keep
+ * their stable item reference and never enter the plugin's file store.
  */
 async function portableAttachments(value: unknown): Promise<unknown> {
   if (!Array.isArray(value)) return value;
@@ -995,6 +1024,10 @@ async function portableAttachments(value: unknown): Promise<unknown> {
       continue;
     }
     const file = entry as Record<string, unknown>;
+    if (hasZoteroAttachmentReference(file)) {
+      out.push(file);
+      continue;
+    }
     const path = typeof file.storedPath === "string" ? file.storedPath : "";
     if (
       !path ||
@@ -1979,7 +2012,7 @@ async function loadChatOrigins() {
     getSyncComputers().map((computer) => [computer.id, computer.name]),
   );
   await ensureTable();
-  const rows = ((await Zotero.DB.queryAsync(
+  const rows = ((await getPluginDb().queryAsync(
     `SELECT sync_id, system, conversation_key FROM ${SYNC_CHATS_TABLE}
      WHERE conversation_key IS NOT NULL`,
   )) || []) as Array<Record<string, unknown>>;
@@ -2007,15 +2040,15 @@ async function getEntry(
   return conversationRepository.getCatalogEntry({ system, conversationKey });
 }
 
+/** Reconcile the committed file references without reloading image bytes. */
 async function fileHashesOf(
   system: ConversationSystem,
   conversationKey: number,
 ): Promise<string[]> {
   return messageFileHashes(
-    await conversationRepository.loadMessages({
+    await conversationRepository.loadMessageFiles({
       system,
       conversationKey,
-      limit: ALL_MESSAGES,
     }),
   );
 }
@@ -2658,7 +2691,7 @@ export async function recordChatDeletion(
   conversationKey: number,
 ): Promise<boolean> {
   await ensureTable();
-  const rows = ((await Zotero.DB.queryAsync(
+  const rows = ((await getPluginDb().queryAsync(
     `SELECT sync_id FROM ${SYNC_CHATS_TABLE}
      WHERE system = ? AND conversation_key = ?`,
     [system, conversationKey],
@@ -2706,7 +2739,7 @@ async function rowForChat(
   conversationKey: number,
 ): Promise<ChatRow | null> {
   await ensureTable();
-  const found = ((await Zotero.DB.queryAsync(
+  const found = ((await getPluginDb().queryAsync(
     `SELECT ${ROW_COLUMNS_SQL} FROM ${SYNC_CHATS_TABLE}
      WHERE system = ? AND conversation_key = ?`,
     [system, conversationKey],

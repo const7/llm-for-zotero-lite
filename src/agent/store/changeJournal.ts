@@ -12,7 +12,7 @@ import { isEphemeralConversationKey } from "../../shared/conversationKeySpace";
 import { sweepOrphanRecoveryBlobs } from "./journalRecoveryBlobStore";
 import { appLogger } from "../../core/logging";
 import { deleteIfPresent, type AgentPurgeDb } from "./inTransactionDelete";
-import { getZoteroDb, type ZoteroDb } from "../../core/zoteroDb";
+import { getPluginDb, getZoteroDb, type ZoteroDb } from "../../core/zoteroDb";
 
 export const LEGACY_JOURNAL_TABLE = "llm_for_zotero_agent_change_journal";
 export const JOURNAL_ACTIONS_TABLE = "llm_for_zotero_agent_journal_actions_v2";
@@ -103,7 +103,7 @@ async function inTransaction(task: () => Promise<void>): Promise<void> {
 /**
  * Runs journal writes in a transaction of their own.
  *
- * Zotero.DB.queryAsync does not wait for a transaction another flow holds: a
+ * getPluginDb().queryAsync does not wait for a transaction another flow holds: a
  * plain statement issued meanwhile runs inside it and is lost if that flow
  * rolls back. A prepared action or step lost that way can no longer be
  * claimed, and a lost outcome leaves a finished step "applying" without its

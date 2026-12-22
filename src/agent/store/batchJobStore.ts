@@ -1,3 +1,4 @@
+import { getPluginDb, getZoteroDb } from "../../core/zoteroDb";
 /**
  * Durable progress for long-running batch jobs.
  *
@@ -47,14 +48,9 @@ type JobRow = {
   updated_at: number;
 };
 
+/** Allow in-memory jobs until private storage is available. */
 function hasDb(): boolean {
-  try {
-    return Boolean(
-      (Zotero as unknown as { DB?: { queryAsync?: unknown } }).DB?.queryAsync,
-    );
-  } catch {
-    return false;
-  }
+  return getZoteroDb() !== null;
 }
 
 function normalizeStatus(value: unknown): BatchJobStatus {
@@ -84,8 +80,8 @@ function toRecord(row: JobRow): BatchJobRecord {
 
 export async function initAgentBatchJobStore(): Promise<void> {
   if (!hasDb()) return;
-  await Zotero.DB.executeTransaction(async () => {
-    await Zotero.DB.queryAsync(
+  await getPluginDb().executeTransaction(async () => {
+    await getPluginDb().queryAsync(
       `CREATE TABLE IF NOT EXISTS ${BATCH_JOBS_TABLE} (
         job_id TEXT PRIMARY KEY,
         conversation_key INTEGER NOT NULL,
@@ -100,7 +96,7 @@ export async function initAgentBatchJobStore(): Promise<void> {
         updated_at INTEGER NOT NULL
       )`,
     );
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `CREATE INDEX IF NOT EXISTS ${BATCH_JOBS_TABLE}_conv_idx
        ON ${BATCH_JOBS_TABLE} (conversation_key, status, updated_at)`,
     );
@@ -122,7 +118,7 @@ export async function createBatchJob(params: {
     );
   }
   if (!hasDb()) return;
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `INSERT OR REPLACE INTO ${BATCH_JOBS_TABLE}
      (job_id, conversation_key, action, input_json, plan_json, cursor, applied_count, total_count, status, created_at, updated_at)
      VALUES (?, ?, ?, ?, ?, 0, 0, ?, 'running', ?, ?)`,
@@ -154,7 +150,7 @@ export async function advanceBatchJob(params: {
   now: number;
 }): Promise<void> {
   if (!hasDb()) return;
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `UPDATE ${BATCH_JOBS_TABLE}
      SET cursor = ?, applied_count = ?,
          plan_json = COALESCE(?, plan_json),
@@ -179,13 +175,13 @@ export async function markBatchJobRunning(params: {
 }): Promise<boolean> {
   if (!hasDb()) return true;
   let claimed = false;
-  await Zotero.DB.executeTransaction(async () => {
-    const rows = (await Zotero.DB.queryAsync(
+  await getPluginDb().executeTransaction(async () => {
+    const rows = (await getPluginDb().queryAsync(
       `SELECT status FROM ${BATCH_JOBS_TABLE} WHERE job_id = ?`,
       [params.jobId],
     )) as unknown as Array<{ status?: unknown }> | null;
     if (!Array.isArray(rows) || rows[0]?.status !== "failed") return;
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `UPDATE ${BATCH_JOBS_TABLE}
        SET status = 'running', updated_at = ?
        WHERE job_id = ? AND status = 'failed'`,
@@ -202,7 +198,7 @@ export async function finishBatchJob(params: {
   now: number;
 }): Promise<void> {
   if (!hasDb()) return;
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `UPDATE ${BATCH_JOBS_TABLE} SET status = ?, updated_at = ? WHERE job_id = ?`,
     [params.status, params.now, params.jobId],
   );
@@ -212,7 +208,7 @@ export async function getBatchJob(
   jobId: string,
 ): Promise<BatchJobRecord | null> {
   if (!hasDb()) return null;
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     `SELECT * FROM ${BATCH_JOBS_TABLE} WHERE job_id = ?`,
     [jobId],
   )) as unknown as JobRow[] | null;
@@ -226,7 +222,7 @@ export async function listConversationBatchJobs(
   action: string,
 ): Promise<BatchJobRecord[]> {
   if (!hasDb()) return [];
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     `SELECT * FROM ${BATCH_JOBS_TABLE}
      WHERE conversation_key = ? AND action = ?
      ORDER BY created_at DESC, job_id DESC`,
@@ -250,12 +246,12 @@ export async function sweepInterruptedBatchJobs(params: {
   now: number;
 }): Promise<{ sweptCount: number; jobs: BatchJobRecord[] }> {
   if (!hasDb()) return { sweptCount: 0, jobs: [] };
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     `SELECT * FROM ${BATCH_JOBS_TABLE} WHERE status = 'running'`,
   )) as unknown as JobRow[] | null;
   const jobs = Array.isArray(rows) ? rows.map(toRecord) : [];
   if (!jobs.length) return { sweptCount: 0, jobs: [] };
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `UPDATE ${BATCH_JOBS_TABLE} SET status = 'failed', updated_at = ? WHERE status = 'running'`,
     [params.now],
   );
@@ -276,7 +272,7 @@ export async function listInterruptedBatchJobs(
   if (!hasDb()) return [];
   const scoped =
     Number.isFinite(conversationKey) && Number(conversationKey) > 0;
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     `SELECT * FROM ${BATCH_JOBS_TABLE}
      WHERE status = 'failed'
        ${scoped ? "AND conversation_key = ?" : ""}

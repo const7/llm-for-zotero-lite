@@ -1,3 +1,4 @@
+import { getPluginDb } from "../../core/zoteroDb";
 /**
  * Native history-loading regression and timing fixture, used only by workflow
  * tests: a conversation whose old runs drafted plans opens with every old
@@ -128,7 +129,7 @@ export async function exercisePlanHistoryReplay(
         },
       ],
     };
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `INSERT OR REPLACE INTO ${PLAN_ARTIFACTS_TABLE}
         (plan_id, revision, conversation_key, provider, status, digest,
          payload_json, created_at, updated_at)
@@ -204,14 +205,14 @@ export async function exercisePlanHistoryReplay(
   let documentMounts = 0;
   let documentPaints = 0;
   let planPaints = 0;
-  const query = Zotero.DB.queryAsync;
-  Zotero.DB.queryAsync = async function (sql: string, ...args: unknown[]) {
+  const query = getPluginDb().queryAsync;
+  getPluginDb().queryAsync = async function (sql: string, ...args: unknown[]) {
     if (/SELECT/i.test(sql)) {
       if (/FROM llm_for_zotero_plan_documents\s/.test(sql)) documentReads++;
       if (/FROM llm_for_zotero_plan_artifacts\s/.test(sql)) planReads++;
       if (/FROM llm_for_zotero_plan_executions\s/.test(sql)) ledgerReads++;
     }
-    return (query as Function).call(Zotero.DB, sql, ...args);
+    return (query as Function).call(getPluginDb(), sql, ...args);
   } as typeof query;
   const observer = new win.MutationObserver((mutations) => {
     for (const change of mutations) {
@@ -354,8 +355,11 @@ export async function exercisePlanHistoryReplay(
     const delayed = new Promise<void>((resolve) => {
       release = resolve;
     });
-    Zotero.DB.queryAsync = async function (sql: string, ...args: unknown[]) {
-      const rows = await (query as Function).call(Zotero.DB, sql, ...args);
+    getPluginDb().queryAsync = async function (
+      sql: string,
+      ...args: unknown[]
+    ) {
+      const rows = await (query as Function).call(getPluginDb(), sql, ...args);
       if (!held && /FROM llm_for_zotero_plan_documents\s/.test(sql)) {
         held = true;
         await delayed;
@@ -384,7 +388,7 @@ export async function exercisePlanHistoryReplay(
     return result;
   } finally {
     observer.disconnect();
-    Zotero.DB.queryAsync = query;
+    getPluginDb().queryAsync = query;
     for (const resolve of pending.values()) resolve();
     setAgentRunTraceLoaderForTests();
     body.style.left = "-10000px";

@@ -1,3 +1,4 @@
+import { normalizeZoteroAttachment } from "../../utils/zoteroAttachment";
 import type {
   AttachedConversationRef,
   CollectionContextRef,
@@ -346,6 +347,7 @@ export function normalizePaperContentSourceMode(
   }
 }
 
+/** Preserve stable PDF attachment identities when normalizing paper selections. */
 export function normalizePaperContextRefs(
   value: unknown,
   options?: {
@@ -385,6 +387,11 @@ export function normalizePaperContextRefs(
       firstCreator: firstCreator || undefined,
       year: year || undefined,
     };
+    if (typed.zoteroAttachment != null) {
+      normalized.zoteroAttachment = normalizeZoteroAttachment(
+        typed.zoteroAttachment,
+      );
+    }
     if (contentSourceMode) normalized.contentSourceMode = contentSourceMode;
     out.push(normalized);
   }

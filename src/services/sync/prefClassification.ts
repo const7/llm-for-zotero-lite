@@ -235,6 +235,9 @@ const DECLARED_PREF_CLASSES: Record<DeclaredPrefName, PrefSyncClass> = {
  * scripts/check-pref-classification.ts finds them in the source.
  */
 const UNDECLARED_PREF_CLASSES = {
+  // Local storage recovery markers
+  fullStorageInitialized: "never",
+  privateStorageInitialized: "never",
   // Read once, to migrate from the first plugin versions.
   apiBasePrimary: "never",
   apiKeyPrimary: "never",

@@ -1,3 +1,4 @@
+import { getPluginDb } from "../../core/zoteroDb";
 /**
  * A change counter per chat, kept by the database itself: triggers on every
  * table that holds what a chat sends to other computers (its message rows,
@@ -13,12 +14,10 @@
 
 import { oncePerDatabase } from "../oncePerDatabase";
 
-declare const Zotero: any;
-
 export const CHAT_REVISIONS_TABLE = "llm_for_zotero_chat_revisions";
 
 export const ensureRevisionsTable = oncePerDatabase(() =>
-  Zotero.DB.queryAsync(
+  getPluginDb().queryAsync(
     `CREATE TABLE IF NOT EXISTS ${CHAT_REVISIONS_TABLE} (
        conversation_key INTEGER PRIMARY KEY,
        rev INTEGER NOT NULL
@@ -50,14 +49,14 @@ export async function ensureChatRowRevisionTriggers(
   tableName: string,
 ): Promise<void> {
   await ensureRevisionsTable();
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `CREATE TRIGGER IF NOT EXISTS ${tableName}_chat_rev_insert
      AFTER INSERT ON ${tableName}
      BEGIN
        ${bump("NEW.conversation_key")}
      END`,
   );
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `CREATE TRIGGER IF NOT EXISTS ${tableName}_chat_rev_update
      AFTER UPDATE ON ${tableName}
      BEGIN
@@ -65,7 +64,7 @@ export async function ensureChatRowRevisionTriggers(
        ${bump("OLD.conversation_key")}
      END`,
   );
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `CREATE TRIGGER IF NOT EXISTS ${tableName}_chat_rev_delete
      AFTER DELETE ON ${tableName}
      BEGIN
@@ -83,7 +82,7 @@ export async function ensureCatalogRevisionTrigger(
   catalogTable: string,
 ): Promise<void> {
   await ensureRevisionsTable();
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `CREATE TRIGGER IF NOT EXISTS ${catalogTable}_chat_rev_title
      AFTER UPDATE OF title, title_at ON ${catalogTable}
      BEGIN
@@ -100,7 +99,7 @@ export async function ensureCatalogRevisionTrigger(
 export async function deleteChatRevisionInTransaction(
   conversationKey: number,
 ): Promise<void> {
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `DELETE FROM ${CHAT_REVISIONS_TABLE} WHERE conversation_key = ?`,
     [conversationKey],
   );
@@ -109,7 +108,7 @@ export async function deleteChatRevisionInTransaction(
 /** Every chat's counter, by conversation key. */
 export async function loadChatRevisions(): Promise<Map<number, number>> {
   await ensureRevisionsTable();
-  const rows = ((await Zotero.DB.queryAsync(
+  const rows = ((await getPluginDb().queryAsync(
     `SELECT conversation_key AS conversationKey, rev FROM ${CHAT_REVISIONS_TABLE}`,
   )) || []) as Array<{ conversationKey: unknown; rev: unknown }>;
   const revisions = new Map<number, number>();

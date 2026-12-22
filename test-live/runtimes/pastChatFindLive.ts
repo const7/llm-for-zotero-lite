@@ -1,3 +1,4 @@
+import { getTestPluginDb } from "../../test-workflows/helpers/pluginDatabase";
 /**
  * Live scenario shared by the built-in agent
  * (test-live/agent/pastChatFind.live.workflow.test.ts) and Claude Code and
@@ -136,7 +137,7 @@ async function readLatestUserRefs(
   system: LiveSystem,
   conversationKey: number,
 ): Promise<Array<Record<string, unknown>>> {
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getTestPluginDb().queryAsync(
     `SELECT attached_conversations_json AS refs
        FROM ${MESSAGE_TABLES[system]}
       WHERE conversation_key = ? AND role = 'user'
@@ -160,7 +161,7 @@ async function readLatestUserRefs(
  */
 async function readFindEvents(conversationKey: number): Promise<FindEvent[]> {
   try {
-    const rows = (await Zotero.DB.queryAsync(
+    const rows = (await getTestPluginDb().queryAsync(
       `SELECT e.event_type AS type, e.payload_json AS payload
          FROM llm_for_zotero_agent_run_events e
          JOIN llm_for_zotero_agent_runs r ON r.run_id = e.run_id

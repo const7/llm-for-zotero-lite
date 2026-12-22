@@ -1,3 +1,4 @@
+import { getPluginDb } from "../../core/zoteroDb";
 /**
  * What the chat stores remember about messages that left a chat, so that a
  * message the user deleted can be told apart from one that is only missing.
@@ -36,8 +37,6 @@ import { ensureChatRowRevisionTriggers } from "./chatRevisions";
 import { oncePerDatabase } from "../oncePerDatabase";
 import { yieldWhenBusy } from "../../utils/mainThreadTurns";
 
-declare const Zotero: any;
-
 export const MESSAGE_REMOVALS_TABLE = "llm_for_zotero_message_removals";
 
 export type MessageDeletion = {
@@ -56,7 +55,7 @@ export type CarriedMessage<T> = {
 };
 
 export const ensureMessageRemovalsTable = oncePerDatabase(async () => {
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `CREATE TABLE IF NOT EXISTS ${MESSAGE_REMOVALS_TABLE} (
         store TEXT NOT NULL,
         conversation_key INTEGER NOT NULL,
@@ -89,7 +88,7 @@ export async function recordMessageDeletionsInTransaction(
     : "order_at = order_at, stored_json = stored_json";
   for (const deletion of deletions) {
     if (!deletion.syncId) continue;
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `INSERT INTO ${MESSAGE_REMOVALS_TABLE}
          (store, conversation_key, sync_id, kind, edit_stamp, turn_id,
           order_at, stored_json, removed_at)
@@ -131,7 +130,7 @@ export async function recordUserDeletionOfRowsInTransaction(params: {
   rowsParams: unknown[];
 }): Promise<void> {
   const { messagesTable, selector } = params;
-  const deleted = (await Zotero.DB.queryAsync(
+  const deleted = (await getPluginDb().queryAsync(
     `SELECT sync_id AS syncId, edit_stamp AS editStamp, order_at AS orderAt,
             role
      FROM ${messagesTable}
@@ -153,7 +152,7 @@ export async function recordUserDeletionOfRowsInTransaction(params: {
   if (!all.length) return;
   // The question of each answer: the latest question ordered before it.
   const questions = [
-    ...(((await Zotero.DB.queryAsync(
+    ...(((await getPluginDb().queryAsync(
       `SELECT sync_id AS syncId, order_at AS orderAt
        FROM ${messagesTable}
        WHERE ${selector.whereSql} AND role = 'user' AND sync_id IS NOT NULL`,
@@ -195,7 +194,7 @@ async function carriedMessageRows(
 ): Promise<
   Array<{ syncId: string; editStamp: unknown; orderAt: unknown; role: unknown }>
 > {
-  const rows = ((await Zotero.DB.queryAsync(
+  const rows = ((await getPluginDb().queryAsync(
     `SELECT sync_id AS syncId, kind, edit_stamp AS editStamp,
             order_at AS orderAt, stored_json AS storedJson
      FROM ${MESSAGE_REMOVALS_TABLE}
@@ -240,13 +239,13 @@ export async function forgetCarriedMessagesInTransaction(
   for (let start = 0; start < ids.length; start += 400) {
     const chunk = ids.slice(start, start + 400);
     const inChunk = `sync_id IN (${chunk.map(() => "?").join(", ")})`;
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `DELETE FROM ${MESSAGE_REMOVALS_TABLE}
        WHERE store = ? AND conversation_key = ? AND kind = 'carried'
          AND ${inChunk}`,
       [store, conversationKey, ...chunk],
     );
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `UPDATE ${MESSAGE_REMOVALS_TABLE}
        SET order_at = NULL, stored_json = NULL
        WHERE store = ? AND conversation_key = ? AND kind = 'deleted'
@@ -263,7 +262,7 @@ export async function forgetCarriedMessagesInTransaction(
 export async function deleteMessageRemovalsInTransaction(
   conversationKey: number,
 ): Promise<void> {
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `DELETE FROM ${MESSAGE_REMOVALS_TABLE} WHERE conversation_key = ?`,
     [conversationKey],
   );
@@ -276,7 +275,7 @@ export async function deleteMessageRemovalsInTransaction(
  */
 export async function loadAllKeptMessageCopies<T>(): Promise<T[]> {
   await ensureMessageRemovalsTable();
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     `SELECT stored_json AS storedJson
      FROM ${MESSAGE_REMOVALS_TABLE}
      WHERE stored_json IS NOT NULL`,
@@ -300,7 +299,7 @@ export async function loadMessageRemovals<T>(
   conversationKey: number,
 ): Promise<{ deletions: MessageDeletion[]; carried: CarriedMessage<T>[] }> {
   await ensureMessageRemovalsTable();
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     `SELECT sync_id AS syncId, kind, edit_stamp AS editStamp,
             turn_id AS turnId, order_at AS orderAt, stored_json AS storedJson
      FROM ${MESSAGE_REMOVALS_TABLE}

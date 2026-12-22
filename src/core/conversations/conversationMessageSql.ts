@@ -211,7 +211,7 @@ export function buildStoredMessageTextsQuery(params: {
 }
 
 /**
- * The attachment and generated-image lists of every message of a
+ * The screenshot, attachment and generated-image lists of every message of a
  * conversation that has either. A narrow read for the bookkeeping of stored
  * files, which must see the whole conversation and needs nothing else from
  * it.
@@ -219,19 +219,28 @@ export function buildStoredMessageTextsQuery(params: {
 export function buildStoredMessageFilesQuery(params: {
   tableName: string;
   whereSql: string;
+  includeModelAttachments?: boolean;
 }): string {
   const named = (column: string) =>
     `(${column} IS NOT NULL AND ${column} <> '' AND ${column} <> '[]')`;
-  return `SELECT attachments_json AS attachmentsJson,
+  const modelAttachmentCondition = params.includeModelAttachments
+    ? ` OR ${named("model_attachments_json")}`
+    : "";
+  return `SELECT screenshot_images AS screenshotImagesJson,
+           attachments_json AS attachmentsJson,
+           ${params.includeModelAttachments ? "model_attachments_json AS modelAttachmentsJson," : ""}
            generated_images_json AS generatedImagesJson
     FROM ${params.tableName}
     WHERE ${params.whereSql}
-      AND (${named("attachments_json")} OR ${named("generated_images_json")})`;
+      AND (${named("screenshot_images")} OR ${named("attachments_json")}
+           OR ${named("generated_images_json")}${modelAttachmentCondition})`;
 }
 
 /** A row of buildStoredMessageFilesQuery. */
 export type StoredMessageFilesJson = {
+  screenshotImagesJson?: string;
   attachmentsJson?: string;
+  modelAttachmentsJson?: string;
   generatedImagesJson?: string;
 };
 
@@ -240,8 +249,14 @@ export function readStoredMessageFilesJson(
   rows: ReadonlyArray<Record<string, unknown>> | undefined,
 ): StoredMessageFilesJson[] {
   return (rows || []).map((row) => ({
+    ...(typeof row.screenshotImagesJson === "string"
+      ? { screenshotImagesJson: row.screenshotImagesJson }
+      : {}),
     ...(typeof row.attachmentsJson === "string"
       ? { attachmentsJson: row.attachmentsJson }
+      : {}),
+    ...(typeof row.modelAttachmentsJson === "string"
+      ? { modelAttachmentsJson: row.modelAttachmentsJson }
       : {}),
     ...(typeof row.generatedImagesJson === "string"
       ? { generatedImagesJson: row.generatedImagesJson }

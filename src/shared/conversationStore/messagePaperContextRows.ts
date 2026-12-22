@@ -1,4 +1,4 @@
-declare const Zotero: any;
+import { getPluginDb } from "../../core/zoteroDb";
 
 import type { PaperContextJsonColumns } from "../conversationRegistry";
 
@@ -15,7 +15,7 @@ export async function getMessagePaperContextRows(
   messagesTable: string,
   conversationKey: number,
 ): Promise<PaperContextJsonColumns[]> {
-  return ((await Zotero.DB.queryAsync(
+  return ((await getPluginDb().queryAsync(
     `SELECT paper_contexts_json AS paperContextsJson,
             pdf_paper_contexts_json AS pdfPaperContextsJson,
             full_text_paper_contexts_json AS fullTextPaperContextsJson,

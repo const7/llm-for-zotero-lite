@@ -1,3 +1,5 @@
+import "./hostSurfaceBootstrap";
+import { getTestPluginDb } from "./helpers/pluginDatabase";
 import { assert } from "chai";
 import type { WorkflowTestApi } from "../src/modules/contextPanel/workflowTestTypes";
 import { createAgentRun } from "../src/agent/store/traceStore";
@@ -95,18 +97,18 @@ describe("deletion lifecycle", function () {
             });
             await api.deletePanelHistoryConversation(panel.panelId, doomedKey);
             await api.sweepPendingDeletionsAsRestart();
-            const rows = await Zotero.DB.queryAsync(
+            const rows = await getTestPluginDb().queryAsync(
               "SELECT status, final_text FROM llm_for_zotero_agent_runs WHERE run_id = ?",
               [runId],
             );
             assert.equal(
-              rows[0]?.status,
+              rows?.[0]?.status,
               "running",
               "deleting another conversation must not perform startup recovery on a live run",
             );
-            assert.isNull(rows[0]?.final_text);
+            assert.isNull(rows?.[0]?.final_text);
           } finally {
-            await Zotero.DB.queryAsync(
+            await getTestPluginDb().queryAsync(
               "DELETE FROM llm_for_zotero_agent_runs WHERE run_id = ?",
               [runId],
             );

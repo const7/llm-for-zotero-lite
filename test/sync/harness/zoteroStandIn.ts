@@ -891,7 +891,8 @@ export function heldTimerCount(): number {
 const prefs = new Map<string, unknown>();
 export const logs: LogEntry[] = [];
 
-export function installZoteroStandIn(options: StandInOptions): void {
+/** Install the simulated Zotero host and return Lite's separate database. */
+export function installZoteroStandIn(options: StandInOptions) {
   fs.mkdirSync(options.root, { recursive: true });
   storageRoot = path.join(options.root, "storage");
   fs.mkdirSync(storageRoot, { recursive: true });
@@ -906,6 +907,9 @@ export function installZoteroStandIn(options: StandInOptions): void {
   };
   // On disk, so a computer that stops dead keeps what it committed.
   const { DB } = makeDb(path.join(options.root, "zotero.sqlite"));
+  const pluginRoot = path.join(options.root, "llm-for-zotero-lite");
+  fs.mkdirSync(pluginRoot, { recursive: true });
+  const { DB: pluginDB } = makeDb(path.join(pluginRoot, "full.sqlite"));
   installRandom(`${options.seed ?? 0}:${options.name}:${options.boot ?? 0}`);
   installClock();
   installTimers();
@@ -1135,12 +1139,13 @@ export function installZoteroStandIn(options: StandInOptions): void {
   g.addon = {
     data: {
       config: {
-        addonRef: "llmforzotero",
+        addonRef: "llmforzoterolite",
         prefsPrefix: "extensions.zotero.llmforzoterolite",
       },
     },
   };
   g.__env__ = "test";
+  return pluginDB;
 }
 
 export function setPref(key: string, value: unknown): void {

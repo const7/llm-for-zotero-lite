@@ -1,3 +1,5 @@
+import "./hostSurfaceBootstrap";
+import { getTestPluginDb } from "./helpers/pluginDatabase";
 import { assert } from "chai";
 import type {
   WorkflowTestApi,
@@ -56,7 +58,7 @@ describe("workflow: history lists show older chats a page at a time", function (
       assistantText: "Old answer.",
     });
     seeded.push(oldChat);
-    await Zotero.DB.queryAsync(
+    await getTestPluginDb().queryAsync(
       `UPDATE llm_for_zotero_global_conversations
           SET last_activity_at = ?, created_at = ?
         WHERE conversation_key = ?`,
@@ -272,7 +274,7 @@ describe("workflow: history lists show older chats a page at a time", function (
           userText: `paging-unlistable-${index}`,
         });
         seeded.push(stray);
-        await Zotero.DB.queryAsync(
+        await getTestPluginDb().queryAsync(
           `UPDATE llm_for_zotero_conversation_registry
               SET conversation_id = conversation_id || ':elsewhere'
             WHERE legacy_conversation_key = ?`,

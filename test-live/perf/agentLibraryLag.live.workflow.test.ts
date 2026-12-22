@@ -1,3 +1,4 @@
+import { getTestPluginDb } from "../../test-workflows/helpers/pluginDatabase";
 /**
  * Live reproduction of the 2026-10-02 library-chat lag report.
  *
@@ -5,7 +6,7 @@
  * opens a Library chat in the real panel, switches to Agent mode, picks the
  * live model, and sends the exact prompt through the composer. While the turn
  * runs it samples main-thread stalls (timer drift + rAF gaps), counts
- * Zotero.DB.queryAsync calls by statement, and records a Gecko profile.
+ * getTestPluginDb().queryAsync calls by statement, and records a Gecko profile.
  *
  * Acceptance (host-owned per-paper digests): the summaries part reports
  * digest 12 of 12, every paper row has a digest summary and a verified
@@ -155,12 +156,12 @@ function normalizeText(value: string): string {
     .trim();
 }
 
-/** Counts Zotero.DB.queryAsync calls and awaited time by statement head. */
+/** Counts getTestPluginDb().queryAsync calls and awaited time by statement head. */
 function startDbCounter() {
-  const original = Zotero.DB.queryAsync;
+  const original = getTestPluginDb().queryAsync;
   const byStatement: Record<string, { calls: number; awaitedMs: number }> = {};
   let total = 0;
-  Zotero.DB.queryAsync = async function (sql: string, ...rest: any[]) {
+  getTestPluginDb().queryAsync = async function (sql: string, ...rest: any[]) {
     const head = String(sql || "")
       .replace(/\s+/g, " ")
       .trim()
@@ -177,7 +178,7 @@ function startDbCounter() {
   };
   return {
     stop() {
-      Zotero.DB.queryAsync = original;
+      getTestPluginDb().queryAsync = original;
       const top = Object.entries(byStatement)
         .sort((a, b) => b[1].calls - a[1].calls)
         .slice(0, 15)
@@ -372,7 +373,7 @@ describe("live perf: agent library chat lag", function () {
         }
 
         // Run events as persisted.
-        const runs = await Zotero.DB.queryAsync(
+        const runs = await getTestPluginDb().queryAsync(
           "SELECT run_id, status, created_at, completed_at FROM llm_for_zotero_agent_runs WHERE conversation_key = ? ORDER BY created_at DESC LIMIT 1",
           [String(conversationKey)],
         );
@@ -400,7 +401,7 @@ describe("live perf: agent library chat lag", function () {
           turnError = null;
         }
         const eventRows = runId
-          ? await Zotero.DB.queryAsync(
+          ? await getTestPluginDb().queryAsync(
               "SELECT event_type, COUNT(*) AS n, SUM(LENGTH(payload_json)) AS bytes FROM llm_for_zotero_agent_run_events WHERE run_id = ? GROUP BY event_type ORDER BY n DESC",
               [runId],
             )
@@ -411,7 +412,7 @@ describe("live perf: agent library chat lag", function () {
           bytes: r.bytes,
         }));
         const toolCalls = runId
-          ? await Zotero.DB.queryAsync(
+          ? await getTestPluginDb().queryAsync(
               "SELECT seq, event_type, created_at, SUBSTR(payload_json, 1, 400) AS head FROM llm_for_zotero_agent_run_events WHERE run_id = ? AND event_type IN ('tool_call','tool_error','message_rollback','status') ORDER BY seq",
               [runId],
             )
@@ -420,7 +421,7 @@ describe("live perf: agent library chat lag", function () {
           ? await api.getTaskProgressSnapshot(conversationKey)
           : null;
         const digestWindowRows = runId
-          ? await Zotero.DB.queryAsync(
+          ? await getTestPluginDb().queryAsync(
               "SELECT MIN(created_at) AS first_at, MAX(created_at) AS last_at, COUNT(*) AS n FROM llm_for_zotero_agent_run_events WHERE run_id = ? AND event_type = 'paper_ledger_update' AND payload_json LIKE ?",
               [runId, '%"granularity":"digest"%'],
             )

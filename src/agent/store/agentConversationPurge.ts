@@ -1,3 +1,4 @@
+import { getZoteroDb } from "../../core/zoteroDb";
 import { deleteAgentEvidenceRowsInTransaction } from "../context/cacheManagement";
 import { deleteAgentCoverageRowsInTransaction } from "../context/coverageLedger";
 import {
@@ -34,9 +35,9 @@ export type AgentConversationPurgeDeps = {
   clearTaskProgress(conversationKey: number): void;
 };
 
+/** Resolve the private transaction used by agent deletion. */
 function getAgentDb(): AgentPurgeDb | null {
-  const db = (globalThis as { Zotero?: { DB?: { queryAsync?: unknown } } })
-    .Zotero?.DB;
+  const db = getZoteroDb();
   return typeof db?.queryAsync === "function" ? (db as AgentPurgeDb) : null;
 }
 

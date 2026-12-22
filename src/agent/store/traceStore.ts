@@ -1,3 +1,4 @@
+import { getPluginDb, getZoteroDb } from "../../core/zoteroDb";
 import { isEphemeralConversationKey } from "../../shared/conversationKeySpace";
 import { appLogger } from "../../core/logging";
 import {
@@ -33,6 +34,10 @@ import type {
 } from "../types";
 import { getMaintenanceQueryOptions } from "../../core/logging";
 import type { RunEventRow } from "./runEventWriter";
+import {
+  serializePersistedMedia,
+  restorePersistedMedia,
+} from "./persistedMedia";
 import {
   buildToolResultPreview,
   isTruncatedToolResultContent,
@@ -197,8 +202,8 @@ function scheduleAgentRunTraceExport(runId: string, delayMs = 250): void {
 
 /** Schema preparation is safe while other conversations are running. */
 export async function ensureAgentTraceSchema(): Promise<void> {
-  await Zotero.DB.executeTransaction(async () => {
-    await Zotero.DB.queryAsync(
+  await getPluginDb().executeTransaction(async () => {
+    await getPluginDb().queryAsync(
       `CREATE TABLE IF NOT EXISTS ${AGENT_RUNS_TABLE} (
         run_id TEXT PRIMARY KEY,
         conversation_key INTEGER NOT NULL,
@@ -210,7 +215,7 @@ export async function ensureAgentTraceSchema(): Promise<void> {
         final_text TEXT
       )`,
     );
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `CREATE TABLE IF NOT EXISTS ${AGENT_RUN_EVENTS_TABLE} (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         run_id TEXT NOT NULL,
@@ -220,7 +225,7 @@ export async function ensureAgentTraceSchema(): Promise<void> {
         created_at INTEGER NOT NULL
       )`,
     );
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `CREATE TABLE IF NOT EXISTS ${AGENT_TRACE_EXPORTS_TABLE} (
         run_id TEXT PRIMARY KEY,
         conversation_key INTEGER NOT NULL,
@@ -228,7 +233,7 @@ export async function ensureAgentTraceSchema(): Promise<void> {
         created_at INTEGER NOT NULL
       )`,
     );
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `CREATE TABLE IF NOT EXISTS ${AGENT_TRACE_FILE_CLEANUP_TABLE} (
         run_id TEXT PRIMARY KEY,
         conversation_key INTEGER NOT NULL,
@@ -236,7 +241,7 @@ export async function ensureAgentTraceSchema(): Promise<void> {
         created_at INTEGER NOT NULL
       )`,
     );
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `CREATE INDEX IF NOT EXISTS ${AGENT_RUN_EVENTS_INDEX}
        ON ${AGENT_RUN_EVENTS_TABLE} (run_id, seq, id)`,
     );
@@ -247,7 +252,7 @@ export async function ensureAgentTraceSchema(): Promise<void> {
 /** Startup recovery runs only before the new runtime is published. */
 export async function initAgentTraceStore(): Promise<void> {
   await ensureAgentTraceSchema();
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `UPDATE ${AGENT_RUNS_TABLE}
      SET status = ?, completed_at = ?, final_text = ?
      WHERE status = 'running'`,
@@ -266,17 +271,10 @@ async function runOrphanedAgentTraceExportSweep(): Promise<void> {
     runId?: unknown;
     exportPath?: unknown;
   }> = [];
-  const queryMaintenance = (
-    sql: string,
-    params?: unknown[],
-  ): Promise<unknown> =>
-    (
-      Zotero.DB.queryAsync as unknown as (
-        sql: string,
-        params?: unknown[],
-        options?: { debug?: boolean },
-      ) => Promise<unknown>
-    )(sql, params, getMaintenanceQueryOptions());
+  const db = getPluginDb() as unknown as import("../../core/zoteroDb").ZoteroDb;
+  /** Run trace maintenance without logging query parameters. */
+  const queryMaintenance = (sql: string, params?: unknown[]) =>
+    db.queryAsync(sql, params, getMaintenanceQueryOptions());
   try {
     manifestRows = (await queryMaintenance(
       `SELECT run_id AS runId FROM ${AGENT_TRACE_EXPORTS_TABLE}`,
@@ -393,7 +391,7 @@ export async function queueAgentTraceFileCleanupInTransaction(
   const key = Math.floor(Number(conversationKey));
   if (!Number.isFinite(key) || key <= 0) return;
   for (const runID of Array.from(new Set(runIDs)).filter(Boolean)) {
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `INSERT OR REPLACE INTO ${AGENT_TRACE_FILE_CLEANUP_TABLE}
         (run_id, conversation_key, export_path, created_at)
        VALUES (?, ?, ?, ?)`,
@@ -413,7 +411,7 @@ export async function createAgentRun(record: AgentRunRecord): Promise<void> {
     );
     if (!ledgerBeforeWrite || ledgerBeforeWrite.retiredAt) return;
   }
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `INSERT OR REPLACE INTO ${AGENT_RUNS_TABLE}
       (run_id, conversation_key, mode, model_name, status, created_at, completed_at, final_text)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -443,7 +441,7 @@ export async function createAgentRun(record: AgentRunRecord): Promise<void> {
       );
     })()
   ) {
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `DELETE FROM ${AGENT_RUNS_TABLE} WHERE run_id = ?`,
       [record.runId],
     );
@@ -452,7 +450,7 @@ export async function createAgentRun(record: AgentRunRecord): Promise<void> {
   }
   runConversationKeys.set(record.runId, record.conversationKey);
   if (!isAgentTraceExportEnabled()) return;
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `INSERT OR REPLACE INTO ${AGENT_TRACE_EXPORTS_TABLE}
       (run_id, conversation_key, export_path, created_at)
      VALUES (?, ?, ?, ?)`,
@@ -475,7 +473,7 @@ export async function finishAgentRun(
   if (conversationKey && isConversationKeyRetiredInMemory(conversationKey)) {
     return;
   }
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `UPDATE ${AGENT_RUNS_TABLE}
      SET status = ?,
          completed_at = ?,
@@ -522,7 +520,7 @@ function toAgentRunRecord(row: AgentRunRow | undefined): AgentRunRecord | null {
 export async function getLatestAgentRunForConversation(
   conversationKey: number,
 ): Promise<AgentRunRecord | null> {
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     `SELECT run_id AS runId,
             conversation_key AS conversationKey,
             mode,
@@ -562,7 +560,7 @@ export async function listAgentRunsForConversation(
     options.limit === undefined
       ? undefined
       : Math.max(1, Math.floor(options.limit));
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     limit === undefined
       ? `SELECT ${AGENT_RUN_COLUMNS}
      FROM ${AGENT_RUNS_TABLE}
@@ -612,26 +610,23 @@ function isRunRetired(runId: string): boolean {
   );
 }
 
-/**
- * Inserts one event row. `event` is compacted here unless the caller passes
- * it already compacted (`compacted`), as a batch does before its transaction.
- */
+/** Insert a prepared event without doing any attachment I/O in the SQL statement. */
 async function insertAgentRunEvent(
   runId: string,
   seq: number,
-  event: AgentEvent,
+  eventType: AgentEvent["type"],
   createdAt: number,
-  compacted = false,
+  payload: string,
 ): Promise<void> {
-  const persisted = compacted ? event : compactRunEventForPersistence(event);
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `INSERT INTO ${AGENT_RUN_EVENTS_TABLE}
       (run_id, seq, event_type, payload_json, created_at)
      VALUES (?, ?, ?, ?, ?)`,
-    [runId, seq, persisted.type, JSON.stringify(persisted), createdAt],
+    [runId, seq, eventType, payload, createdAt],
   );
 }
 
+/** Store a compact, file-backed event unless its conversation has been deleted. */
 export async function appendAgentRunEvent(
   runId: string,
   seq: number,
@@ -639,7 +634,11 @@ export async function appendAgentRunEvent(
   createdAt = Date.now(),
 ): Promise<void> {
   if (isRunRetired(runId)) return;
-  await insertAgentRunEvent(runId, seq, event, createdAt);
+  const payload = await serializePersistedMedia(
+    compactRunEventForPersistence(event),
+  );
+  if (isRunRetired(runId)) return;
+  await insertAgentRunEvent(runId, seq, event.type, createdAt, payload);
   scheduleAgentRunTraceExport(runId);
 }
 
@@ -654,13 +653,23 @@ export async function appendAgentRunEvents(
   rows: readonly RunEventRow[],
 ): Promise<void> {
   if (!rows.length || isRunRetired(runId)) return;
-  const compacted = rows.map((row) => ({
-    ...row,
-    event: compactRunEventForPersistence(row.event),
-  }));
-  await Zotero.DB.executeTransaction(async () => {
+  const compacted: (RunEventRow & { payload: string })[] = [];
+  for (const row of rows) {
+    const payload = await serializePersistedMedia(
+      compactRunEventForPersistence(row.event),
+    );
+    compacted.push({ ...row, payload });
+  }
+  if (isRunRetired(runId)) return;
+  await getPluginDb().executeTransaction(async () => {
     for (const row of compacted)
-      await insertAgentRunEvent(runId, row.seq, row.event, row.createdAt, true);
+      await insertAgentRunEvent(
+        runId,
+        row.seq,
+        row.event.type,
+        row.createdAt,
+        row.payload,
+      );
   });
   scheduleAgentRunTraceExport(runId);
 }
@@ -670,10 +679,10 @@ export async function saveAgentRunTraceSnapshot(
   record: AgentRunRecord,
   events: readonly AgentRunEventRecord[],
 ): Promise<void> {
-  await Zotero.DB.executeTransaction(async () => {
+  await getPluginDb().executeTransaction(async () => {
     await createAgentRun(record);
     if (!runConversationKeys.has(record.runId)) return;
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `DELETE FROM ${AGENT_RUN_EVENTS_TABLE} WHERE run_id = ?`,
       [record.runId],
     );
@@ -688,23 +697,20 @@ export async function saveAgentRunTraceSnapshot(
   });
 }
 
+/** Serialize the event's media before looking up the next sequence number. */
 export async function appendAgentRunEventAfterLatest(
   runId: string,
   event: AgentEvent,
 ): Promise<AgentRunEventRecord> {
-  const rows = (await Zotero.DB.queryAsync(
+  const payload = await serializePersistedMedia(event);
+  const rows = (await getPluginDb().queryAsync(
     `SELECT COALESCE(MAX(seq), 0) AS maxSeq
      FROM ${AGENT_RUN_EVENTS_TABLE} WHERE run_id = ?`,
     [runId],
   )) as Array<{ maxSeq?: unknown }> | undefined;
   const seq = Math.max(0, Number(rows?.[0]?.maxSeq || 0)) + 1;
   const createdAt = Date.now();
-  await Zotero.DB.queryAsync(
-    `INSERT INTO ${AGENT_RUN_EVENTS_TABLE}
-      (run_id, seq, event_type, payload_json, created_at)
-     VALUES (?, ?, ?, ?, ?)`,
-    [runId, seq, event.type, JSON.stringify(event), createdAt],
-  );
+  await insertAgentRunEvent(runId, seq, event.type, createdAt, payload);
   scheduleAgentRunTraceExport(runId);
   return { runId, seq, eventType: event.type, payload: event, createdAt };
 }
@@ -720,7 +726,7 @@ export async function listAgentRunEvents(
 ): Promise<AgentRunEventRecord[]> {
   const eventTypes = [...new Set(options.eventTypes || [])];
   if (options.eventTypes && !eventTypes.length) return [];
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     `SELECT run_id AS runId,
             seq,
             event_type AS eventType,
@@ -752,7 +758,10 @@ export async function listAgentRunEvents(
     if (!Number.isFinite(seq) || !Number.isFinite(createdAt)) continue;
     let payload: AgentEvent | null = null;
     try {
-      payload = JSON.parse(String(row.payloadJson || "")) as AgentEvent;
+      payload = (await restorePersistedMedia(
+        JSON.parse(String(row.payloadJson || "")),
+        row.payloadJson,
+      )) as AgentEvent;
     } catch (_error) {
       payload = null;
     }
@@ -799,7 +808,7 @@ export async function listAgentRunEventsForRuns(
   // Bounded IN lists keep each statement well under SQLite's variable cap.
   for (let start = 0; start < ids.length; start += 200) {
     const chunk = ids.slice(start, start + 200);
-    const rows = (await Zotero.DB.queryAsync(
+    const rows = (await getPluginDb().queryAsync(
       `SELECT run_id AS runId,
               seq,
               payload_json AS payloadJson,
@@ -824,7 +833,10 @@ export async function listAgentRunEventsForRuns(
       if (!Number.isFinite(seq) || !Number.isFinite(createdAt)) continue;
       let payload: AgentEvent | null = null;
       try {
-        payload = JSON.parse(String(row.payloadJson || "")) as AgentEvent;
+        payload = (await restorePersistedMedia(
+          JSON.parse(String(row.payloadJson || "")),
+          row.payloadJson,
+        )) as AgentEvent;
       } catch (_error) {
         payload = null;
       }
@@ -845,7 +857,7 @@ export async function listAgentRunEventsForRuns(
 export async function getAgentRunRecord(
   runId: string,
 ): Promise<AgentRunRecord | null> {
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     `SELECT run_id AS runId,
             conversation_key AS conversationKey,
             mode,
@@ -879,37 +891,41 @@ export async function clearAgentTraceState(
 ): Promise<string[]> {
   const normalizedKey = Math.floor(Number(conversationKey));
   if (!Number.isFinite(normalizedKey) || normalizedKey <= 0) return [];
-  if (typeof Zotero?.DB?.executeTransaction !== "function") return [];
-  const rows = (await Zotero.DB.queryAsync(
+  if (typeof getZoteroDb()?.executeTransaction !== "function") return [];
+  const rows = (await getPluginDb().queryAsync(
     `SELECT run_id AS runId
      FROM ${AGENT_RUNS_TABLE}
      WHERE conversation_key = ?`,
     [normalizedKey],
   )) as Array<{ runId?: unknown }> | undefined;
-  const exportRows = (await Zotero.DB.queryAsync(
-    `SELECT run_id AS runId
+  const exportRows = (await getPluginDb()
+    .queryAsync(
+      `SELECT run_id AS runId
      FROM ${AGENT_TRACE_EXPORTS_TABLE}
      WHERE conversation_key = ?`,
-    [normalizedKey],
-  ).catch((error: unknown) => {
-    if (/no such table|no table/i.test(String(error))) return [];
-    throw error;
-  })) as Array<{ runId?: unknown }> | undefined;
+      [normalizedKey],
+    )
+    .catch((error: unknown) => {
+      if (/no such table|no table/i.test(String(error))) return [];
+      throw error;
+    })) as Array<{ runId?: unknown }> | undefined;
   const runIds = (rows || [])
     .map((row) => (typeof row.runId === "string" ? row.runId.trim() : ""))
     .filter(Boolean);
   const exportRunIDs = (exportRows || [])
     .map((row) => (typeof row.runId === "string" ? row.runId.trim() : ""))
     .filter(Boolean);
-  const cleanupRows = (await Zotero.DB.queryAsync(
-    `SELECT run_id AS runId
+  const cleanupRows = (await getPluginDb()
+    .queryAsync(
+      `SELECT run_id AS runId
      FROM ${AGENT_TRACE_FILE_CLEANUP_TABLE}
      WHERE conversation_key = ?`,
-    [normalizedKey],
-  ).catch((error: unknown) => {
-    if (/no such table|no table/i.test(String(error))) return [];
-    throw error;
-  })) as Array<{ runId?: unknown }> | undefined;
+      [normalizedKey],
+    )
+    .catch((error: unknown) => {
+      if (/no such table|no table/i.test(String(error))) return [];
+      throw error;
+    })) as Array<{ runId?: unknown }> | undefined;
   const queuedRunIDs = (cleanupRows || [])
     .map((row) => (typeof row.runId === "string" ? row.runId.trim() : ""))
     .filter(Boolean);
@@ -934,16 +950,18 @@ export async function clearQueuedAgentTraceRuns(
 ): Promise<string[]> {
   const normalizedKey = Math.floor(Number(conversationKey));
   if (!Number.isFinite(normalizedKey) || normalizedKey <= 0) return [];
-  if (typeof Zotero?.DB?.executeTransaction !== "function") return [];
-  const cleanupRows = (await Zotero.DB.queryAsync(
-    `SELECT run_id AS runId
+  if (typeof getZoteroDb()?.executeTransaction !== "function") return [];
+  const cleanupRows = (await getPluginDb()
+    .queryAsync(
+      `SELECT run_id AS runId
      FROM ${AGENT_TRACE_FILE_CLEANUP_TABLE}
      WHERE conversation_key = ?`,
-    [normalizedKey],
-  ).catch((error: unknown) => {
-    if (/no such table|no table/i.test(String(error))) return [];
-    throw error;
-  })) as Array<{ runId?: unknown }> | undefined;
+      [normalizedKey],
+    )
+    .catch((error: unknown) => {
+      if (/no such table|no table/i.test(String(error))) return [];
+      throw error;
+    })) as Array<{ runId?: unknown }> | undefined;
   const queuedRunIDs = (cleanupRows || [])
     .map((row) => (typeof row.runId === "string" ? row.runId.trim() : ""))
     .filter(Boolean);
@@ -966,14 +984,14 @@ async function removeAgentTraceRuns(
   runIds: readonly string[],
   cleanupRunIDs: readonly string[],
 ): Promise<string[]> {
-  await Zotero.DB.executeTransaction(async () => {
+  await getPluginDb().executeTransaction(async () => {
     if (runIds.length) {
       const placeholders = runIds.map(() => "?").join(", ");
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `DELETE FROM ${AGENT_RUN_EVENTS_TABLE} WHERE run_id IN (${placeholders})`,
         runIds,
       );
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `DELETE FROM ${AGENT_RUNS_TABLE} WHERE run_id IN (${placeholders})`,
         runIds,
       );
@@ -1002,11 +1020,11 @@ async function removeAgentTraceRuns(
       continue;
     }
     try {
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `DELETE FROM ${AGENT_TRACE_EXPORTS_TABLE} WHERE run_id = ?`,
         [runId],
       );
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `DELETE FROM ${AGENT_TRACE_FILE_CLEANUP_TABLE} WHERE run_id = ?`,
         [runId],
       );

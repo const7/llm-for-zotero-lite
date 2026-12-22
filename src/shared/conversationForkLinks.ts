@@ -1,5 +1,3 @@
-declare const Zotero: any;
-
 import { isEphemeralConversationKey } from "./conversationKeySpace";
 import type { ConversationSystem } from "./types";
 import {
@@ -8,7 +6,7 @@ import {
 } from "./conversationKeyLedger";
 import { isConversationSystem } from "../core/conversations/conversationSystems";
 import { positiveIntOrZero, trimmedStringOrUndefined } from "../core/values";
-import { isAlreadyExistingColumnError } from "../core/zoteroDb";
+import { getPluginDb, isAlreadyExistingColumnError } from "../core/zoteroDb";
 
 export type ConversationForkScopeKind = "global" | "paper";
 
@@ -150,14 +148,14 @@ function rowToForkLink(row: Record<string, unknown> | undefined | null) {
 }
 
 export async function initConversationForkLinksStore(): Promise<void> {
-  const currentDb = Zotero.DB;
+  const currentDb = getPluginDb();
   if (initPromise && initializedDbRef === currentDb) {
     await initPromise;
     return;
   }
   initializedDbRef = currentDb;
-  initPromise = Zotero.DB.executeTransaction(async () => {
-    await Zotero.DB.queryAsync(
+  initPromise = getPluginDb().executeTransaction(async () => {
+    await getPluginDb().queryAsync(
       `CREATE TABLE IF NOT EXISTS ${CONVERSATION_FORK_LINKS_TABLE} (
         target_conversation_key INTEGER PRIMARY KEY,
         target_instance_id TEXT,
@@ -181,7 +179,7 @@ export async function initConversationForkLinksStore(): Promise<void> {
       "source_instance_id TEXT",
     ]) {
       try {
-        await Zotero.DB.queryAsync(
+        await getPluginDb().queryAsync(
           `ALTER TABLE ${CONVERSATION_FORK_LINKS_TABLE} ADD COLUMN ${definition}`,
         );
       } catch (error) {
@@ -189,7 +187,7 @@ export async function initConversationForkLinksStore(): Promise<void> {
         // Existing installations already have the column.
       }
     }
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `CREATE INDEX IF NOT EXISTS ${CONVERSATION_FORK_LINKS_SOURCE_INDEX}
        ON ${CONVERSATION_FORK_LINKS_TABLE}
          (source_system, source_conversation_key)`,
@@ -251,7 +249,7 @@ export async function recordConversationForkLink(
         );
       }
     }
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `INSERT OR REPLACE INTO ${CONVERSATION_FORK_LINKS_TABLE}
       (target_conversation_key,
        target_instance_id,
@@ -288,8 +286,8 @@ export async function recordConversationForkLink(
       ],
     );
   };
-  if (typeof Zotero.DB.executeTransaction === "function") {
-    await Zotero.DB.executeTransaction(write);
+  if (typeof getPluginDb().executeTransaction === "function") {
+    await getPluginDb().executeTransaction(write);
   } else {
     await write();
   }
@@ -302,7 +300,7 @@ export async function getConversationForkLink(
   const normalizedKey = positiveIntOrZero(targetConversationKey);
   if (!normalizedKey) return null;
   await initConversationForkLinksStore();
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     `SELECT target_conversation_key AS targetConversationKey,
             target_instance_id AS targetInstanceID,
             target_conversation_id AS targetConversationID,
@@ -332,7 +330,7 @@ export async function deleteConversationForkLink(
   const normalizedKey = positiveIntOrZero(targetConversationKey);
   if (!normalizedKey) return;
   await initConversationForkLinksStore();
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `DELETE FROM ${CONVERSATION_FORK_LINKS_TABLE}
      WHERE target_conversation_key = ?`,
     [normalizedKey],
@@ -359,7 +357,7 @@ export async function deleteConversationForkLinksForInstanceInTransaction(params
   const sourceKeyClause = conversationID
     ? "(source_conversation_id = ? OR (source_conversation_id IS NULL AND source_system = ? AND source_conversation_key = ?))"
     : "(source_system = ? AND source_conversation_key = ?)";
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `DELETE FROM ${CONVERSATION_FORK_LINKS_TABLE}
      WHERE ${targetKeyClause}
         OR ${sourceKeyClause}`,

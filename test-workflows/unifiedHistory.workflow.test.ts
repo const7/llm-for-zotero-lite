@@ -1,3 +1,5 @@
+import "./hostSurfaceBootstrap";
+import { getTestPluginDb } from "./helpers/pluginDatabase";
 import { assert } from "chai";
 import type {
   WorkflowTestApi,
@@ -440,7 +442,7 @@ describe("workflow: unified history across Agent, Codex and Claude", function ()
     ]);
     // Only this disposable chat's index row comes from another profile.
     // Its numeric key, library and registered conversation are still valid.
-    await Zotero.DB.queryAsync(
+    await getTestPluginDb().queryAsync(
       `UPDATE llm_for_zotero_conversation_search_index
        SET conversation_id = ?
        WHERE system = 'upstream' AND legacy_conversation_key = ?`,
@@ -561,12 +563,13 @@ describe("workflow: unified history across Agent, Codex and Claude", function ()
       });
       await api.openStandaloneForItem(paper.parentItemId);
       await api.clickStandaloneTab("open");
-      const doc = ((Zotero as any).LLMForZoteroLite.data.standaloneWindow as Window)
-        .document;
+      const doc = (
+        (Zotero as any).LLMForZoteroLite.data.standaloneWindow as Window
+      ).document;
 
       // The user clicks the paper tab and straight back to the library tab.
       // Only the paper tab's reads are slow, so its list arrives last.
-      const db = Zotero.DB as unknown as {
+      const db = getTestPluginDb() as unknown as {
         queryAsync: (...args: unknown[]) => Promise<unknown>;
       };
       const queryAsync = db.queryAsync;
@@ -769,13 +772,13 @@ describe("workflow: unified history across Agent, Codex and Claude", function ()
       kind: "global",
       userText: "unified-old-library-chat",
     });
-    await Zotero.DB.queryAsync(
+    await getTestPluginDb().queryAsync(
       `UPDATE llm_for_zotero_paper_conversations
           SET last_activity_at = ?, created_at = ?
         WHERE conversation_key = ?`,
       [YEAR_AGO, YEAR_AGO, oldPaperChat.conversationKey],
     );
-    await Zotero.DB.queryAsync(
+    await getTestPluginDb().queryAsync(
       `UPDATE llm_for_zotero_global_conversations
           SET last_activity_at = ?, created_at = ?
         WHERE conversation_key = ?`,

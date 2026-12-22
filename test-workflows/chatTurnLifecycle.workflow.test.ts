@@ -1,3 +1,5 @@
+import "./hostSurfaceBootstrap";
+import { getTestPluginDb } from "./helpers/pluginDatabase";
 import { assert } from "chai";
 import { saveAgentRunTraceSnapshot } from "../src/agent/store/traceStore";
 import type { AgentRunEventRecord } from "../src/agent/types";
@@ -1456,7 +1458,7 @@ describe("workflow: plain-chat turn lifecycle (send and retry)", function () {
     failures: number,
     run: (arm: () => void) => Promise<void>,
   ): Promise<number> => {
-    const db = Zotero.DB;
+    const db = getTestPluginDb();
     const originalQuery = db.queryAsync;
     let remaining = 0;
     let thrown = 0;
@@ -1478,7 +1480,7 @@ describe("workflow: plain-chat turn lifecycle (send and retry)", function () {
         thrown += 1;
         return Promise.reject(new Error("workflow store write failed"));
       }
-      return originalQuery.call(this, sql, ...rest);
+      return (originalQuery as any).call(this, sql, ...rest);
     };
     try {
       await run(() => {

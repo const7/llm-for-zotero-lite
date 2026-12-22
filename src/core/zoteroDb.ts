@@ -1,8 +1,7 @@
-/**
- * Access to Zotero's own SQLite database, where the plugin keeps its tables.
- */
+/** Storage for the plugin's own tables. The host database is never a fallback. */
+let connection: _ZoteroTypes.DB | null = null;
 
-/** The parts of `Zotero.DB` the plugin uses. */
+/** The SQL operations used by shared stores. */
 export type ZoteroDb = {
   queryAsync: (
     sql: string,
@@ -12,11 +11,34 @@ export type ZoteroDb = {
   executeTransaction: <T>(task: () => Promise<T>) => Promise<T>;
 };
 
-/** Zotero's database, or null where there is none (outside Zotero). */
+/**
+ * Bind the verified private connection for this plugin instance.
+ * Only the lifecycle owner and isolated test harnesses install a connection.
+ */
+export function setPluginDatabase(db: _ZoteroTypes.DB | null): void {
+  if (
+    db &&
+    db ===
+      (globalThis as typeof globalThis & { Zotero?: { DB?: unknown } }).Zotero
+        ?.DB
+  ) {
+    throw new Error("Cannot use Zotero's library database for plugin storage");
+  }
+  if (db && connection && db !== connection) {
+    throw new Error("Private storage is already open");
+  }
+  connection = db;
+}
+
+/** Return this instance's private connection or stop before running any SQL. */
+export function getPluginDb(): _ZoteroTypes.DB {
+  if (!connection) throw new Error("Private plugin database is not open");
+  return connection;
+}
+
+/** Upstream's optional store API, backed only by the private connection. */
 export function getZoteroDb(): ZoteroDb | null {
-  const db = (globalThis as { Zotero?: { DB?: { queryAsync?: unknown } } })
-    .Zotero?.DB;
-  return typeof db?.queryAsync === "function" ? (db as ZoteroDb) : null;
+  return connection as unknown as ZoteroDb | null;
 }
 
 /** Whether the database has a table of this name. */

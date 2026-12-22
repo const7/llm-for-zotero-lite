@@ -8,6 +8,7 @@ import {
 } from "../src/agent/store/transcriptStore";
 import { getPendingRequestId } from "../src/modules/contextPanel/state";
 import { snapshot, onlyChanges } from "./native";
+import { getPluginDb } from "../src/core/zoteroDb";
 
 declare const Zotero: any;
 
@@ -43,10 +44,11 @@ export async function deliveryJourney(ctx: JourneyContext) {
   );
   const trace = await getAgentRunTrace(turn.result.runId);
   assertExact(trace.run?.status, "completed", "Durable run status");
-  const rows = await Zotero.DB.queryAsync(
-    "SELECT text FROM llm_for_zotero_chat_messages WHERE conversation_key = ? AND role = 'assistant' AND agent_run_id = ?",
-    [item.id, turn.result.runId],
-  );
+  const rows =
+    (await getPluginDb().queryAsync(
+      "SELECT text FROM llm_for_zotero_chat_messages WHERE conversation_key = ? AND role = 'assistant' AND agent_run_id = ?",
+      [item.id, turn.result.runId],
+    )) || [];
   assertExact(
     rows.map((row: any) => String(row.text)),
     [turn.result.text],
@@ -89,7 +91,8 @@ export async function deliveryJourney(ctx: JourneyContext) {
     "The inspected UI shows the tested conversation",
   );
   assertExact(ui.statusText, "Ready", "The delivered outcome is ready");
-  const doc = Zotero.LLMForZoteroLite.data.standaloneWindow.document as Document;
+  const doc = Zotero.LLMForZoteroLite.data.standaloneWindow
+    .document as Document;
   const panel = doc.querySelector(".llm-standalone-content #llm-main")!;
   const summaries = [
     ...panel.querySelectorAll(".llm-agent-activity-summary"),

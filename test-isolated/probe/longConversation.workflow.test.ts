@@ -1,3 +1,4 @@
+import { getTestPluginDb } from "../../test-workflows/helpers/pluginDatabase";
 // Real-Zotero check for "keep every message": a chat of 450 messages in each
 // runtime, saved through the save path a finished turn uses. Until
 // 2026-12-05 that path deleted all but the newest 200. Checks what is stored,
@@ -98,11 +99,11 @@ describe("probe: a long conversation keeps every message", function () {
     while (fixtures.length) await api.cleanupFixture(fixtures.pop()!);
     while (blobHashes.length) {
       const hash = blobHashes.pop();
-      await Zotero.DB.queryAsync(
+      await getTestPluginDb().queryAsync(
         "DELETE FROM llm_for_zotero_attachment_refs WHERE blob_hash = ?",
         [hash],
       );
-      await Zotero.DB.queryAsync(
+      await getTestPluginDb().queryAsync(
         "DELETE FROM llm_for_zotero_attachment_blobs WHERE hash = ?",
         [hash],
       );
@@ -162,7 +163,7 @@ describe("probe: a long conversation keeps every message", function () {
       seeded.push(chat);
 
       // Only a file the plugin knows can be recorded as in use.
-      await Zotero.DB.queryAsync(
+      await getTestPluginDb().queryAsync(
         `CREATE TABLE IF NOT EXISTS llm_for_zotero_attachment_blobs (
            hash TEXT PRIMARY KEY,
            path TEXT NOT NULL UNIQUE,
@@ -170,7 +171,7 @@ describe("probe: a long conversation keeps every message", function () {
            created_at INTEGER NOT NULL
          )`,
       );
-      await Zotero.DB.queryAsync(
+      await getTestPluginDb().queryAsync(
         `INSERT OR REPLACE INTO llm_for_zotero_attachment_blobs
            (hash, path, size_bytes, created_at) VALUES (?, ?, 1, ?)`,
         [hash, `/long-conversation-probe/${hash}`, Date.now()],
@@ -187,7 +188,7 @@ describe("probe: a long conversation keeps every message", function () {
       });
       const saveMs = Date.now() - saveStart;
 
-      const refs = await Zotero.DB.queryAsync(
+      const refs = await getTestPluginDb().queryAsync(
         `SELECT blob_hash AS hash FROM llm_for_zotero_attachment_refs
          WHERE owner_type = 'conversation' AND owner_id = ?`,
         [chat.conversationKey],
@@ -209,7 +210,7 @@ describe("probe: a long conversation keeps every message", function () {
       // The first read is held back once so the loading line can be seen.
       let firstScrollTask: ReturnType<WorkflowTestApi["scrollPanelChatToTop"]>;
       if (system === "upstream") {
-        const db = Zotero.DB;
+        const db = getTestPluginDb();
         const originalQuery = db.queryAsync;
         db.queryAsync = async function (
           this: unknown,
@@ -219,7 +220,7 @@ describe("probe: a long conversation keeps every message", function () {
           if (/< \(\?, \?, \?\)/.test(String(sql))) {
             await new Promise((resolve) => setTimeout(resolve, 2500));
           }
-          return originalQuery.call(this, sql, ...rest);
+          return (originalQuery as any).call(this, sql, ...rest);
         };
         try {
           firstScrollTask = api.scrollPanelChatToTop(panel.panelId);

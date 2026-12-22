@@ -1,3 +1,4 @@
+import { getTestPluginDb } from "./helpers/pluginDatabase";
 import "./hostSurfaceBootstrap";
 import { assert } from "chai";
 import type {
@@ -287,7 +288,7 @@ describe("workflow: note embeds survive AI note edits", function () {
     if (annotation && Zotero.Items.get(annotation.id))
       await annotation.eraseTx().catch(() => undefined);
     for (const key of conversationKeys)
-      await Zotero.DB.executeTransaction(() =>
+      await getTestPluginDb().executeTransaction(() =>
         clearPlanDocumentConversationRowsInTransaction(key),
       );
     if (fixture) await api.cleanupFixture(fixture);
@@ -645,7 +646,7 @@ describe("workflow: note embeds survive AI note edits", function () {
       createdAt: now,
     };
     conversationKeys.push(parent.id);
-    await Zotero.DB.executeTransaction(() =>
+    await getTestPluginDb().executeTransaction(() =>
       savePlanDocumentInTransaction({
         document,
         outbox: {

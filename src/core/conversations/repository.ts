@@ -318,16 +318,22 @@ export type ForkConversationResult = {
 
 export { RECENT_MESSAGE_WINDOW };
 
-/** What attachment bookkeeping needs to know about a stored attachment. */
 /** The files one message names (loadMessageFiles). */
 export type StoredMessageFiles = {
+  screenshotImages: Array<
+    string | { hash?: string; contentHash?: string; storedPath?: string }
+  >;
   attachments: StoredMessageAttachment[];
+  modelAttachments: StoredMessageAttachment[];
   generatedImages: GeneratedChatImage[];
 };
 
+/** What attachment bookkeeping needs to know about a stored attachment. */
 export type StoredMessageAttachment = {
   category?: string;
   contentHash?: string;
+  textBlobHash?: string;
+  imageBlobHash?: string;
   storedPath?: string;
 };
 
@@ -1578,6 +1584,7 @@ export const conversationRepository = {
     if (!conversationKey) return [];
     const rows = await storeFor(target.system).loadFilesJson(conversationKey);
     // An unreadable list names no file; the message loader drops it too.
+    /** Parse the object arrays used by attachment and image columns. */
     const list = <T>(json: string | undefined): T[] => {
       if (!json) return [];
       try {
@@ -1592,8 +1599,30 @@ export const conversationRepository = {
         return [];
       }
     };
+    /** Keep both legacy URLs and new references from screenshot JSON. */
+    const screenshotList = (
+      json: string | undefined,
+    ): StoredMessageFiles["screenshotImages"] => {
+      if (!json) return [];
+      try {
+        const parsed = JSON.parse(json) as unknown;
+        return Array.isArray(parsed)
+          ? parsed.filter(
+              (
+                entry,
+              ): entry is StoredMessageFiles["screenshotImages"][number] =>
+                typeof entry === "string" ||
+                (Boolean(entry) && typeof entry === "object"),
+            )
+          : [];
+      } catch {
+        return [];
+      }
+    };
     return rows.map((row) => ({
+      screenshotImages: screenshotList(row.screenshotImagesJson),
       attachments: list<StoredMessageAttachment>(row.attachmentsJson),
+      modelAttachments: list<StoredMessageAttachment>(row.modelAttachmentsJson),
       generatedImages: list<GeneratedChatImage>(row.generatedImagesJson),
     }));
   },

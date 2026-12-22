@@ -1,3 +1,5 @@
+import "./hostSurfaceBootstrap";
+import { getTestPluginDb } from "./helpers/pluginDatabase";
 import { assert } from "chai";
 import type {
   WorkflowTestApi,
@@ -329,7 +331,7 @@ describe("workflow: html preview, move buttons, and the Miscellaneous tab", func
       { role: "user", text: "misc-past-question" },
       { role: "assistant", text: "misc-past-answer" },
     ]);
-    await Zotero.DB.queryAsync(
+    await getTestPluginDb().queryAsync(
       `UPDATE llm_for_zotero_paper_conversations
           SET user_turn_count = 1, title = ?, last_activity_at = ?
         WHERE conversation_key = ?`,
@@ -582,7 +584,7 @@ describe("workflow: html preview, move buttons, and the Miscellaneous tab", func
       { role: "user", text: "misc-past-question" },
       { role: "assistant", text: "misc-past-answer" },
     ]);
-    await Zotero.DB.queryAsync(
+    await getTestPluginDb().queryAsync(
       `UPDATE llm_for_zotero_paper_conversations
           SET user_turn_count = 1, title = ?, last_activity_at = ?
         WHERE conversation_key = ?`,
@@ -953,7 +955,7 @@ describe("workflow: html preview, move buttons, and the Miscellaneous tab", func
     ]);
     const oldKey = Number(old.conversationKey);
     const YEAR_MS = 365 * 24 * 60 * 60 * 1000;
-    await Zotero.DB.queryAsync(
+    await getTestPluginDb().queryAsync(
       `UPDATE llm_for_zotero_paper_conversations
           SET user_turn_count = 1, title = ?, last_activity_at = ?
         WHERE conversation_key = ?`,

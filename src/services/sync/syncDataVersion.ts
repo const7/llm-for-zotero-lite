@@ -1,3 +1,4 @@
+import { getPluginDb } from "../../core/zoteroDb";
 /**
  * Which version of the synced data this plugin reads and writes in full.
  *
@@ -38,21 +39,21 @@ let notedFor: number | null = null;
 export async function noteSyncDataVersion(): Promise<void> {
   const running = runningSyncDataVersion.value;
   if (notedFor === running) return;
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `CREATE TABLE IF NOT EXISTS ${SYNC_META_TABLE} (
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
     )`,
   );
   const stored = Number(
-    await Zotero.DB.valueQueryAsync(
+    await getPluginDb().valueQueryAsync(
       `SELECT value FROM ${SYNC_META_TABLE} WHERE key = ?`,
       [HIGHEST_KEY],
     ),
   );
   const recorded = Number.isInteger(stored) && stored > 0 ? stored : 0;
   if (running > recorded) {
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `INSERT OR REPLACE INTO ${SYNC_META_TABLE} (key, value) VALUES (?, ?)`,
       [HIGHEST_KEY, String(running)],
     );

@@ -1,3 +1,5 @@
+import "./hostSurfaceBootstrap";
+import { getTestPluginDb } from "./helpers/pluginDatabase";
 import { assert } from "chai";
 import {
   getModelEntryById,
@@ -1471,7 +1473,7 @@ describe("workflow: torn-off chat windows keep their own paper", function () {
       paperItemId: a.parentItemId,
       userText: "Torn W25 paper question",
     });
-    await Zotero.DB.queryAsync(
+    await getTestPluginDb().queryAsync(
       "UPDATE llm_for_zotero_paper_conversations SET title = ? WHERE conversation_key = ?",
       ["Torn W25 paper title", paperChat.conversationKey],
     );
@@ -1480,7 +1482,7 @@ describe("workflow: torn-off chat windows keep their own paper", function () {
       kind: "global",
       userText: "Torn W25 library question",
     });
-    await Zotero.DB.queryAsync(
+    await getTestPluginDb().queryAsync(
       "UPDATE llm_for_zotero_global_conversations SET title = ? WHERE conversation_key = ?",
       ["Torn W25 library title", library.conversationKey],
     );
@@ -2614,7 +2616,7 @@ describe("workflow: torn-off chat windows keep their own paper", function () {
       kind: "global",
       userText: "Torn W32 library question",
     });
-    await Zotero.DB.queryAsync(
+    await getTestPluginDb().queryAsync(
       "UPDATE llm_for_zotero_global_conversations SET title = ? WHERE conversation_key = ?",
       ["Torn W32 library title", libraryChat.conversationKey],
     );
@@ -3156,7 +3158,7 @@ describe("workflow: torn-off chat windows keep their own paper", function () {
 
   /** Every stored Agent-runtime chat, library and paper chats. */
   async function storedChatKeys(): Promise<number[]> {
-    const rows = (await Zotero.DB.queryAsync(
+    const rows = (await getTestPluginDb().queryAsync(
       `SELECT conversation_key AS conversationKey
        FROM llm_for_zotero_global_conversations
        UNION ALL

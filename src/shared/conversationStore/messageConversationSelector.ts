@@ -1,11 +1,10 @@
+import { getPluginDb } from "../../core/zoteroDb";
 import type {
   ConversationRegistryRow,
   PaperContextJsonColumns,
 } from "../conversationRegistry";
 import { getRegisteredConversationScope } from "../conversationRegistry";
 import { repairRecoverableMessageConversationIDs } from "../conversationMessageIdentityRepair";
-
-declare const Zotero: any;
 
 /**
  * How a conversation's message rows are selected.
@@ -93,7 +92,7 @@ export async function resolveRepairingMessageConversationSelector(
   let selector = await resolveMessageConversationSelector(conversationKey);
   if (!selector.registered?.conversationID) return selector;
   const repair = await repairRecoverableMessageConversationIDs({
-    queryAsync: Zotero.DB.queryAsync.bind(Zotero.DB),
+    queryAsync: getPluginDb().queryAsync.bind(getPluginDb()),
     tableName: config.messagesTable,
     registered: selector.registered,
     getPaperContextRows: config.getPaperContextRows,

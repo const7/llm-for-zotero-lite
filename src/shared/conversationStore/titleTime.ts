@@ -1,3 +1,4 @@
+import { getPluginDb } from "../../core/zoteroDb";
 /**
  * When a chat's title was set (`title_at` on the catalog row), so sync can
  * tell which of two titles is the later one (chatSection.ts `ta`).
@@ -8,8 +9,6 @@
  *   chat's creation time, so any rename, on any computer, is later.
  * - A title written by sync keeps the time it travelled with.
  */
-
-declare const Zotero: any;
 
 export const TITLE_AT_COLUMN = "title_at";
 export const TITLE_AT_DEFINITION = "title_at INTEGER";
@@ -39,7 +38,7 @@ export async function loadTitleAt(
   catalogTable: string,
   conversationKey: number,
 ): Promise<number> {
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     `SELECT title_at AS titleAt FROM ${catalogTable}
      WHERE conversation_key = ?`,
     [conversationKey],

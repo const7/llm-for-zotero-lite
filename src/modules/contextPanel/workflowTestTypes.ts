@@ -1322,6 +1322,8 @@ export type WorkflowTestDocumentContextRequest = {
 };
 
 export type WorkflowTestApi = {
+  /** Return the private SQL connection for isolated workflow bundles. */
+  getPluginDb: () => _ZoteroTypes.DB;
   /**
    * The plugin's own Antigravity storage (a test bundle cannot import it: its
    * dependency graph reaches modules only the plugin build can load).

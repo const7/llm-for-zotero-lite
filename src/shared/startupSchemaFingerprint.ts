@@ -3,7 +3,7 @@ import {
   CONVERSATION_SCHEMA_MIGRATIONS_TABLE,
   markConversationSchemaMigrationApplied,
 } from "./conversationSchemaMigrations";
-import { getZoteroDb } from "../core/zoteroDb";
+import { getPluginDb, getZoteroDb } from "../core/zoteroDb";
 
 /**
  * Startup schema passes and the Zotero transaction queue.
@@ -124,11 +124,11 @@ export async function runConversationStoreStartupSchema(params: {
     )
   ) {
     await params.body({
-      atomically: (task) => Zotero.DB.executeTransaction(task),
+      atomically: (task) => getPluginDb().executeTransaction(task),
     });
     return;
   }
-  await Zotero.DB.executeTransaction(async () => {
+  await getPluginDb().executeTransaction(async () => {
     await params.body({ atomically: (task) => task() });
     await markConversationSchemaMigrationApplied(
       startupSchemaFingerprintID(params.storeID),

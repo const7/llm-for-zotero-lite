@@ -1,3 +1,4 @@
+import { getTestPluginDb } from "../../test-workflows/helpers/pluginDatabase";
 /**
  * Live: each conversation system titles a new chat by itself.
  *
@@ -47,7 +48,7 @@ const HAND_TITLE = "My own name for this chat";
 /** The catalog row's own title: "" while it only shows the first question. */
 async function storedTitle(system: LiveSystem, key: number): Promise<string> {
   for (const table of CATALOG_TABLES[system]) {
-    const title = await Zotero.DB.valueQueryAsync(
+    const title = await getTestPluginDb().valueQueryAsync(
       `SELECT title FROM ${table} WHERE conversation_key = ?`,
       [key],
     );

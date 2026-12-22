@@ -3,7 +3,6 @@
 // the property states the rule the example broke and tries it on random input.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -623,9 +622,7 @@ test("a batch's item signature is the same for any order and different for diffe
   );
 });
 
-// e0306fca again: the separator was a raw NUL byte in the source file, which
-// made search tools skip the whole file. One more was found this way in
-// src/utils/markdown.ts on 2026-12-05.
+/** Visit current source files, including newly added and untracked files. */
 function walkSourceFiles(root: string, relDir: string, out: string[]): void {
   const absDir = join(root, relDir);
   for (const entry of readdirSync(absDir, { withFileTypes: true })) {
@@ -641,24 +638,9 @@ function walkSourceFiles(root: string, relDir: string, out: string[]): void {
 }
 
 test("no source file contains a raw control byte", () => {
-  let files: string[];
-  try {
-    files = execFileSync("git", ["ls-files", "src", "addon"], {
-      cwd: repoRoot,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    })
-      .split("\n")
-      .filter((file) =>
-        /\.(ts|tsx|js|mjs|cjs|css|json|md|ftl|xhtml|html)$/.test(file),
-      );
-  } catch {
-    // Sandboxed git worktrees whose .git pointer targets a host directory
-    // fall back to walking src/ and addon/ directly.
-    files = [];
-    walkSourceFiles(repoRoot, "src", files);
-    walkSourceFiles(repoRoot, "addon", files);
-  }
+  const files: string[] = [];
+  walkSourceFiles(repoRoot, "src", files);
+  walkSourceFiles(repoRoot, "addon", files);
   const bad: string[] = [];
   for (const file of files) {
     const bytes = readFileSync(join(repoRoot, file));

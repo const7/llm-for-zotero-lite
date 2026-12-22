@@ -1,3 +1,4 @@
+import { getTestPluginDb } from "../../test-workflows/helpers/pluginDatabase";
 /**
  * Live: each runtime shows a paper's figure inline in its answer.
  *
@@ -90,7 +91,7 @@ async function createFigurePaper(system: System) {
 
 async function figureEvents(runId: string) {
   if (!runId) return { figureIds: [] as string[], toolNames: [] as string[] };
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getTestPluginDb().queryAsync(
     "SELECT payload_json AS payload FROM llm_for_zotero_agent_run_events WHERE run_id = ? ORDER BY seq",
     [runId],
   )) as any[];
@@ -196,7 +197,7 @@ describe("live: answer figures in every runtime", function () {
             const key = Number(
               (await api.getDiagnostics(panel.panelId)).conversationKey,
             );
-            const rows = (await Zotero.DB.queryAsync(
+            const rows = (await getTestPluginDb().queryAsync(
               `SELECT text, agent_run_id AS runId FROM ${MESSAGES[system]} WHERE conversation_key = ? AND role = 'assistant' ORDER BY timestamp DESC, id DESC LIMIT 1`,
               [key],
             )) as any[];
@@ -332,7 +333,7 @@ describe("live: plain chat asked to show a figure", function () {
           const key = Number(
             (await api.getDiagnostics(panel.panelId)).conversationKey,
           );
-          const rows = (await Zotero.DB.queryAsync(
+          const rows = (await getTestPluginDb().queryAsync(
             `SELECT text, run_mode AS runMode FROM ${MESSAGES.upstream} WHERE conversation_key = ? AND role = 'assistant' ORDER BY timestamp DESC, id DESC LIMIT 1`,
             [key],
           )) as any[];

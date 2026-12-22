@@ -1,3 +1,4 @@
+import { getTestPluginDb } from "../../test-workflows/helpers/pluginDatabase";
 /**
  * Live R3: Claude Code and Codex read an attached past chat, and
  * past_chat_read refuses a chat that was not attached.
@@ -102,7 +103,7 @@ async function readPastChatEvents(
   conversationKey: number,
 ): Promise<Array<{ type: string; text: string }>> {
   try {
-    const rows = (await Zotero.DB.queryAsync(
+    const rows = (await getTestPluginDb().queryAsync(
       `SELECT e.event_type AS type, e.payload_json AS payload
          FROM llm_for_zotero_agent_run_events e
          JOIN llm_for_zotero_agent_runs r ON r.run_id = e.run_id

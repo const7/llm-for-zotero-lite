@@ -1,4 +1,5 @@
 import "./hostSurfaceBootstrap";
+import { getTestPluginDb } from "./helpers/pluginDatabase";
 import { assert } from "chai";
 import { ZoteroGateway } from "../src/agent/services/zoteroGateway";
 import { ActionContractService } from "../src/agent/contracts/actionContract";
@@ -632,9 +633,11 @@ describe("workflow: checkpointed bulk edits", function () {
     const [action] = await journalFor(ids[0]);
     assert.lengthOf(action.steps, 1);
     assert.equal(
-      await Zotero.DB.valueQueryAsync(
-        `SELECT COUNT(*) FROM ${JOURNAL_PAYLOADS_TABLE} WHERE action_id = ? AND kind = 'frozen_operations'`,
-        [action.actionId],
+      Number(
+        await getTestPluginDb().valueQueryAsync(
+          `SELECT COUNT(*) FROM ${JOURNAL_PAYLOADS_TABLE} WHERE action_id = ? AND kind = 'frozen_operations'`,
+          [action.actionId],
+        ),
       ),
       0,
     );
@@ -653,7 +656,7 @@ describe("workflow: checkpointed bulk edits", function () {
     );
     assert.isTrue(result.ok);
     const [action] = await journalFor(key);
-    await Zotero.DB.queryAsync(
+    await getTestPluginDb().queryAsync(
       `UPDATE ${JOURNAL_ACTIONS_TABLE} SET status = 'partially_applied' WHERE action_id = ?`,
       [action.actionId],
     );

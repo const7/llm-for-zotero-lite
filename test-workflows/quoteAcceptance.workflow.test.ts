@@ -1,3 +1,5 @@
+import "./hostSurfaceBootstrap";
+import { getTestPluginDb } from "./helpers/pluginDatabase";
 import { assert } from "chai";
 import type { WorkflowTestApi } from "../src/modules/contextPanel/workflowTestTypes";
 import { collectReaderSelectionDocuments } from "../src/services/pdf/readerSelection";
@@ -132,7 +134,7 @@ describe("workflow: quote acceptance from unique passage evidence", function () 
           .conversationKey!;
         // The seed helper stores plain turns. Restore the durable paper context
         // of a historical user turn directly in the native fixture database.
-        await Zotero.DB.queryAsync(
+        await getTestPluginDb().queryAsync(
           "UPDATE llm_for_zotero_chat_messages SET paper_contexts_json = ?, full_text_paper_contexts_json = ? WHERE conversation_key = ? AND role = 'user'",
           [
             JSON.stringify([context]),
@@ -141,7 +143,7 @@ describe("workflow: quote acceptance from unique passage evidence", function () 
           ],
         );
         const readStoredText = async () =>
-          Zotero.DB.columnQueryAsync<string>(
+          getTestPluginDb().columnQueryAsync<string>(
             "SELECT text FROM llm_for_zotero_chat_messages WHERE conversation_key = ? AND role = 'assistant' ORDER BY id",
             [conversationKey],
           );
@@ -327,14 +329,15 @@ describe("workflow: quote acceptance from unique passage evidence", function () 
       ]);
       const conversationKey = (await api.getStandaloneDiagnostics())
         .conversationKey!;
-      await Zotero.DB.queryAsync(
+      await getTestPluginDb().queryAsync(
         "UPDATE llm_for_zotero_chat_messages SET paper_contexts_json = ?, full_text_paper_contexts_json = ? WHERE conversation_key = ? AND role = 'user'",
         [JSON.stringify([context]), JSON.stringify([context]), conversationKey],
       );
 
       await api.reset();
       await api.openStandaloneForItem(item.id);
-      const win = (Zotero as any).LLMForZoteroLite.data.standaloneWindow as Window;
+      const win = (Zotero as any).LLMForZoteroLite.data
+        .standaloneWindow as Window;
       const settledCard = () =>
         (
           Array.from(

@@ -1,3 +1,8 @@
+import {
+  openPrivateStorage,
+  closePrivateStorage,
+  markPrivateStorageReady,
+} from "./utils/privateStorage";
 import { appLogger } from "./core/logging";
 import {
   createStartupLifecycle,
@@ -666,6 +671,20 @@ async function runStartupSequence(): Promise<void> {
   );
   if (startupLifecycle.isStopped()) return;
 
+  try {
+    await measureStartupPhase("Lite storage", openPrivateStorage);
+  } catch (error) {
+    if (!startupLifecycle.isStopped()) {
+      Zotero.alert(
+        Zotero.getMainWindow(),
+        "LLM for Zotero Lite",
+        String(error),
+      );
+    }
+    throw error;
+  }
+  if (startupLifecycle.isStopped()) return;
+
   zoteroChangeDispatcher.registerNativeObserver();
   stopLibraryBriefingWatcher = startLibraryBriefingWatcher();
   stopConversationAutoTitle = startConversationAutoTitle();
@@ -695,6 +714,8 @@ async function runStartupSequence(): Promise<void> {
     await cleanUpStoppedStartup();
     return;
   }
+
+  if (conversationStoreReadiness.storeReady.upstream) markPrivateStorageReady();
 
   await measureStartupPhase("paper conversation restore selections", () =>
     initializePaperRestoreSelections(conversationStoreReadiness),
@@ -884,10 +905,12 @@ async function runShutdownStep(
   }
 }
 
+/** Stop all store users and release the private connection on disable or upgrade. */
 async function onShutdown(reason: PluginLifecycleReason = {}): Promise<void> {
   try {
     await shutdownPlugin(reason);
   } finally {
+    await runShutdownStep("Lite storage", closePrivateStorage);
     // Always retire this object, even after a failed step. src/index.ts
     // reuses an object it finds alive, so the next load would run these old
     // hooks. Delete the global only while it is still this object.

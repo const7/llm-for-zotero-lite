@@ -1,3 +1,4 @@
+import { getTestPluginDb } from "../../test-workflows/helpers/pluginDatabase";
 /**
  * Live timing of single-paper QA on each external runtime.
  *
@@ -110,13 +111,13 @@ function describeEvent(type: string, payload: any): string {
 }
 
 async function runEventsSince(startedAt: number) {
-  const runs = (await Zotero.DB.queryAsync(
+  const runs = (await getTestPluginDb().queryAsync(
     "SELECT run_id AS runId, created_at AS createdAt, completed_at AS completedAt, status FROM llm_for_zotero_agent_runs WHERE created_at >= ? ORDER BY created_at",
     [startedAt - 1000],
   )) as any[];
   const out = [];
   for (const run of runs || []) {
-    const rows = (await Zotero.DB.queryAsync(
+    const rows = (await getTestPluginDb().queryAsync(
       "SELECT seq, event_type AS type, payload_json AS payload, created_at AS createdAt FROM llm_for_zotero_agent_run_events WHERE run_id = ? ORDER BY seq, id",
       [run.runId],
     )) as any[];

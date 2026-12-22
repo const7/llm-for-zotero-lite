@@ -1,4 +1,4 @@
-declare const Zotero: any;
+import { getPluginDb } from "../../core/zoteroDb";
 
 import type { ConversationSystem } from "../types";
 import {
@@ -208,85 +208,90 @@ export async function deleteConversationLocalRows(
   // The agent purge also marks the conversation's runs as deleted, outside
   // the database; a failed transaction must undo that mark with its rows.
   let agentPurge: ConversationAgentPurge | undefined;
-  await Zotero.DB.executeTransaction(async () => {
-    if (deletionIdentity?.instanceID) {
-      const witnessRows = (await Zotero.DB.queryAsync(
-        `SELECT 1 AS present
+  await getPluginDb()
+    .executeTransaction(async () => {
+      if (deletionIdentity?.instanceID) {
+        const witnessRows = (await getPluginDb().queryAsync(
+          `SELECT 1 AS present
          FROM ${catalogTable}
          WHERE conversation_key = ?
            ${catalogIdentityClause}
          LIMIT 1`,
-        [normalizedKey, ...catalogIdentityParams],
-      )) as Array<{ present?: unknown }> | undefined;
-      if (!witnessRows?.length) {
-        throw new Error(
-          `Refused to delete ${store.storeLabel} conversation ${normalizedKey}: catalog identity changed`,
-        );
+          [normalizedKey, ...catalogIdentityParams],
+        )) as Array<{ present?: unknown }> | undefined;
+        if (!witnessRows?.length) {
+          throw new Error(
+            `Refused to delete ${store.storeLabel} conversation ${normalizedKey}: catalog identity changed`,
+          );
+        }
       }
-    }
-    await Zotero.DB.queryAsync(
-      `DELETE FROM ${store.messagesTable}
+      await getPluginDb().queryAsync(
+        `DELETE FROM ${store.messagesTable}
        WHERE ${selector.whereSql}
          ${messageIdentityClause}
          ${deletionIdentity?.conversationID ? "AND conversation_id = ?" : ""}`,
-      deletionIdentity?.conversationID
-        ? [
-            ...selector.params,
-            ...messageIdentityParams,
-            deletionIdentity.conversationID,
-          ]
-        : [...selector.params, ...messageIdentityParams],
-    );
-    agentPurge =
-      await store.clearAgentConversationRowsInTransaction(normalizedKey);
-    await clearOwnerAttachmentRefsInTransaction("conversation", normalizedKey);
-    // A deleted conversation leaves no usage rows behind: the local usage
-    // ledger is scoped to conversations the user can still see.
-    await deleteUsageEventsForConversationInTransaction(normalizedKey);
-    await deleteMessageRemovalsInTransaction(normalizedKey);
-    await Zotero.DB.queryAsync(
-      `DELETE FROM ${catalogTable}
+        deletionIdentity?.conversationID
+          ? [
+              ...selector.params,
+              ...messageIdentityParams,
+              deletionIdentity.conversationID,
+            ]
+          : [...selector.params, ...messageIdentityParams],
+      );
+      agentPurge =
+        await store.clearAgentConversationRowsInTransaction(normalizedKey);
+      await clearOwnerAttachmentRefsInTransaction(
+        "conversation",
+        normalizedKey,
+      );
+      // A deleted conversation leaves no usage rows behind: the local usage
+      // ledger is scoped to conversations the user can still see.
+      await deleteUsageEventsForConversationInTransaction(normalizedKey);
+      await deleteMessageRemovalsInTransaction(normalizedKey);
+      await getPluginDb().queryAsync(
+        `DELETE FROM ${catalogTable}
        WHERE conversation_key = ?
          ${catalogIdentityClause}`,
-      [normalizedKey, ...catalogIdentityParams],
-    );
-    await deleteConversationForkLinksForInstanceInTransaction({
-      conversationKey: normalizedKey,
-      conversationID: deletionIdentity?.conversationID,
-      system: store.system,
-    });
-    if (deletionIdentity?.instanceID) {
-      await deleteRegisteredConversationScopeInTransaction(
-        deletionIdentity.instanceID,
-        normalizedKey,
-        deletionIdentity.conversationID,
-        store.system,
+        [normalizedKey, ...catalogIdentityParams],
       );
-    }
-    if (deletionIdentity?.instanceID) {
-      await persistConversationInstanceTombstoneInTransaction({
+      await deleteConversationForkLinksForInstanceInTransaction({
         conversationKey: normalizedKey,
-        instanceID: deletionIdentity.instanceID,
-        conversationID: deletionIdentity.conversationID,
+        conversationID: deletionIdentity?.conversationID,
+        system: store.system,
       });
-    }
-    await deleteConversationSearchIndexRowInTransaction({
-      system: store.system,
-      conversationKey: normalizedKey,
+      if (deletionIdentity?.instanceID) {
+        await deleteRegisteredConversationScopeInTransaction(
+          deletionIdentity.instanceID,
+          normalizedKey,
+          deletionIdentity.conversationID,
+          store.system,
+        );
+      }
+      if (deletionIdentity?.instanceID) {
+        await persistConversationInstanceTombstoneInTransaction({
+          conversationKey: normalizedKey,
+          instanceID: deletionIdentity.instanceID,
+          conversationID: deletionIdentity.conversationID,
+        });
+      }
+      await deleteConversationSearchIndexRowInTransaction({
+        system: store.system,
+        conversationKey: normalizedKey,
+      });
+      if (ledgerAvailable && deletionIdentity?.instanceID) {
+        await retireConversationKeyInTransaction({
+          conversationKey: normalizedKey,
+          instanceID: deletionIdentity.instanceID,
+        });
+      }
+      await deletionIdentity?.onBeforeCommit?.();
+      await deletionIdentity?.onCommit?.();
+      await deleteChatRevisionInTransaction(normalizedKey);
+    })
+    .catch((error: unknown) => {
+      agentPurge?.rollback();
+      throw error;
     });
-    if (ledgerAvailable && deletionIdentity?.instanceID) {
-      await retireConversationKeyInTransaction({
-        conversationKey: normalizedKey,
-        instanceID: deletionIdentity.instanceID,
-      });
-    }
-    await deletionIdentity?.onBeforeCommit?.();
-    await deletionIdentity?.onCommit?.();
-    await deleteChatRevisionInTransaction(normalizedKey);
-  }).catch((error: unknown) => {
-    agentPurge?.rollback();
-    throw error;
-  });
   if (deletionIdentity?.instanceID) {
     rememberConversationKeyRetired(normalizedKey);
   }
@@ -376,7 +381,7 @@ export async function deleteConversationTurnMessages(
     normalizedAssistantMessageID,
     normalizedAssistantTimestamp,
   );
-  await Zotero.DB.executeTransaction(async () => {
+  await getPluginDb().executeTransaction(async () => {
     const links = onBeforeCommit
       ? await readTurnRowLinks(messagesTable, [userRow, assistantRow])
       : { agentRunIds: [], documentIds: [] };
@@ -391,13 +396,13 @@ export async function deleteConversationTurnMessages(
       });
     }
     if (normalizedUserMessageID > 0) {
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `DELETE FROM ${messagesTable}
          WHERE id = ? AND ${selector.whereSql} AND role = 'user'`,
         [normalizedUserMessageID, ...selector.params],
       );
     } else {
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `DELETE FROM ${messagesTable}
          WHERE id = (
            SELECT id
@@ -412,13 +417,13 @@ export async function deleteConversationTurnMessages(
       );
     }
     if (normalizedAssistantMessageID > 0) {
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `DELETE FROM ${messagesTable}
          WHERE id = ? AND ${selector.whereSql} AND role = 'assistant'`,
         [normalizedAssistantMessageID, ...selector.params],
       );
     } else {
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `DELETE FROM ${messagesTable}
          WHERE id = (
            SELECT id
@@ -470,7 +475,7 @@ async function readTurnRowLinks(
       | Array<{ agentRunId?: unknown; documentId?: unknown }>
       | undefined;
     try {
-      found = (await Zotero.DB.queryAsync(
+      found = (await getPluginDb().queryAsync(
         `SELECT agent_run_id AS agentRunId, document_id AS documentId
          FROM ${messagesTable}
          WHERE ${row.sql}`,
@@ -502,7 +507,7 @@ async function documentIdsNoRowNames(
 ): Promise<string[]> {
   const unnamed: string[] = [];
   for (const documentId of documentIds) {
-    const rows = (await Zotero.DB.queryAsync(
+    const rows = (await getPluginDb().queryAsync(
       `SELECT id FROM ${messagesTable}
        WHERE ${selector.whereSql} AND document_id = ?
        LIMIT 1`,

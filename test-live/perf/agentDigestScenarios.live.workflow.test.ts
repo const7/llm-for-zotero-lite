@@ -1,3 +1,4 @@
+import { getTestPluginDb } from "../../test-workflows/helpers/pluginDatabase";
 /**
  * Live acceptance of instruction-driven per-paper digests and agent-owned
  * selection (plan 2026-10-02, section 6).
@@ -600,7 +601,7 @@ async function digestRecordsOf(
   let rows: any[] = [];
   try {
     rows =
-      (await Zotero.DB.queryAsync(
+      (await getTestPluginDb().queryAsync(
         "SELECT content_json AS contentJson FROM llm_for_zotero_agent_tool_result_handles WHERE conversation_key = ? AND tool_name = ? ORDER BY created_at",
         [conversationKey, PAPER_DIGEST_HANDLE_TOOL],
       )) || [];
@@ -634,7 +635,7 @@ async function settledRun(
 ): Promise<{ runId: string; status: string } | null> {
   const deadline = Date.now() + 60_000;
   for (;;) {
-    const rows = await Zotero.DB.queryAsync(
+    const rows = await getTestPluginDb().queryAsync(
       "SELECT run_id, status FROM llm_for_zotero_agent_runs WHERE conversation_key = ? ORDER BY created_at DESC LIMIT 1",
       [conversationKey],
     );
@@ -647,7 +648,9 @@ async function settledRun(
 }
 
 async function runEvents(runId: string): Promise<AgentRunEventRecord[]> {
-  const trace = (await Zotero.LLMForZoteroLite.api.agent.getRunTrace(runId)) as {
+  const trace = (await Zotero.LLMForZoteroLite.api.agent.getRunTrace(
+    runId,
+  )) as {
     events?: AgentRunEventRecord[];
   } | null;
   return trace?.events || [];
@@ -1854,7 +1857,7 @@ describe("live: instruction-driven digest scenarios", function () {
       while (watching) {
         await Zotero.Promise.delay(APPROVAL_POLL_MS);
         if (!watching) break;
-        const rows = (await Zotero.DB.queryAsync(
+        const rows = (await getTestPluginDb().queryAsync(
           "SELECT e.payload_json AS payload FROM llm_for_zotero_agent_run_events e JOIN llm_for_zotero_agent_runs r ON r.run_id = e.run_id WHERE r.conversation_key = ? AND r.created_at >= ? AND e.event_type = 'confirmation_required'",
           [String(conversationKey), startedAt],
         )) as Array<{ payload: string }> | undefined;

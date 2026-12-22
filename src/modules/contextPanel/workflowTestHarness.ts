@@ -4,6 +4,7 @@ import {
   setEffortStop,
 } from "./workflowEffortSlider";
 import { getSelectedTextWithinBubble } from "./textUtils";
+import { getPluginDb } from "../../core/zoteroDb";
 import {
   clearStandaloneSelection,
   forgetPersistedLibrarySelections,
@@ -1193,7 +1194,7 @@ async function countWorkflowRows(
   whereSql: string,
   params: unknown[],
 ): Promise<number> {
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     `SELECT COUNT(*) AS n FROM ${tableName} WHERE ${whereSql}`,
     params,
   )) as Array<{ n?: unknown }>;
@@ -1212,7 +1213,7 @@ async function setWorkflowProviderSession(
   const table = WORKFLOW_CONVERSATION_PERSISTENCE_TABLES[system].catalogs[0];
   const normalizedSessionID = String(providerSessionId || "").trim();
   if (!normalizedSessionID) throw new Error("Provider session ID is required");
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `UPDATE ${table}
      SET provider_session_id = ?
      WHERE conversation_key = ?`,
@@ -1647,7 +1648,7 @@ async function exerciseBackgroundAgentPublication(input: {
     timestamp: timestamp + 1,
     documentId: prepared.documentId,
   });
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     "SELECT conversation_key AS conversationKey, text FROM llm_for_zotero_chat_messages WHERE document_id = ?",
     [prepared.documentId],
   )) as Array<{ conversationKey: number; text: string }>;
@@ -3460,14 +3461,14 @@ async function readChatTurnLifecycle(
   assertWorkflowTestEnabled();
   const table = WORKFLOW_CONVERSATION_PERSISTENCE_TABLES.upstream.messages;
   const columns = (
-    ((await Zotero.DB.queryAsync(`PRAGMA table_info(${table})`)) as
+    ((await getPluginDb().queryAsync(`PRAGMA table_info(${table})`)) as
       | Array<{ name?: unknown }>
       | undefined) || []
   )
     .map((column) => String(column.name || ""))
     .filter(Boolean);
   const rows =
-    ((await Zotero.DB.queryAsync(
+    ((await getPluginDb().queryAsync(
       `SELECT ${columns.join(", ")} FROM ${table}
        WHERE conversation_key = ?
        ORDER BY id ASC`,
@@ -12658,7 +12659,7 @@ async function getPendingDeletionState(): Promise<WorkflowTestPendingDeletionSta
   const keys = Array.from(
     pendingDeletionStore.getPendingConversationKeys().values(),
   );
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     `SELECT COUNT(*) AS n FROM ${PENDING_DELETIONS_TABLE}`,
   )) as Array<{ n: number }>;
   return {
@@ -13013,6 +13014,7 @@ export function installWorkflowTestHarness(targetAddon: {
 }): void {
   if (__env__ !== "test" && __env__ !== "development") return;
   targetAddon.api.workflowTest = {
+    getPluginDb,
     antigravityStorage: {
       async init() {
         const { initAntigravityStore } =
@@ -14092,11 +14094,13 @@ export function installWorkflowTestHarness(targetAddon: {
       if (!keys.length) return;
       const { CONVERSATION_CLEANUP_JOBS_TABLE } =
         await import("../../core/conversations/conversationCleanupJobs");
-      await Zotero.DB.queryAsync(
-        `DELETE FROM ${CONVERSATION_CLEANUP_JOBS_TABLE}
+      await getPluginDb()
+        .queryAsync(
+          `DELETE FROM ${CONVERSATION_CLEANUP_JOBS_TABLE}
          WHERE conversation_key IN (${keys.map(() => "?").join(", ")})`,
-        keys,
-      ).catch(() => undefined);
+          keys,
+        )
+        .catch(() => undefined);
     },
     runCleanupJobsNowForTests: async (conversationKey) => {
       assertWorkflowTestEnabled();
@@ -14109,7 +14113,7 @@ export function installWorkflowTestHarness(targetAddon: {
         import("../../core/conversations/conversationCleanupJobs"),
         import("./conversationDeletion"),
       ]);
-      await Zotero.DB.queryAsync(
+      await getPluginDb().queryAsync(
         `UPDATE ${CONVERSATION_CLEANUP_JOBS_TABLE} SET next_attempt_at = 0
          WHERE conversation_key = ?`,
         [conversationKey],

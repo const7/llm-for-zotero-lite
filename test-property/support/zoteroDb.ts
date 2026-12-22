@@ -1,9 +1,10 @@
-// A stand-in for Zotero.DB backed by an in-memory SQLite database, so storage
+// A stand-in for the plugin database backed by in-memory SQLite, so storage
 // code can run under Node with real SQL. It mirrors the two behaviours the
 // plugin relies on: a transaction inside a transaction joins the outer one,
 // and separate transactions run one after another.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { DatabaseSync } from "node:sqlite";
+import { setPluginDatabase } from "../../src/core/zoteroDb";
 
 export type PropertyTestDb = {
   queryAsync: (sql: string, params?: unknown[]) => Promise<unknown[]>;
@@ -105,13 +106,16 @@ const heldTimerWindow = {
   },
 };
 
-/** Puts a fresh database on `globalThis.Zotero.DB` and returns it. */
+/** Install separate host and plugin databases for an isolated test. */
 export function installPropertyTestZotero(
   options: PropertyTestDbOptions = {},
 ): PropertyTestDb {
   const db = createPropertyTestDb(options);
+  const hostDb = createPropertyTestDb();
+  setPluginDatabase(null);
   (globalThis as { Zotero?: unknown }).Zotero = {
-    DB: db,
+    DB: hostDb,
+    DataDirectory: { dir: "/property-test/data" },
     getMainWindow: () => heldTimerWindow,
     Profile: { dir: "/property-test/profile" },
     debug: () => undefined,
@@ -122,5 +126,13 @@ export function installPropertyTestZotero(
       clear: () => undefined,
     },
   };
-  return db;
+  setPluginDatabase(db as unknown as _ZoteroTypes.DB);
+  return {
+    ...db,
+    close() {
+      setPluginDatabase(null);
+      db.close();
+      hostDb.close();
+    },
+  };
 }

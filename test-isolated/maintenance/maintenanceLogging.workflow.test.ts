@@ -1,7 +1,9 @@
+import { getTestPluginDb } from "../../test-workflows/helpers/pluginDatabase";
 import { assert } from "chai";
 import { appLogger } from "../../src/core/logging";
 import { getNextConversationCleanupJobDueAt } from "../../src/core/conversations/conversationCleanupJobs";
 import { logConversationStoreWarning } from "../../src/shared/conversationStore/diagnostics";
+import { setPluginDatabase } from "../../src/core/zoteroDb";
 
 declare const Zotero: any;
 declare const IOUtils: any;
@@ -33,11 +35,21 @@ function assertDisposableProfile(): void {
 describe("workflow: idle maintenance", function () {
   this.timeout(30_000);
 
+  /** Bind the test bundle's store modules to the running private database. */
+  before(function () {
+    setPluginDatabase(getTestPluginDb());
+  });
+
+  /** Drop the test bundle's borrowed database reference. */
+  after(function () {
+    setPluginDatabase(null);
+  });
+
   it("performs no recurring five-second database or trace-directory sweep", async function () {
     assertDisposableProfile();
     await wait(STARTUP_SETTLE_MS);
 
-    const originalQueryAsync = Zotero.DB.queryAsync;
+    const originalQueryAsync = getTestPluginDb().queryAsync;
     const originalGetChildren = IOUtils.getChildren;
     const maintenanceSql: string[] = [];
     const traceDirectoryListings: string[] = [];
@@ -47,9 +59,12 @@ describe("workflow: idle maintenance", function () {
       "issue470-maintenance-report.json",
     );
 
-    Zotero.DB.queryAsync = async function (sql: string, ...args: unknown[]) {
+    getTestPluginDb().queryAsync = async function (
+      sql: string,
+      ...args: unknown[]
+    ) {
       if (isMaintenanceQuery(String(sql))) maintenanceSql.push(String(sql));
-      return originalQueryAsync.call(this, sql, ...args);
+      return (originalQueryAsync as any).call(this, sql, ...args);
     };
     IOUtils.getChildren = async function (path: string, ...args: unknown[]) {
       if (/(?:^|[\\/])trace-debug[\\/]?$/u.test(String(path))) {
@@ -61,7 +76,7 @@ describe("workflow: idle maintenance", function () {
     try {
       await wait(OBSERVATION_MS);
     } finally {
-      Zotero.DB.queryAsync = originalQueryAsync;
+      getTestPluginDb().queryAsync = originalQueryAsync;
       IOUtils.getChildren = originalGetChildren;
       const report = {
         scenario: "issue-470-idle-maintenance",

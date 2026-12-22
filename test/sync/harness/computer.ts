@@ -40,12 +40,15 @@ type Init = {
 };
 
 const init = workerData as Init;
-installZoteroStandIn(init);
+const pluginDB = installZoteroStandIn(init);
 
 const PREFIX = "extensions.zotero.llmforzoterolite.";
 setPref(`${PREFIX}syncComputerName`, init.name);
 
 // Plugin modules load only after the stand-in is in place.
+const { setPluginDatabase, getPluginDb } =
+  await import("../../../src/core/zoteroDb");
+setPluginDatabase(pluginDB as never);
 const { setAppLogSink } = await import("../../../src/core/logging");
 setAppLogSink((level, args) => {
   logs.push({
@@ -117,6 +120,21 @@ setFileFetcher(
 const actions = await import("./userActions");
 
 const commands: Record<string, (args: any) => Promise<unknown>> = {
+  /** Report schema placement without reading any private message content. */
+  async storageBoundary() {
+    const sql =
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'llm_for_zotero_%' ORDER BY name";
+    const hostRows = (await Zotero.DB.queryAsync(sql)) as Array<{
+      name: string;
+    }>;
+    const pluginRows = (await getPluginDb().queryAsync(sql)) as Array<{
+      name: string;
+    }>;
+    return {
+      host: hostRows.map((row) => row.name),
+      plugin: pluginRows.map((row) => row.name),
+    };
+  },
   async setClock({ at }: { at: number }) {
     setClock(at);
   },
@@ -163,6 +181,11 @@ const commands: Record<string, (args: any) => Promise<unknown>> = {
   sendPicture: (args) => actions.sendPicture(args),
   sendGeneratedImage: (args) => actions.sendGeneratedImage(args),
   sendOldUpload: (args) => actions.sendOldUpload(args),
+  sendZoteroAttachment: (args) => actions.sendZoteroAttachment(args),
+  /** Report file references without touching the file or network. */
+  async portableFileReferences(data) {
+    return chatSectionModule.chatSyncSection.fileReferences(data);
+  },
   sendFigureAnswer: (args) => actions.sendFigureAnswer(args),
   figureRecipes: () => actions.figureRecipes(),
   addPdf: (args) => actions.addPdf(args),
@@ -444,7 +467,7 @@ const commands: Record<string, (args: any) => Promise<unknown>> = {
   },
   /** The columns of the chat stores' message and chat tables, by table. */
   async chatTableColumns() {
-    const tables = ((await Zotero.DB.columnQueryAsync(
+    const tables = ((await getPluginDb().columnQueryAsync(
       `SELECT name FROM sqlite_master WHERE type = 'table'
        AND (name LIKE 'llm\\_for\\_zotero\\_%messages' ESCAPE '\\'
          OR name LIKE 'llm\\_for\\_zotero\\_%conversations' ESCAPE '\\')
@@ -452,7 +475,7 @@ const commands: Record<string, (args: any) => Promise<unknown>> = {
     )) || []) as string[];
     const columns: Record<string, string[]> = {};
     for (const table of tables) {
-      const rows = ((await Zotero.DB.queryAsync(
+      const rows = ((await getPluginDb().queryAsync(
         `PRAGMA table_info(${table})`,
       )) || []) as Array<{ name: string }>;
       columns[table] = rows.map((row) => row.name).sort();

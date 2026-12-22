@@ -1,4 +1,4 @@
-declare const Zotero: any;
+import { getPluginDb } from "../../core/zoteroDb";
 
 import type { ConversationSystem } from "../../shared/types";
 import type { PaperContextJsonColumns } from "../../shared/conversationRegistry";
@@ -61,7 +61,7 @@ export async function repairRecoverableStoreCatalogMessageConversationIDs(
     return { checked: 0, repaired: 0, refused: 0 };
   }
   return await repairRecoverableCatalogMessageConversationIDs({
-    queryAsync: Zotero.DB.queryAsync.bind(Zotero.DB),
+    queryAsync: getPluginDb().queryAsync.bind(getPluginDb()),
     catalogTable: config.catalogTable,
     messageTable: config.messagesTable,
     system: config.system,
@@ -86,7 +86,7 @@ export async function repairRecoverableStoreCatalogMessageConversationIDs(
 export async function backfillStoreCatalogConversationIDs(
   config: ConversationStoreIdentityConfig,
 ): Promise<void> {
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     `SELECT conversation_key AS conversationKey,
             library_id AS libraryID,
             kind AS kind,
@@ -115,14 +115,14 @@ export async function backfillStoreCatalogConversationIDs(
       libraryID,
       paperItemID,
     });
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `UPDATE ${config.catalogTable}
        SET conversation_id = ?
        WHERE conversation_key = ?
          AND (conversation_id IS NULL OR TRIM(conversation_id) = '')`,
       [conversationID, conversationKey],
     );
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `UPDATE ${config.messagesTable}
        SET conversation_id = ?
        WHERE conversation_key = ?
@@ -140,7 +140,7 @@ export async function backfillStoreCatalogConversationIDs(
 export async function backfillStoreCatalogConversationInstanceIDs(
   catalogTable: string,
 ): Promise<void> {
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `UPDATE ${catalogTable}
      SET conversation_instance_id = (
        SELECT r.instance_id
@@ -160,7 +160,7 @@ export async function backfillStoreCatalogConversationInstanceIDs(
            AND TRIM(r.instance_id) <> ''
        )`,
   );
-  const rows = (await Zotero.DB.queryAsync(
+  const rows = (await getPluginDb().queryAsync(
     `SELECT conversation_key AS conversationKey
      FROM ${catalogTable}
      WHERE conversation_instance_id IS NULL
@@ -171,7 +171,7 @@ export async function backfillStoreCatalogConversationInstanceIDs(
       Number(row.conversationKey),
     );
     if (!conversationKey) continue;
-    await Zotero.DB.queryAsync(
+    await getPluginDb().queryAsync(
       `UPDATE ${catalogTable}
        SET conversation_instance_id = ?
        WHERE conversation_key = ?
@@ -192,7 +192,7 @@ export async function backfillStoreCatalogConversationTimestamps(
   >,
 ): Promise<void> {
   const now = Date.now();
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `UPDATE ${config.catalogTable}
      SET created_at = COALESCE(
        created_at,
@@ -204,7 +204,7 @@ export async function backfillStoreCatalogConversationTimestamps(
      WHERE created_at IS NULL`,
     [now],
   );
-  await Zotero.DB.queryAsync(
+  await getPluginDb().queryAsync(
     `UPDATE ${config.catalogTable}
      SET updated_at = COALESCE(
        updated_at,
