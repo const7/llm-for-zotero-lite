@@ -1,4 +1,5 @@
 import { assert } from "chai";
+import { PREFERENCES_PANE_ID } from "../src/modules/contextPanel/constants";
 import type { WorkflowTestApi } from "../src/modules/contextPanel/workflowTestTypes";
 
 const prefix = "extensions.zotero.llmforzoterolite.";
@@ -36,9 +37,10 @@ describe("workflow: Codex Direct model discovery in Preferences", function () {
     ]),
   };
 
+  /** Open the registered plugin pane and wait for the scripted Direct provider. */
   async function openPreferences(): Promise<Window> {
     preferences = (Zotero.Utilities.Internal as any).openPreferences(
-      "llmforzotero-preferences",
+      PREFERENCES_PANE_ID,
     );
     await waitFor(
       () => Boolean(preferences?.document.querySelector(rowSelector)),
