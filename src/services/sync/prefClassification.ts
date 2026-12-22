@@ -204,6 +204,8 @@ const DECLARED_PREF_CLASSES: Record<DeclaredPrefName, PrefSyncClass> = {
   // Sync itself: turned on and chosen per computer; the rest is this
   // computer's own sync state.
   syncEnabled: "device",
+  syncWebDavScope: "never",
+  syncPendingWrite: "never",
   syncData: "device",
   syncIncludeApiKeys: "device",
   syncComputerId: "never",

@@ -3,11 +3,11 @@
  * PDF Parsing tab that points to it.
  *
  * One switch, "Sync across computers", covers everything: chats, skills,
- * memory and settings (the plugin's own sync file in My Library) and MinerU
- * results (the MinerU companion files next to each PDF). The tab follows the
+ * memory and settings (Lite's private WebDAV folder) and MinerU
+ * results (packages in that folder). The tab follows the
  * prototype Wayne chose (tmp/sync-design/sync-settings-prototype.html):
  *
- *   - Zotero sync not set up: an explanation and a button to Zotero's sync
+ *   - WebDAV not set up: an explanation and a button to Zotero's sync
  *     settings; the switch cannot be turned on.
  *   - Off: what sync does and what to sync. Turning the switch on turns
  *     sync on with the choices shown (prototype option A, 2026-12-14);
@@ -39,7 +39,7 @@ import {
   restoreSyncBackup,
   restoreSyncComputer,
   setSyncChoice,
-  syncNowWithZotero,
+  syncNowManually,
   takeCloneNotice,
   turnSyncOff,
   turnSyncOn,
@@ -50,9 +50,9 @@ import {
   type SyncStatus,
 } from "../../services/sync/syncEngine";
 import {
-  getZoteroSyncReadiness,
+  getWebDavReadiness,
   openZoteroSyncSettings,
-} from "../../services/sync/zoteroSyncFiles";
+} from "../../services/sync/webdav";
 import { registerAddonDialog } from "../../utils/dialogRegistry";
 import { el } from "../../utils/domHelpers";
 import { t } from "../../utils/i18n";
@@ -60,7 +60,6 @@ import {
   isMineruSyncChosen,
   isMineruSyncEnabled,
 } from "../../utils/mineruConfig";
-import { prefHasUserValue } from "../../utils/pluginPrefs";
 
 const AMBER = "var(--accent-orange, #b26b00)";
 const RED = "var(--accent-red, #c4001b)";
@@ -68,7 +67,7 @@ const GREEN = "var(--accent-green, #3aa76d)";
 const GREY = "var(--fill-secondary, #9aa1a9)";
 
 const KEYS_NOTE =
-  "Keys are stored in your Zotero storage or WebDAV, next to your PDFs. Anyone who can open those files can read them. Turning this off stops future copies; keys already copied stay until you change them at the provider.";
+  "Keys are stored in Lite's WebDAV folder. Anyone who can read that folder can read them. Turning this off stops future copies; keys already copied remain until you change them at the provider.";
 
 // ---------------------------------------------------------------------------
 // Small pieces
@@ -193,13 +192,14 @@ function line(doc: Document): HTMLElement {
 
 type StatusView = { text: string; colour: string; on: boolean };
 
+/** Show Lite's current transfer state without consulting Zotero file sync. */
 function describeStatus(status: SyncStatus): StatusView {
   switch (status.state) {
     case "off":
       return { text: t("Off"), colour: GREY, on: false };
     case "not-ready":
       return {
-        text: t("Zotero sync is not set up"),
+        text: t("Lite WebDAV sync is not ready"),
         colour: AMBER,
         on: isSyncEnabled(),
       };
@@ -211,19 +211,12 @@ function describeStatus(status: SyncStatus): StatusView {
         colour: RED,
         on: true,
       };
-    case "first-sync":
+    case "waiting": {
       return {
-        text: t("Waiting for Zotero's first sync…"),
+        text: t("Waiting for Lite WebDAV transfer"),
         colour: AMBER,
         on: true,
       };
-    case "waiting": {
-      const autoSync = getZoteroSyncReadiness();
-      const text =
-        autoSync.ready && !autoSync.autoSync
-          ? t("Waiting for Zotero to sync (automatic sync is off)")
-          : t("Waiting for Zotero to upload");
-      return { text, colour: AMBER, on: true };
     }
     case "synced":
       if (!isSyncDataEnabled()) {
@@ -263,10 +256,10 @@ function describeHeadSummary(status: SyncStatus, view: StatusView): string {
 }
 
 // ---------------------------------------------------------------------------
-// MinerU results: the existing companion-file mechanism
+// MinerU results: separate Lite WebDAV packages
 // ---------------------------------------------------------------------------
 
-/** Makes the companion files for papers parsed before sync was on. */
+/** Publishes private WebDAV packages for papers parsed before sync was on. */
 function prepareExistingMineruResults(report: (text: string) => void): void {
   void (async () => {
     try {
@@ -290,6 +283,7 @@ function prepareExistingMineruResults(report: (text: string) => void): void {
   })();
 }
 
+/** Confirm removal of remote MinerU packages while retaining local results. */
 async function confirmMineruFileDeletion(): Promise<boolean> {
   const dialogData: { [key: string]: unknown } = {
     loadCallback: () => undefined,
@@ -301,7 +295,7 @@ async function confirmMineruFileDeletion(): Promise<boolean> {
       namespace: "html",
       properties: {
         textContent: t(
-          "Synced MinerU files are Zotero attachment items next to each PDF. Syncing MinerU results will be turned off, then those files will be deleted. Zotero may show sync conflicts while it syncs these deletions. If that happens, choose the local/deleted version to remove already-uploaded files from Zotero sync. The MinerU results on this computer are kept.",
+          "Synced MinerU packages are stored in Lite's separate WebDAV folder. MinerU sync will be turned off after those remote packages are deleted. Local MinerU results are kept.",
         ),
       },
       styles: { width: "420px", lineHeight: "1.45", whiteSpace: "pre-line" },
@@ -339,19 +333,20 @@ type PanelState = {
   backups: SyncBackupInfo[] | null;
   /** The computer whose Remove asks for confirmation, inline in its list. */
   removing: SyncComputer | null;
-  /** The computer just moved to the trash, for Undo. */
+  /** The computer just marked removed in Lite's WebDAV folder, for Undo. */
   removed: { name: string; keys: string[] } | null;
 };
 
-/** A first setup offers everything; turning sync on again offers MinerU as it was. */
+/** Require an explicit MinerU choice before publishing parsed papers. */
 function initialChoices(): SyncChoices {
   return {
-    data: true,
-    mineru: prefHasUserValue("syncEnabled") ? isMineruSyncChosen() : true,
+    data: isSyncDataEnabled(),
+    mineru: isMineruSyncChosen(),
     apiKeys: isSyncApiKeysEnabled(),
   };
 }
 
+/** Render the complete Lite sync panel for its current state. */
 function render(state: PanelState): void {
   const { doc, root } = state;
   const status = getSyncStatus();
@@ -368,7 +363,7 @@ function render(state: PanelState): void {
     "p",
     "",
     t(
-      "Keep your chats, skills, memory and settings the same on all your computers, using Zotero's own sync.",
+      "Keep your chats, skills, memory and settings on your computers through Lite's separate WebDAV folder.",
     ),
   );
   intro.className = "llm-pref-intro";
@@ -396,16 +391,6 @@ function render(state: PanelState): void {
   summary.className = "llm-pref-row-summary";
   sub.append(dot, summary);
   titles.append(name, sub);
-  if (status.state === "first-sync") {
-    titles.appendChild(
-      hint(
-        doc,
-        t(
-          "Your library is still downloading. Sync starts by itself when Zotero finishes.",
-        ),
-      ),
-    );
-  }
   const syncSwitch = el(doc, "input");
   syncSwitch.type = "checkbox";
   syncSwitch.className = "llm-pref-switch";
@@ -430,6 +415,14 @@ function render(state: PanelState): void {
   row.appendChild(body);
   root.appendChild(row);
 
+  if (
+    state.message &&
+    (status.state === "off" || status.state === "not-ready")
+  ) {
+    const error = alertBox(doc, "bad");
+    error.appendChild(hint(doc, state.message));
+    body.appendChild(error);
+  }
   if (status.state === "not-ready") {
     renderNotReady(state, body);
   } else if (status.state === "off") {
@@ -439,15 +432,18 @@ function render(state: PanelState): void {
   }
 }
 
+/** Explain which Zotero account or WebDAV setting Lite still needs. */
 function renderNotReady(state: PanelState, body: HTMLElement): void {
   const { doc } = state;
   const box = alertBox(doc, "warn");
   const text = el(doc, "span");
+  const readiness = getWebDavReadiness();
   text.append(
-    t("Sync uses Zotero's own sync. Sign in to Zotero sync and tick"),
-    " ",
-    el(doc, "b", "", t("Sync attachment files in My Library")),
-    t(", then come back."),
+    t(
+      readiness.ready || readiness.reason === "webdav"
+        ? "Configure HTTPS WebDAV file sync in Zotero settings. Lite uses those credentials in its own WebDAV folder."
+        : "Sign in to Zotero and configure HTTPS WebDAV file sync in Zotero settings. Lite uses those credentials in its own WebDAV folder.",
+    ),
   );
   box.append(
     text,
@@ -459,13 +455,14 @@ function renderNotReady(state: PanelState, body: HTMLElement): void {
     hint(
       doc,
       t(
-        "Your chats, skills, memory and settings will then follow you to every computer where you use Zotero. Nothing is sent anywhere else.",
+        "Lite sync requires the same Zotero account and WebDAV server on each computer. It does not create Zotero library items.",
       ),
     ),
   );
   body.appendChild(more);
 }
 
+/** Render local choices or the enabled sync sections. */
 function whatToSync(state: PanelState, live: boolean): HTMLElement {
   const { doc } = state;
   const choices: SyncChoices = live
@@ -475,6 +472,7 @@ function whatToSync(state: PanelState, live: boolean): HTMLElement {
         apiKeys: isSyncApiKeysEnabled(),
       }
     : state.pending;
+  /** Keep pending choices local until the user enables the transport. */
   const set = (choice: keyof SyncChoices, value: boolean) => {
     if (!live) {
       state.pending[choice] = value;
@@ -499,14 +497,16 @@ function whatToSync(state: PanelState, live: boolean): HTMLElement {
       t("Chats, skills, memory and settings"),
       choices.data,
       (value) => set("data", value),
-      t("Includes chats about group-library papers. Only you can see them."),
+      t(
+        "Includes chats about group-library papers. Anyone with access to this WebDAV folder can read them.",
+      ),
     ),
     toggle(
       doc,
       t("MinerU parsed papers"),
       choices.mineru,
       (value) => set("mineru", value),
-      t("Full text and figures, saved next to each PDF."),
+      t("Full text and figures in Lite's separate WebDAV folder."),
     ),
     toggle(
       doc,
@@ -519,6 +519,7 @@ function whatToSync(state: PanelState, live: boolean): HTMLElement {
   return box;
 }
 
+/** Describe private WebDAV storage while sync is disabled. */
 function renderOff(state: PanelState, body: HTMLElement): void {
   const { doc } = state;
   const intro = section(doc);
@@ -526,7 +527,7 @@ function renderOff(state: PanelState, body: HTMLElement): void {
     hint(
       doc,
       t(
-        'Turn on to keep chats, skills, memory and settings the same on every computer where you use Zotero. It adds one "LLM for Zotero sync" collection to My Library and changes nothing else.',
+        "Turn on to sync Lite data through a separate folder on your configured WebDAV server. Your Zotero library stays untouched.",
       ),
     ),
   );
@@ -535,20 +536,27 @@ function renderOff(state: PanelState, body: HTMLElement): void {
 
 /** Turns sync on with the choices shown while it was off. */
 function turnOn(state: PanelState): void {
+  state.message = "";
   const choices = { ...state.pending };
   state.busy = true;
   render(state);
   void turnSyncOn(choices)
-    .catch((err) => appLogger.error("LLM sync: turning on failed", err))
+    .then(() => {
+      if (choices.mineru && getSyncStatus().state === "synced") {
+        prepareExistingMineruResults((text) => showMessage(state, text));
+      }
+    })
+    .catch((err) => {
+      appLogger.error("LLM sync: turning on failed", err);
+      state.message = err instanceof Error ? err.message : String(err);
+    })
     .finally(() => {
       state.busy = false;
       render(state);
     });
-  if (choices.mineru) {
-    prepareExistingMineruResults((text) => showMessage(state, text));
-  }
 }
 
+/** Render enabled sync controls and any recoverable pause. */
 function renderOn(
   state: PanelState,
   body: HTMLElement,
@@ -575,7 +583,7 @@ function renderOn(
         "span",
         "",
         t(
-          "This computer's sync data was moved to the Zotero trash, so sync is paused. Nothing has been deleted from your chats.",
+          "This computer was marked removed in Lite's WebDAV folder, so sync is paused. Your local chats are intact.",
         ),
       ),
     );
@@ -602,7 +610,7 @@ function renderOn(
         "span",
         "",
         t(
-          "Zotero is now signed in to a different Zotero account than when sync last ran, so sync is paused. Nothing has been changed.",
+          "The Zotero account or WebDAV destination changed. Confirm before syncing with this account.",
         ),
       ),
     );
@@ -689,7 +697,13 @@ function renderStatusLine(
   const syncButton = button(
     doc,
     failed ? t("Try again") : t("Sync now"),
-    () => runAction(state, () => syncNowWithZotero()),
+    () =>
+      runAction(state, async () => {
+        await syncNowManually();
+        if (isMineruSyncEnabled() && getSyncStatus().state === "synced") {
+          prepareExistingMineruResults((text) => showMessage(state, text));
+        }
+      }),
     failed,
   );
   syncButton.disabled = state.busy || status.state === "paused";
@@ -841,7 +855,7 @@ function renderComputers(
       doc,
       "div",
       "display: flex; gap: 8px; font-size: 11px; color: var(--fill-secondary, #888);",
-      `“${name}” ${t("was moved to the Zotero trash.")}`,
+      `“${name}” ${t("was marked removed in Lite's WebDAV folder.")}`,
     );
     done.appendChild(
       link(doc, t("Undo"), () => {
@@ -881,11 +895,11 @@ function renderRemoveConfirm(
       doc,
       "span",
       "",
-      `${t("Move the sync files of")} “${computer.name}” (${describeComputer(computer)}) ${t("to the Zotero trash? If that computer is still in use, it will pause and offer to put them back.")}`,
+      `${t("Mark sync data for")} “${computer.name}” (${describeComputer(computer)}) ${t("removed in Lite's WebDAV folder? If that computer is still in use, it will pause and offer to restore its data.")}`,
     ),
   );
   const actions = line(doc);
-  const move = button(doc, t("Move to trash"), () => {
+  const move = button(doc, t("Mark removed"), () => {
     state.removing = null;
     runAction(state, async () => {
       const keys = await removeSyncComputer(computer.id);
@@ -983,12 +997,23 @@ async function toggleBackups(state: PanelState): Promise<void> {
   render(state);
 }
 
+/** Delete remote MinerU packages and disable that section after success. */
 async function deleteMineruFiles(state: PanelState): Promise<void> {
+  if (!isSyncEnabled() || !isMineruSyncEnabled()) {
+    showMessage(
+      state,
+      t(
+        "Enable Lite sync and MinerU sync before deleting remote MinerU packages.",
+      ),
+    );
+    return;
+  }
   if (!(await confirmMineruFileDeletion())) return;
-  setSyncChoice("mineru", false);
   showMessage(state, t("Deleting synced MinerU files…"));
   try {
     const result = await cleanSyncedMineruPackages();
+    if (result.failed) throw new Error(`${result.failed} ${t("failed")}`);
+    setSyncChoice("mineru", false);
     showMessage(
       state,
       `${t("Deleted synced MinerU files")}: ${result.deleted}` +
@@ -1022,6 +1047,7 @@ function runAction(state: PanelState, action: () => Promise<void>): void {
     });
 }
 
+/** Bind the sync controls and release the status listener when this window closes. */
 export function registerSyncPreferencePanel(win: Window): void {
   const doc = win.document;
   const root = doc.querySelector(
@@ -1042,8 +1068,7 @@ export function registerSyncPreferencePanel(win: Window): void {
     removed: null,
   };
   render(state);
-  // The status changes with sync cycles and with Zotero's own sync settings,
-  // which have no event here: re-read both while the window is open.
+  // The status changes with sync cycles and Zotero's WebDAV settings.
   const stop = onSyncStatusChanged(() => {
     if (!win.closed) render(state);
   });

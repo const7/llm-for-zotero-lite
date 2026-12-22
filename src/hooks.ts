@@ -451,7 +451,7 @@ function scheduleSyncStartup(): void {
   runDeferredStartupTask("multi-device sync", async () => {
     const [
       { registerSyncSection },
-      { migrateMineruOnlySync, isSyncEnabled, isSyncDataEnabled },
+      { retireLibrarySyncSettings, isSyncEnabled, isSyncDataEnabled },
       { startSyncService },
       { settingsSyncSection },
       { memorySyncSection },
@@ -485,7 +485,7 @@ function scheduleSyncStartup(): void {
     );
     // Skills must be seeded before they are compared with other computers'.
     await ensureStartupUserSkillsLoaded();
-    migrateMineruOnlySync();
+    retireLibrarySyncSettings();
     setChatImportHooks({
       isTurnRunning: isConversationTurnRunning,
       beforeWrite: ({ system, conversationKey, kind }) =>

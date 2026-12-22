@@ -5,6 +5,7 @@
  * The test talks to it with commands (see `commands` below) through
  * computerHandle.ts. Every command runs one at a time, in order.
  */
+import { DavServer, testEtag } from "./davServer";
 import { parentPort, workerData } from "node:worker_threads";
 import {
   addPaper,
@@ -17,17 +18,16 @@ import {
   paperIdOf,
   paperKeyOf,
   recordSearches,
-  allItems,
   exportLibraryChanges,
   getPref,
   heldTimerCount,
+  hostWriteAttempts,
   importLibraryChanges,
   installZoteroStandIn,
   loadSyncWorker,
   logs,
   markUploaded,
   setClock,
-  setFileFetcher,
   setPref,
   type LibraryObjectMeta,
 } from "./zoteroStandIn";
@@ -41,6 +41,10 @@ type Init = {
 
 const init = workerData as Init;
 const pluginDB = installZoteroStandIn(init);
+const dav = new DavServer();
+dav.install();
+const accountPrefix = `user-${init.zoteroUserId}/`;
+type RemoteFile = { kind: "dav"; key: string; title: string; deleted: boolean };
 
 const PREFIX = "extensions.zotero.llmforzoterolite.";
 setPref(`${PREFIX}syncComputerName`, init.name);
@@ -103,18 +107,6 @@ syncSectionModule.registerSyncSection(settingsSyncSection);
 // Skills: folders under the plugin's data folder, synced as files.
 syncSectionModule.registerSyncSection(
   (await import("../../../src/agent/skills/skillSync")).skillsSyncSection,
-);
-
-const fetchWaiters = new Map<
-  string,
-  (file: { version: number; bytes: Uint8Array; mtime: number } | null) => void
->();
-setFileFetcher(
-  (key) =>
-    new Promise((resolve) => {
-      fetchWaiters.set(key, resolve);
-      parentPort!.postMessage({ event: "fetch", key });
-    }),
 );
 
 const actions = await import("./userActions");
@@ -334,17 +326,33 @@ const commands: Record<string, (args: any) => Promise<unknown>> = {
   async status() {
     return engine.getSyncStatus();
   },
+  /** Publish the worker's DAV changes separately from simulated bibliographic records. */
   async exportLibraryChanges() {
-    return exportLibraryChanges();
+    const changes = exportLibraryChanges();
+    const objects: (LibraryObjectMeta | RemoteFile)[] = [...changes.objects];
+    for (const key of dav.dirty) {
+      const file = dav.files.get(key);
+      objects.push({
+        kind: "dav",
+        key,
+        title: key.slice(accountPrefix.length),
+        deleted: !file,
+      });
+      if (file)
+        changes.files.push({ key, bytes: file.bytes, mtime: Date.now() });
+    }
+    dav.dirty.clear();
+    return { ...changes, objects };
   },
   async markUploaded({ versions }: { versions: Record<string, number> }) {
     markUploaded(versions);
   },
+  /** Stage newly visible DAV versions or library papers in separate stores. */
   async importLibraryChanges({
     objects,
     files,
   }: {
-    objects: LibraryObjectMeta[];
+    objects: (LibraryObjectMeta | RemoteFile)[];
     files: {
       key: string;
       version: number;
@@ -352,17 +360,23 @@ const commands: Record<string, (args: any) => Promise<unknown>> = {
       mtime: number;
     }[];
   }) {
-    importLibraryChanges(objects, files);
-  },
-  async fetched({
-    key,
-    file,
-  }: {
-    key: string;
-    file: { version: number; bytes: Uint8Array; mtime: number } | null;
-  }) {
-    fetchWaiters.get(key)?.(file);
-    fetchWaiters.delete(key);
+    const native: LibraryObjectMeta[] = [];
+    const versions = new Map(files.map((f) => [f.key, f]));
+    for (const object of objects) {
+      if (object.kind !== "dav") {
+        native.push(object);
+        continue;
+      }
+      const version = versions.get(object.key);
+      versions.delete(object.key);
+      if (object.deleted) dav.files.delete(object.key);
+      else if (version?.bytes)
+        dav.files.set(object.key, {
+          bytes: version.bytes,
+          etag: testEtag(version.bytes),
+        });
+    }
+    importLibraryChanges(native, [...versions.values()]);
   },
   async setRunning({ key, running }: { key: number; running: boolean }) {
     if (running) runningTurns.add(key);
@@ -426,22 +440,18 @@ const commands: Record<string, (args: any) => Promise<unknown>> = {
    * as it would, before this version is installed again.
    */
   async rewriteOwnFileAsNewerPlugin() {
-    const files = await import("../../../src/services/sync/zoteroSyncFiles");
     const pkg = await import("../../../src/services/sync/syncPackage");
     const { unzipSync, zipSync, strFromU8, strToU8 } = await import("fflate");
-    const fs = await import("node:fs");
     const name = `${PREFIX}syncOwnFile`;
     const state = JSON.parse(String(getPref(name)));
-    const path = await files.syncItemFilePath(
-      files.getSyncItemByKey(state.itemKey)!,
-    );
-    if (!path) throw new Error("no own file");
-    const entries = unzipSync(new Uint8Array(fs.readFileSync(path)));
+    const path = accountPrefix + "devices/" + state.itemKey;
+    const entries = unzipSync(dav.files.get(path)!.bytes);
     const header = JSON.parse(strFromU8(entries["header.json"]));
     header.format = pkg.SYNC_PACKAGE_FORMAT + 1;
     entries["header.json"] = strToU8(JSON.stringify(header));
     const bytes = zipSync(entries);
-    fs.writeFileSync(path, bytes);
+    dav.files.set(path, { bytes, etag: testEtag(bytes) });
+    dav.dirty.add(path);
     const checksum = await pkg.sha256Hex(bytes);
     setPref(
       name,
@@ -449,7 +459,7 @@ const commands: Record<string, (args: any) => Promise<unknown>> = {
         ...state,
         format: pkg.SYNC_PACKAGE_FORMAT + 1,
         checksum,
-        stamp: await files.syncFileStamp(path),
+        stamp: testEtag(bytes),
         recent: [checksum, ...(state.recent || [])],
       }),
     );
@@ -486,54 +496,46 @@ const commands: Record<string, (args: any) => Promise<unknown>> = {
   async searches({ on }: { on: boolean }) {
     return recordSearches(on);
   },
-  /** The chat picture items here, trashed or not. */
-  async pictureItems() {
-    const files = await import("../../../src/services/sync/zoteroSyncFiles");
-    return allItems()
-      .filter((item) =>
-        files.hashFromChatPictureTitle(String(item.getField("title") || "")),
-      )
-      .map((item) => ({
-        key: item.key as string,
-        hash: files.hashFromChatPictureTitle(String(item.getField("title"))),
-        deleted: Boolean(item.deleted),
-        parentKey: item.parentKey as string,
-        fileName: item.fileName as string,
-      }));
+  /** Diagnostics for isolation and transport-error tests. */
+  async davStatus() {
+    return {
+      hostWriteAttempts,
+      requests: dav.requests,
+      keys: [...dav.files.keys()],
+      computers: engine.getSyncComputers(),
+    };
   },
-  /** The user moves this computer's chat pictures parent to the trash. */
-  async trashOwnPicturesParent() {
-    const files = await import("../../../src/services/sync/zoteroSyncFiles");
-    const state = JSON.parse(String(getPref(`${PREFIX}syncPictures`) || "{}"));
-    const parent = files.getChatPicturesParent(state.parentKey || "");
-    if (!parent) throw new Error("no pictures parent");
-    await files.trashSyncItem(parent);
-    return parent.key;
+  /** Configure one fault, never a live network connection. */
+  async davFault({
+    method,
+    status,
+    interrupt,
+  }: {
+    method: string;
+    status: number;
+    interrupt?: boolean;
+  }) {
+    dav.failMethod = method;
+    dav.failNext = status;
+    dav.interruptAfterPut = Boolean(interrupt);
   },
-  /**
-   * Plays the first format 2 build: this computer's pictures file ("Sync
-   * files") in the collection, remembered as its own. Returns its key.
-   */
-  async makeLegacyFilesItem() {
-    const files = await import("../../../src/services/sync/zoteroSyncFiles");
-    const fs = await import("node:fs");
-    const own = JSON.parse(String(getPref(`${PREFIX}syncOwnFile`)));
-    const collection = await files.ensureSyncCollection(own.collectionKey);
-    const temp = files.newSyncFileTempPath();
-    fs.writeFileSync(temp, "old pictures file");
-    const item = await files.createSyncItem(
-      temp,
-      `[LLM for Zotero] Sync files – ${init.name}`,
-      collection!,
-    );
-    setPref(`${PREFIX}syncOwnFilesFile`, JSON.stringify({ itemKey: item.key }));
-    return item.key;
+  /** Mark a peer as removed in the DAV fixture. */
+  async removeComputer({ id }: { id: string }) {
+    return engine.removeSyncComputer(id);
+  },
+  /** Let this computer restore its device marker. */
+  async resumeComputer() {
+    await engine.restoreOwnSyncFile();
+  },
+  /** Run the startup migration without giving a legacy flag network access. */
+  async legacySync() {
+    engine.retireLibrarySyncSettings();
+    return engine.isSyncEnabled();
   },
   /** The format in the header of a sync file here. */
   async fileFormat({ path }: { path: string }) {
     const { unzipSync, strFromU8 } = await import("fflate");
-    const fs = await import("node:fs");
-    const entries = unzipSync(new Uint8Array(fs.readFileSync(path)));
+    const entries = unzipSync(dav.files.get(path)!.bytes);
     return JSON.parse(strFromU8(entries["header.json"])).format;
   },
 };
@@ -542,10 +544,7 @@ let queue: Promise<void> = Promise.resolve();
 parentPort!.on(
   "message",
   (message: { id: number; cmd: string; args: unknown }) => {
-    // A file arriving for a download the cycle asked for must not wait for
-    // that cycle to end.
-    if (message.cmd === "fetched") void runCommand(message);
-    else queue = queue.then(() => runCommand(message));
+    queue = queue.then(() => runCommand(message));
   },
 );
 

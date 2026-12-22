@@ -22,7 +22,6 @@ import {
 } from "./responseClipboard";
 import { HTML_NS } from "../../utils/domHelpers";
 import { wireStartPageTipActions } from "./startPageTipActions";
-import { mountSyncJoinNotice } from "./syncJoinNotice";
 import {
   forgetChatDeletedElsewhere,
   mountDeletedElsewhereNote,
@@ -11565,7 +11564,6 @@ function renderChatForPanel(
     disposeChatMessageViews(chatBox);
     setChatBoxConversation(chatBox, null);
     chatBox.innerHTML = getPaperChatStartPageHtml();
-    mountSyncJoinNotice(chatBox);
     const panelRoot = body.querySelector("#llm-main") as HTMLElement | null;
     if (panelRoot) panelRoot.dataset.startPageActive = "true";
     writeChatScrollTop(chatBox, 0);
@@ -11722,7 +11720,6 @@ function renderChatForPanel(
         chatBox.innerHTML = getPaperChatStartPageHtml();
         if (panelRoot) panelRoot.dataset.startPageActive = "true";
       }
-      mountSyncJoinNotice(chatBox);
     }
     syncConversationTurnNavigator(body, [], { conversationKey });
     return;

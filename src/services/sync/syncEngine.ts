@@ -4,7 +4,7 @@
  *
  * Rules from the design (tmp/sync-design/sync-design-v2.2.md):
  * - Each computer writes only its own file. Before each write it checks that
- *   the file is not in the trash and still holds the bytes it last wrote;
+ *   the device is active and still holds the bytes it last wrote;
  *   otherwise another copy of this profile writes as this computer, so it
  *   takes a new computer ID and a new file (nothing is lost: the local data
  *   is the real copy).
@@ -29,7 +29,6 @@ import {
   persistAttachmentBlob,
 } from "../attachmentStorage";
 import {
-  prefHasUserValue,
   readStringPref,
   writePref,
   getZoteroPrefs,
@@ -57,7 +56,6 @@ import {
 } from "./syncWorkerClient";
 import {
   chatPictureSource,
-  chatPicturesWaitForUpload,
   fetchChatPictures,
   forgetChatPictures,
   namedChatPictures,
@@ -96,25 +94,18 @@ import {
   type SyncSectionContext,
 } from "./syncSection";
 import {
-  computerNameFromSyncTitle,
-  createSyncItem,
-  downloadSyncItemFile,
-  ensureSyncCollection,
-  getSyncItemByKey,
-  getZoteroSyncReadiness,
-  hasZoteroSyncedLibrary,
-  listSyncItems,
-  markSyncItemRewritten,
-  newSyncFileTempPath,
-  restoreSyncItem,
-  syncAttachmentTitle,
-  syncFileStamp,
-  syncItemFilePath,
-  syncItemRewritePath,
-  syncItemNeedsDownload,
-  syncItemWaitsForUpload,
-  trashSyncItem,
-} from "./zoteroSyncFiles";
+  authorizeWebDav,
+  cancelWebDavRequests,
+  getWebDavReadiness,
+  isWebDavEnabled,
+  openWebDav,
+  WebDavAccountChanged,
+  WebDavConflict,
+  type DavFile,
+  type WebDavStore,
+} from "./webdav";
+import { privateStoragePath } from "../../utils/privateStoragePath";
+import { withTransferFile } from "./transferFile";
 
 // ---------------------------------------------------------------------------
 // Local state (all per computer, never synced)
@@ -122,7 +113,6 @@ import {
 
 type OwnFileState = {
   itemKey: string;
-  collectionKey: string;
   revision: number;
   /** SHA-256 of the bytes this computer last wrote. */
   checksum: string;
@@ -134,10 +124,7 @@ type OwnFileState = {
   zoteroUserId: number;
   sizeBytes: number;
   writtenAt: number;
-  /**
-   * Size and modified time of the file as last written or checked. While
-   * they are the same, the file still holds those bytes and is not read.
-   */
+  /** Strong ETag of the published WebDAV file. */
   stamp?: string;
   /**
    * The file format of that write. A file written in another format (by a
@@ -176,11 +163,7 @@ type PeerState = {
    * being deleted, for example): the file is read again next cycle.
    */
   waiting?: boolean;
-  /**
-   * Size and modified time of the file when it was last read. Zotero gives
-   * every downloaded version the writer's time, so the same stamp means
-   * the same file, and it is not read again.
-   */
+  /** ETag of the peer file last applied. */
   stamp?: string;
   /** The plugin version that read it; an update reads it again. */
   plugin?: string;
@@ -204,8 +187,9 @@ function readJsonPref<T>(key: string): T | null {
   }
 }
 
+/** Only a confirmed WebDAV destination grants permission to sync. */
 export function isSyncEnabled(): boolean {
-  return getZoteroPrefs()?.get?.(prefKey("syncEnabled"), true) === true;
+  return isWebDavEnabled();
 }
 
 export function isSyncDataEnabled(): boolean {
@@ -225,34 +209,12 @@ function setOwnFileState(state: OwnFileState | null): void {
   writePref("syncOwnFile", state ? JSON.stringify(state) : "");
 }
 
-/**
- * The pictures file of the first format 2 builds ("Sync files"), kept only
- * until its pictures are published as items (retireLegacyFilesItem).
- */
-const LEGACY_FILES_PREF = "syncOwnFilesFile";
-
-/**
- * Forgets which sync items are this computer's (a copied profile, another
- * account): they belong to the other copy, or to the other library.
- */
+/** Forget only local transport bookkeeping. Legacy Zotero items stay untouched. */
 function forgetOwnFiles(): void {
   setOwnFileState(null);
-  writePref(LEGACY_FILES_PREF, "");
+  writePref("syncOwnFilesFile", "");
+  writePref("syncPendingWrite", "");
   forgetChatPictures();
-}
-
-function ownSyncItem(): Zotero.Item | null {
-  const own = getOwnFileState();
-  return own ? getSyncItemByKey(own.itemKey) : null;
-}
-
-/** Moves this computer's old pictures file to the trash, once. */
-async function retireLegacyFilesItem(): Promise<void> {
-  const legacy = readJsonPref<{ itemKey?: string }>(LEGACY_FILES_PREF);
-  if (!legacy) return;
-  const item = getSyncItemByKey(legacy.itemKey || "");
-  if (item && !item.deleted) await trashSyncItem(item);
-  writePref(LEGACY_FILES_PREF, "");
 }
 
 function getPeerStates(): Record<string, PeerState> {
@@ -301,7 +263,7 @@ function setSectionLocations(locations: Record<string, string>): void {
 }
 
 /**
- * Why sync waits: this computer's file is in the trash, Zotero is signed in
+ * Why sync waits: this device was removed, Zotero is signed in
  * to another account, or a newer plugin ran here ("newer-data", see
  * syncDataVersion; it ends by itself once that version runs again).
  */
@@ -405,11 +367,9 @@ export type SyncComputer = {
 
 export type SyncStatus =
   | { state: "off" }
-  | { state: "not-ready"; reason: "not-signed-in" | "file-sync-off" }
+  | { state: "not-ready"; reason: "not-signed-in" | "webdav" }
   | { state: "paused"; reason: SyncPauseReason }
   | { state: "problem"; message: string }
-  /** A new computer: Zotero has not yet synced the library here. */
-  | { state: "first-sync" }
   | { state: "waiting"; at: number }
   | { state: "synced"; at: number };
 
@@ -437,11 +397,9 @@ function notifyStatus(): void {
   }
 }
 
+/** Report the current Lite transport status without contacting the server. */
 export function getSyncStatus(): SyncStatus {
-  // Readiness comes first: while Zotero sync is not set up, sync cannot be
-  // turned on, so the panel shows how to set it up with the switch disabled
-  // rather than a switch that turns on into a warning.
-  const readiness = getZoteroSyncReadiness();
+  const readiness = getWebDavReadiness();
   if (!readiness.ready) return { state: "not-ready", reason: readiness.reason };
   if (!isSyncEnabled()) return { state: "off" };
   if (newerSyncDataVersionRanHere()) {
@@ -454,19 +412,12 @@ export function getSyncStatus(): SyncStatus {
     return { state: "problem", message: last.message || "" };
   }
   const own = getOwnFileState();
-  if (!own && !hasZoteroSyncedLibrary()) return { state: "first-sync" };
   const at = last?.at || own?.writtenAt || 0;
-  const ownItem = ownSyncItem();
-  if (
-    !readiness.autoSync ||
-    (ownItem && syncItemWaitsForUpload(ownItem)) ||
-    chatPicturesWaitForUpload()
-  ) {
-    return { state: "waiting", at };
-  }
+  if (isSyncDataEnabled() && !at) return { state: "waiting", at };
   return { state: "synced", at };
 }
 
+/** List active devices from the last successful WebDAV directory read. */
 export function getSyncComputers(): SyncComputer[] {
   const own = getOwnFileState();
   const computers: SyncComputer[] = [
@@ -478,13 +429,8 @@ export function getSyncComputers(): SyncComputer[] {
       sizeBytes: own?.sizeBytes,
     },
   ];
-  // A computer listed under several files (older builds wrote two) is one
-  // computer. Files in the trash (removed here or elsewhere) no longer
-  // count.
   const byComputer = new Map<string, SyncComputer>();
   for (const peer of Object.values(getPeerStates())) {
-    const item = getSyncItemByKey(peer.itemKey);
-    if (!item || item.deleted) continue;
     const id = peerComputerId(peer);
     const known = byComputer.get(id);
     byComputer.set(id, {
@@ -503,33 +449,40 @@ function peerComputerId(peer: PeerState): string {
   return peer.computerId || peer.itemKey;
 }
 
-/**
- * Moves another computer's sync files to the Zotero trash, for a computer
- * no longer in use. Returns their keys, for Undo. If that computer is
- * still in use, it finds its files in the trash and pauses, offering to
- * restore them (see the "trashed" pause).
- */
+/** Mark an inactive device without modifying its snapshot. Return filenames for undo. */
 export async function removeSyncComputer(id: string): Promise<string[]> {
   if (!id || id === getComputerId()) return [];
-  const own = new Set([ownSyncItem()?.key || ""]);
-  const keys: string[] = [];
-  for (const peer of Object.values(getPeerStates())) {
-    if (peerComputerId(peer) !== id || own.has(peer.itemKey)) continue;
-    const item = getSyncItemByKey(peer.itemKey);
-    if (!item || item.deleted) continue;
-    await trashSyncItem(item);
-    keys.push(item.key);
-  }
-  notifyStatus();
-  return keys;
+  return runExclusive(async () => {
+    const store = await openWebDav("data");
+    const peers = getPeerStates();
+    const keys: string[] = [];
+    for (const [key, peer] of Object.entries(peers)) {
+      if (peerComputerId(peer) !== id || key !== deviceName(id)) continue;
+      await store.put(
+        "removed",
+        key,
+        new TextEncoder().encode("removed"),
+        null,
+      );
+      delete peers[key];
+      keys.push(key);
+    }
+    setPeerStates(peers);
+    notifyStatus();
+    return keys;
+  });
 }
 
-/** Undoes removeSyncComputer: takes those files back out of the trash. */
+/** Remove only the observed Lite device markers, leaving snapshots and blobs intact. */
 export async function restoreSyncComputer(keys: string[]): Promise<void> {
+  const store = await openWebDav("data");
+  const removed = await store.list("removed");
   for (const key of keys) {
-    const item = getSyncItemByKey(key);
-    if (item?.deleted) await restoreSyncItem(item);
+    const marker = removed.get(key);
+    if (marker && deviceFile.test(key))
+      await store.remove("removed", key, marker.etag);
   }
+  scheduleSync("device restored", 0);
   notifyStatus();
 }
 
@@ -537,12 +490,9 @@ export async function restoreSyncComputer(keys: string[]): Promise<void> {
 // Backups
 // ---------------------------------------------------------------------------
 
+/** Keep backups in Lite's private data root. */
 function backupsRoot(): string {
-  return PathUtils.join(
-    Zotero.DataDirectory.dir,
-    "llm-for-zotero-sync",
-    "backups",
-  );
+  return privateStoragePath("backups");
 }
 
 type SectionBackup = {
@@ -887,48 +837,48 @@ function buildContext(names: Record<string, string>): SyncSectionContext {
 
 type IncomingFile = {
   itemKey: string;
-  path: string;
   stamp: string;
   header: SyncPackageHeader;
   checksum: string;
   sections: Map<string, SyncRecord[]>;
 };
 
-/**
- * Reads the other computers' files that changed since they were last
- * applied. Asks Zotero for files it has not downloaded in "as needed" mode.
- * `othersListed`: whether any other computer's file is in the library, read
- * now or not (unchanged, not downloaded yet, damaged).
- */
+const deviceFile = /^[a-f0-9-]{36}\.zip$/i;
+
+/** Device identity is the random ID, never a user-controlled display name. */
+function deviceName(id: string): string {
+  const name = `${id}.zip`;
+  if (!deviceFile.test(name)) throw new Error("Invalid Lite sync device ID.");
+  return name;
+}
+
+/** Download to a disposable private file so the existing worker validates and unpacks it. */
+async function readRemoteFile(
+  store: WebDavStore,
+  file: DavFile,
+  options: { known?: string; headerOnly?: boolean },
+): Promise<ReadResult> {
+  const bytes = await store.get("devices", file.name, file.etag);
+  return withTransferFile(async (path) => {
+    if (!(await writeFileBytes(path, bytes)))
+      throw new Error("Could not stage the WebDAV download.");
+    return readSyncFileInWorker(path, options);
+  });
+}
+
+/** Read changed peers. A failed directory read or download must stop the merge. */
 async function readChangedPeerFiles(
-  ownItemKeys: ReadonlySet<string>,
-  userId: number,
-  downloadOnDemand: boolean,
+  store: WebDavStore,
+  items: DavFile[],
   peers: Record<string, PeerState>,
   readAll: boolean,
 ): Promise<{ files: IncomingFile[]; othersListed: boolean }> {
   const incoming: IncomingFile[] = [];
-  const items = (await listSyncItems()).filter(
-    (item) => !ownItemKeys.has(item.key),
-  );
+  const listed = new Set(items.map((item) => item.name));
+  for (const key of Object.keys(peers)) if (!listed.has(key)) delete peers[key];
   for (const item of items) {
-    if (downloadOnDemand && syncItemNeedsDownload(item)) {
-      try {
-        await downloadSyncItemFile(item);
-      } catch (err) {
-        appLogger.warn(`LLM sync: download of ${item.key} failed`, err);
-      }
-    }
-    const path = await syncItemFilePath(item);
-    if (!path) continue;
-    let stamp: string;
-    try {
-      stamp = await syncFileStamp(path);
-    } catch {
-      continue;
-    }
-    if (!stamp) continue;
-    const known = peers[item.key];
+    const stamp = item.etag;
+    const known = peers[item.name];
     // Read again only what may have changed: a new version of the file, a
     // plugin update, or records that waited for data here.
     const settled =
@@ -937,19 +887,13 @@ async function readChangedPeerFiles(
       !known.waiting &&
       known.sections === sectionsSignature() &&
       known.plugin === pluginVersion;
-    if (settled && known.stamp === stamp) continue;
-    let read: ReadResult;
-    try {
-      read = await readSyncFileInWorker(path, {
-        known: settled && !known.problem ? known.checksum : undefined,
-      });
-    } catch (err) {
-      appLogger.warn(`LLM sync: could not read file ${item.key}`, err);
-      continue;
-    }
+    if (settled && stamp && known.stamp === stamp) continue;
+    const read = await readRemoteFile(store, item, {
+      known: settled && !known.problem ? known.checksum : undefined,
+    });
     const checksum = read.checksum;
     if (read.same) {
-      peers[item.key] = { ...known!, stamp };
+      peers[item.name] = { ...known!, stamp };
       continue;
     }
     const parsed = read.parsed;
@@ -960,11 +904,11 @@ async function readChangedPeerFiles(
           : parsed.problem.kind === "older-format"
             ? "made by an older version of the plugin; update the plugin on that computer"
             : `damaged (${parsed.problem.detail})`;
-      peers[item.key] = {
+      peers[item.name] = {
         ...(known || {
-          itemKey: item.key,
+          itemKey: item.name,
           computerId: "",
-          name: String(item.getField("title") || ""),
+          name: item.name,
           revision: 0,
           writtenAt: 0,
         }),
@@ -980,13 +924,16 @@ async function readChangedPeerFiles(
         sections: sectionsSignature(),
         plugin: pluginVersion,
       };
-      appLogger.warn(`LLM sync: file ${item.key} not applied: ${problem}`);
+      appLogger.warn(`LLM sync: file ${item.name} not applied: ${problem}`);
       continue;
     }
     const header = parsed.header;
-    if (header.zoteroUserId !== userId) {
+    if (
+      header.zoteroUserId !== store.userId ||
+      item.name !== `${header.computerId}.zip`
+    ) {
       appLogger.warn(
-        `LLM sync: file ${item.key} belongs to another Zotero account; ignored`,
+        `LLM sync: file ${item.name} belongs to another Zotero account; ignored`,
       );
       continue;
     }
@@ -1005,8 +952,7 @@ async function readChangedPeerFiles(
       sections.set(sectionId, records);
     }
     incoming.push({
-      itemKey: item.key,
-      path,
+      itemKey: item.name,
       stamp,
       header,
       checksum,
@@ -1069,6 +1015,7 @@ async function changedSinceRead(
   return false;
 }
 
+/** Merge one set of validated device snapshots, then publish this device conditionally. */
 async function runCycle(reason: string): Promise<void> {
   if (!isSyncEnabled() || !isSyncDataEnabled()) return;
   // An older plugin than one that ran here reads nothing and writes
@@ -1078,7 +1025,7 @@ async function runCycle(reason: string): Promise<void> {
     notifyStatus();
     return;
   }
-  const readiness = getZoteroSyncReadiness();
+  const readiness = getWebDavReadiness();
   if (!readiness.ready) {
     notifyStatus();
     return;
@@ -1088,87 +1035,68 @@ async function runCycle(reason: string): Promise<void> {
     notifyStatus();
     return;
   }
+  const store = await openWebDav("data");
+  const devices = await store.list("devices");
+  const removed = await store.list("removed");
   let own = getOwnFileState();
-  // Before Zotero's first sync of this library nothing is known about the
-  // other computers: this computer's data would be recorded as if it were
-  // the only one, and win over theirs.
-  if (!own && !hasZoteroSyncedLibrary()) {
+  const name = deviceName(getComputerId());
+  const pending = readJsonPref<OwnFileState>("syncPendingWrite");
+  if (removed.has(name)) {
+    setPauseReason("trashed");
     notifyStatus();
     return;
   }
-  if (own?.zoteroUserId && own.zoteroUserId !== readiness.userId) {
-    setPauseReason("account");
-    notifyStatus();
-    return;
-  }
-
-  // This computer's own file: in the trash means pause. Holding a newer
-  // file under this computer's ID that it did not write means a copied
-  // profile writes as this computer: that file then belongs to the other
-  // copy and is read like any other. Any other bytes it did not write
-  // (damage, an older copy) are replaced by a fresh write.
-  let ownItem: Zotero.Item | null = own ? getSyncItemByKey(own.itemKey) : null;
-  if (own && ownItem) {
-    const state = own;
-    const item = ownItem;
-    if (item.deleted) {
-      setPauseReason("trashed");
-      notifyStatus();
-      return;
-    }
-    if (readiness.downloadOnDemand && syncItemNeedsDownload(item)) {
-      await downloadSyncItemFile(item).catch(() => undefined);
-    }
-    const path = await syncItemFilePath(item);
-    const stamp = path ? await syncFileStamp(path).catch(() => "") : "";
-    if (!path || !stamp) {
-      // Not here yet: wait for Zotero to fetch it, since a copy of this
-      // profile may have written it (see writtenByCopy).
-      if (syncItemNeedsDownload(item)) {
-        notifyStatus();
-        return;
-      }
-      // Gone from the storage folder: write it again this cycle.
-      own = { ...state, contentHash: "" };
-    } else if (
-      // The same size and time as when written or last checked, by this
-      // format: the same file.
-      stamp !== state.stamp ||
-      state.format !== SYNC_PACKAGE_FORMAT
+  let ownItem = devices.get(name);
+  if (own && own.zoteroUserId !== store.userId)
+    throw new WebDavAccountChanged();
+  if (
+    ownItem &&
+    (!own ||
+      !ownItem.etag ||
+      ownItem.etag !== own.stamp ||
+      own.format !== SYNC_PACKAGE_FORMAT)
+  ) {
+    const read = await readRemoteFile(store, ownItem, {
+      known: own?.format === SYNC_PACKAGE_FORMAT ? own.checksum : undefined,
+      headerOnly: true,
+    });
+    if (
+      pending?.itemKey === name &&
+      pending.zoteroUserId === store.userId &&
+      pending.checksum === read.checksum
     ) {
-      // Written in another format: its header says by whom, whatever bytes
-      // were remembered with it.
-      const sameFormat = state.format === SYNC_PACKAGE_FORMAT;
-      const read = await readSyncFileInWorker(path, {
-        ...(sameFormat ? { known: state.checksum } : {}),
-        headerOnly: true,
-      });
-      if (
-        read.same ||
+      // A timeout may have hidden a successful conditional PUT.
+      own = { ...pending, stamp: ownItem.etag };
+      setOwnFileState(own);
+      writePref("syncPendingWrite", "");
+    } else if (
+      own &&
+      (read.same ||
         (read.parsed.ok &&
           read.parsed.header.format === SYNC_PACKAGE_FORMAT &&
-          read.checksum === state.checksum)
-      ) {
-        own = { ...state, stamp, format: SYNC_PACKAGE_FORMAT };
-        setOwnFileState(own);
-      } else if (!writtenByCopy(read, state)) {
-        appLogger.warn(
-          "LLM sync: this computer's file does not hold what it wrote; writing it again",
-        );
-        own = { ...state, contentHash: "", stamp };
-      } else {
-        appLogger.warn(
-          "LLM sync: this computer's file holds data it did not write; taking a new computer ID",
-        );
-        writePref("syncComputerId", newComputerId());
-        writePref(
-          "syncCloneNotice",
-          JSON.stringify({ at: Date.now(), previousItemKey: item.key }),
-        );
-        forgetOwnFiles();
-        own = null;
-        ownItem = null;
-      }
+          read.checksum === own.checksum))
+    ) {
+      own = { ...own, stamp: ownItem.etag, format: SYNC_PACKAGE_FORMAT };
+      setOwnFileState(own);
+    } else if (
+      own &&
+      !read.same &&
+      !writtenByCopy(read, own) &&
+      (!read.parsed.ok ||
+        (read.parsed.header.zoteroUserId === store.userId &&
+          read.parsed.header.computerId === getComputerId()))
+    ) {
+      own = { ...own, contentHash: "", stamp: ownItem.etag };
+    } else {
+      // A copied profile or a lost PUT acknowledgement: merge the existing file as a peer.
+      writePref("syncComputerId", newComputerId());
+      writePref(
+        "syncCloneNotice",
+        JSON.stringify({ at: Date.now(), previousItemKey: name }),
+      );
+      forgetOwnFiles();
+      own = null;
+      ownItem = undefined;
     }
   }
 
@@ -1192,9 +1120,13 @@ async function runCycle(reason: string): Promise<void> {
 
   const peers = getPeerStates();
   const { files: incoming, othersListed } = await readChangedPeerFiles(
-    new Set(own?.itemKey ? [own.itemKey] : []),
-    readiness.userId,
-    readiness.downloadOnDemand,
+    store,
+    [...devices.values()].filter(
+      (file) =>
+        deviceFile.test(file.name) &&
+        file.name !== ownItem?.name &&
+        !removed.has(file.name),
+    ),
     peers,
     moved.size > 0,
   );
@@ -1336,8 +1268,9 @@ async function runCycle(reason: string): Promise<void> {
   const fetched = await fetchChatPictures(
     localPictures,
     incomingPictures,
-    readiness.downloadOnDemand,
+    store,
   );
+  store.assertActive();
   const pictures = new Map([...incomingPictures, ...localPictures]);
 
   const now = Date.now();
@@ -1426,6 +1359,7 @@ async function runCycle(reason: string): Promise<void> {
         return;
       }
       try {
+        store.assertActive();
         await entry.section.apply(
           entry.plan.changes,
           entry.plan.copies,
@@ -1495,13 +1429,14 @@ async function runCycle(reason: string): Promise<void> {
         : {}),
     };
   }
+  store.assertActive();
   setPeerStates(peers);
 
   // Nothing goes out under choices the user changed during the cycle (API
   // keys turned off while the backup was written, for example).
   if (!choicesStillHold(context)) return;
   try {
-    await writeOwnFile(work, context, readiness.userId, own, ownItem);
+    await writeOwnFile(work, context, store, own, ownItem);
   } catch (err) {
     if (!(err instanceof SyncSectionBusyError)) throw err;
     appLogger.info(`LLM sync: ${err.message}; trying again soon`);
@@ -1510,32 +1445,17 @@ async function runCycle(reason: string): Promise<void> {
     return;
   }
 
-  // Pictures: publish the ones no computer has published yet, and clean up.
-  // A problem here (a picture that cannot be read) leaves the chats synced.
-  let morePictures = fetched.more;
-  try {
-    const settled = await settleChatPictures({
-      named: pictures,
-      allRead: work.every(
-        (entry) =>
-          !entry.section.fileReferences ||
-          (entry.snapshot.complete && !entry.snapshot.present?.size),
-      ),
-      namedElsewhere: (hashes) =>
-        picturesNamedElsewhere(
-          hashes,
-          getOwnFileState()?.itemKey || "",
-          readiness.downloadOnDemand,
-        ),
-      collectionKey: getOwnFileState()?.collectionKey || "",
-      computerName: getComputerName(),
-      downloadOnDemand: readiness.downloadOnDemand,
-    });
-    morePictures ||= settled.more;
-    if (settled.published) await retireLegacyFilesItem();
-  } catch (err) {
-    appLogger.warn("LLM sync: chat pictures could not be published", err);
-  }
+  const settled = await settleChatPictures({
+    store,
+    named: pictures,
+    allRead: work.every(
+      (entry) =>
+        !entry.section.fileReferences ||
+        (entry.snapshot.complete && !entry.snapshot.present?.size),
+    ),
+    namedElsewhere: (hashes) => picturesNamedElsewhere(store, hashes),
+  });
+  const morePictures = fetched.more || settled.more;
   setLastResult({ at: Date.now(), ok: true });
   notifyStatus();
   // What one section received can let another use more of its data (a
@@ -1550,27 +1470,20 @@ async function runCycle(reason: string): Promise<void> {
   }
 }
 
-/**
- * Which of these pictures another computer still syncing (its data file in
- * the library, not in the trash) names in its latest file. A file that
- * cannot be read here (not downloaded, damaged, a newer format) counts as
- * naming them all; one too old to be applied here names none.
- */
+/** Preserve blobs named by any remote package, including temporarily removed devices. */
 async function picturesNamedElsewhere(
+  store: WebDavStore,
   hashes: string[],
-  ownItemKey: string,
-  downloadOnDemand: boolean,
 ): Promise<Set<string>> {
   const named = new Set<string>();
-  for (const item of await listSyncItems()) {
-    if (item.key === ownItemKey) continue;
-    if (downloadOnDemand && syncItemNeedsDownload(item)) {
-      await downloadSyncItemFile(item).catch(() => undefined);
-    }
-    const path = await syncItemFilePath(item);
-    const found = path
-      ? await findNamesInSyncFileInWorker(path, hashes).catch(() => null)
-      : null;
+  for (const file of (await store.list("devices")).values()) {
+    if (!deviceFile.test(file.name)) continue;
+    const bytes = await store.get("devices", file.name, file.etag);
+    const found = await withTransferFile(async (path) => {
+      if (!(await writeFileBytes(path, bytes)))
+        throw new Error("Could not verify file references.");
+      return findNamesInSyncFileInWorker(path, hashes);
+    });
     if (!found) return new Set(hashes);
     for (const hash of found) named.add(hash);
   }
@@ -1643,12 +1556,13 @@ async function recordDataPieces(
   return pieces;
 }
 
+/** Pack a merged snapshot and remember its checksum before conditional publication. */
 async function writeOwnFile(
   work: SectionWork[],
   context: SyncSectionContext,
-  userId: number,
+  store: WebDavStore,
   own: OwnFileState | null,
-  ownItem: Zotero.Item | null,
+  ownItem: DavFile | undefined,
 ): Promise<void> {
   const exported: ExportedSection[] = [];
   for (const entry of work) {
@@ -1708,78 +1622,47 @@ async function writeOwnFile(
     computerId: context.computerId,
     computerName,
     pluginVersion,
-    zoteroUserId: userId,
+    zoteroUserId: store.userId,
     revision,
     writtenAt: Date.now(),
   };
   if (!choicesStillHold(context)) {
     throw new SyncSectionBusyError("the sync choices changed meanwhile");
   }
-  const title = syncAttachmentTitle(computerName);
-  let collectionKey = own?.collectionKey || "";
-  let written: {
-    checksum: string;
-    size: number;
-    changed?: true;
-    stamp?: string;
-  };
-  let path: string;
-  if (ownItem) {
-    path = await syncItemRewritePath(ownItem);
-    // The file must still be the one checked at the start of the cycle: a
-    // version Zotero brought in since (from a copy of this profile) is
-    // never overwritten unseen; the next cycle checks it. Checked here and
-    // again by the worker at the moment it replaces the file.
-    const now = await syncFileStamp(path).catch(() => "");
-    if (
-      syncItemNeedsDownload(ownItem) ||
-      // A file that appeared since the cycle began, or one this computer
-      // has no stamp of, is checked first (next cycle): it may be a copy's.
-      (now && now !== own?.stamp)
-    ) {
-      throw new SyncSectionBusyError("this computer's file changed meanwhile");
-    }
-    written = await packSyncFileInWorker(
-      path,
-      header,
-      sections,
-      // Not in the storage folder: it must still be absent.
-      now || null,
+  const name = deviceName(context.computerId);
+  await withTransferFile(async (path) => {
+    const packed = await packSyncFileInWorker(path, header, sections);
+    const bytes = await readFileBytes(path);
+    if (!bytes || bytes.byteLength !== packed.size)
+      throw new Error("Could not stage Lite sync package.");
+    if ((await store.list("removed")).has(name) || !choicesStillHold(context))
+      throw new SyncSectionBusyError(
+        "device or sync choices changed meanwhile",
+      );
+    const state: OwnFileState = {
+      itemKey: name,
+      revision,
+      checksum: packed.checksum,
+      contentHash,
+      zoteroUserId: store.userId,
+      sizeBytes: packed.size,
+      writtenAt: header.writtenAt,
+      format: SYNC_PACKAGE_FORMAT,
+      recent: [
+        packed.checksum,
+        ...(own?.recent || (own?.checksum ? [own.checksum] : [])),
+      ].slice(0, RECENT_OWN_WRITES),
+    };
+    writePref("syncPendingWrite", JSON.stringify(state));
+    const stamp = await store.put(
+      "devices",
+      name,
+      bytes,
+      ownItem?.etag ?? null,
     );
-    if (written.changed) {
-      throw new SyncSectionBusyError("this computer's file changed meanwhile");
-    }
-    // A newer version Zotero is about to bring in is never marked over:
-    // this write is remembered, and the next cycle checks what arrives.
-    if (!syncItemNeedsDownload(ownItem)) {
-      await markSyncItemRewritten(ownItem, title);
-    }
-  } else {
-    const collection = await ensureSyncCollection(collectionKey);
-    // Zotero has not synced this library yet: write after its first sync.
-    if (!collection) return;
-    collectionKey = collection.key;
-    const tempPath = newSyncFileTempPath();
-    written = await packSyncFileInWorker(tempPath, header, sections);
-    ownItem = await createSyncItem(tempPath, title, collection);
-    path = (await syncItemFilePath(ownItem)) || "";
-  }
-  setOwnFileState({
-    itemKey: ownItem.key,
-    collectionKey,
-    revision,
-    checksum: written.checksum,
-    contentHash,
-    zoteroUserId: userId,
-    sizeBytes: written.size,
-    writtenAt: header.writtenAt,
-    format: SYNC_PACKAGE_FORMAT,
-    stamp:
-      written.stamp ?? (path ? await syncFileStamp(path).catch(() => "") : ""),
-    recent: [
-      written.checksum,
-      ...(own?.recent || (own?.checksum ? [own.checksum] : [])),
-    ].slice(0, RECENT_OWN_WRITES),
+    store.assertActive();
+    setOwnFileState({ ...state, stamp });
+    writePref("syncPendingWrite", "");
   });
 }
 
@@ -1814,12 +1697,15 @@ export function cancelScheduledSync(): void {
   timer = null;
 }
 
-/** Runs one cycle now (after any cycle already running). */
+/** Serialize cycles and surface transport failures to the settings panel. */
 export function syncNow(reason: string): Promise<void> {
   return runExclusive(async () => {
     try {
       await runCycle(reason);
     } catch (err) {
+      if (err instanceof WebDavAccountChanged) setPauseReason("account");
+      if (err instanceof WebDavConflict)
+        scheduleSync("refresh WebDAV versions", BUSY_RETRY_MS);
       appLogger.error("LLM sync: cycle failed", err);
       setLastResult({
         at: Date.now(),
@@ -1845,6 +1731,8 @@ export type SyncChoices = {
 
 /** Turns sync on with the user's choices and runs the first cycle. */
 export async function turnSyncOn(choices: SyncChoices): Promise<void> {
+  const changed = await authorizeWebDav(true, choices.data ? "data" : "mineru");
+  if (changed) resetTransportState();
   writePref("syncData", choices.data);
   writePref("syncIncludeApiKeys", choices.apiKeys);
   writePref("mineruSyncEnabled", choices.mineru);
@@ -1853,17 +1741,21 @@ export async function turnSyncOn(choices: SyncChoices): Promise<void> {
   writePref("syncLastResult", "");
   notifyStatus();
   if (choices.data) await syncNow("turned on");
+  else setLastResult({ at: Date.now(), ok: true });
 }
 
 /** The choices stay stored, so turning sync on again offers them as they were. */
 export function turnSyncOff(): void {
+  cancelWebDavRequests();
   writePref("syncEnabled", false);
   writtenDataText = new Map();
   cancelScheduledSync();
   notifyStatus();
 }
 
+/** Invalidate in-flight requests if the user changes what may be sent. */
 export function setSyncChoice(choice: keyof SyncChoices, value: boolean): void {
+  cancelWebDavRequests();
   if (choice === "data") writePref("syncData", value);
   if (choice === "apiKeys") writePref("syncIncludeApiKeys", value);
   if (choice === "mineru") writePref("mineruSyncEnabled", value);
@@ -1932,83 +1824,58 @@ async function recordQueuedDeletions(): Promise<void> {
   await saveLocalSyncRecords(records, queued);
 }
 
-/** Takes this computer's sync file out of the trash and resumes. */
+/** Resume a device that was removed on another computer. */
 export async function restoreOwnSyncFile(): Promise<void> {
-  const item = ownSyncItem();
-  if (item?.deleted) await restoreSyncItem(item);
+  await restoreSyncComputer([deviceName(getComputerId())]);
   setPauseReason(null);
   notifyStatus();
   await syncNow("restored own file");
 }
 
-/**
- * After the profile was signed in to another Zotero account: sync from now
- * on with that account's library. Only the bookkeeping about files in the
- * old account's library is forgotten; nothing on this computer changes, and
- * the old library keeps its file.
- */
-export async function useThisZoteroAccount(): Promise<void> {
+/** Clear state bound to a previous transport. Never look up or touch old Zotero items. */
+function resetTransportState(): void {
   forgetOwnFiles();
   setPeerStates({});
   setPauseReason(null);
   writePref("syncLastResult", "");
+  writePref("syncSectionLocations", "");
+  writePref("syncCloneNotice", "");
+  writtenDataText = new Map();
+}
+
+/** Explicitly approve a new account or server after a destination change. */
+export async function useThisZoteroAccount(): Promise<void> {
+  cancelWebDavRequests();
+  await authorizeWebDav(true, isSyncDataEnabled() ? "data" : "mineru");
+  resetTransportState();
+  writePref("syncComputerId", newComputerId());
   notifyStatus();
-  await syncNow("switched Zotero account");
+  await syncNow("switched WebDAV account");
 }
 
-/** Our cycle, then Zotero's own sync, which carries the file across. */
-export async function syncNowWithZotero(): Promise<void> {
+/** A manual cycle never invokes Zotero's sync runner. */
+export async function syncNowManually(): Promise<void> {
   await syncNow("Sync now");
-  try {
-    const runner = Zotero.Sync.Runner as unknown as {
-      sync?: (options?: { background?: boolean }) => Promise<void>;
-    };
-    void runner.sync?.({ background: true });
-  } catch (err) {
-    appLogger.warn("LLM sync: could not start Zotero sync", err);
+}
+
+/** Retire only obsolete local choices. Old opt-ins never authorize a different transport. */
+export function retireLibrarySyncSettings(): void {
+  if (readStringPref("syncWebDavScope")) return;
+  if (
+    getZoteroPrefs()?.get?.(prefKey("syncEnabled"), true) === true ||
+    getZoteroPrefs()?.get?.(prefKey("mineruSyncEnabled"), true) === true ||
+    isSyncApiKeysEnabled() ||
+    readStringPref("syncOwnFile") ||
+    readStringPref("syncOwnFilesFile") ||
+    readStringPref("syncPictures") ||
+    readStringPref("syncPeers")
+  ) {
+    writePref("syncEnabled", false);
+    writePref("mineruSyncEnabled", false);
+    writePref("syncIncludeApiKeys", false);
+    resetTransportState();
+    writePref("syncPeers", "");
   }
-}
-
-/**
- * Sync settings now cover MinerU too. Someone who had only MinerU sync on
- * keeps it on, with the other kinds off until they choose (Wayne).
- */
-export function migrateMineruOnlySync(): void {
-  if (prefHasUserValue("syncEnabled")) return;
-  if (getZoteroPrefs()?.get?.(prefKey("mineruSyncEnabled"), true) !== true) {
-    return;
-  }
-  writePref("syncData", false);
-  writePref("syncEnabled", true);
-}
-
-/** Other computers' data found while sync is off here (for the notice). */
-export async function findOtherComputersData(): Promise<string[]> {
-  const names: string[] = [];
-  for (const item of await listSyncItems()) {
-    const path = await syncItemFilePath(item);
-    const read = path
-      ? await readSyncFileInWorker(path, { headerOnly: true }).catch(() => null)
-      : null;
-    if (!read || read.same) {
-      const title = String(item.getField("title") || "");
-      names.push(computerNameFromSyncTitle(title));
-      continue;
-    }
-    if (read.parsed.ok && read.parsed.header.computerId !== getComputerId()) {
-      names.push(read.parsed.header.computerName);
-    }
-  }
-  return [...new Set(names)];
-}
-
-/** Whether the user never decided on sync on this computer. */
-export function syncNeverDecided(): boolean {
-  return !prefHasUserValue("syncEnabled") && !readStringPref("syncJoinNotice");
-}
-
-export function markJoinNoticeAnswered(): void {
-  writePref("syncJoinNotice", String(Date.now()));
 }
 
 /** The one-line note after a copied profile got a new computer ID. */
