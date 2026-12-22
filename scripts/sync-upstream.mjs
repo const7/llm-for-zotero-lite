@@ -70,8 +70,11 @@ const lite = JSON.parse(readFileSync("package.json", "utf8"));
 function manifest(file, bytes) {
   const value = JSON.parse(bytes.toString());
   value.name = lite.name;
-  if (file === "package-lock.json") value.packages[""].name = lite.name;
-  else {
+  value.version = lite.version;
+  if (file === "package-lock.json") {
+    value.packages[""].name = lite.name;
+    value.packages[""].version = lite.version;
+  } else {
     for (const key of [
       "description",
       "author",
@@ -89,7 +92,8 @@ const before = filesAt(previous);
 const after = filesAt(next);
 let changes = 0;
 for (const file of new Set([...before.keys(), ...after.keys()])) {
-  if (before.get(file) === after.get(file)) continue;
+  // Lite maintains its own installation and upgrade instructions
+  if (file === "README.md" || before.get(file) === after.get(file)) continue;
   if (file === pin) throw new Error("Upstream conflicts with Lite metadata");
   const source = /\.[cm]?[jt]sx?$/.test(file);
   const local = source && existsSync(file) ? readFileSync(file, "utf8") : "";

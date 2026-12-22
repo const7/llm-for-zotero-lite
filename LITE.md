@@ -1,10 +1,16 @@
 # LLM for Zotero Lite
 
-本版采用 [上游开发版](https://github.com/yilewang/llm-for-zotero) 的功能，继续使用 Lite 的扩展 ID、设置前缀和更新地址。具体上游提交见 [LITE_UPSTREAM](LITE_UPSTREAM)。请使用本仓库生成的 `.scaffold/build/llm-for-zotero-lite.xpi`。原版发行包有另一套存储行为。
+请从 [Lite 发行页](https://github.com/const7/llm-for-zotero-lite/releases/latest) 下载 `llm-for-zotero-lite.xpi`。Lite 使用独立的版本号、扩展 ID、设置前缀和更新地址。当前上游提交见 [LITE_UPSTREAM](LITE_UPSTREAM)。
+
+## 先确认旧版数据位置
+
+- **Lite 1.0 和 1.1 系列**将聊天写入 `zotero.sqlite`。升级前请完全退出 Zotero，备份整个 Zotero 数据目录并另存重要对话。2.0 不读取或清理这些旧表。下方脚本不能转换 Zotero 主库，请勿把主库传给它。
+- **已经有 `full.sqlite`** 的 Lite 测试版无需转换。完全退出 Zotero 后备份整个 Lite 目录，再从插件管理器手动安装正式版。此前沿用上游版本号的 3.9.24 测试版也适用，安装后会显示 2.0.0。
+- **只有 `history.sqlite`** 的 Lite 1.2 测试版请按下一节操作。
 
 ## 从 Lite 1.2 升级
 
-新安装可直接安装 XPI。已使用 1.2 的用户请先转换历史。若只找到 `history.sqlite`，新版会提示转换并停止启动，以免打开一份空历史。
+若只找到 `history.sqlite`，新版会提示转换并停止启动，以免打开一份空历史。
 
 1. 记下 Zotero 设置中实际使用的数据目录，在插件管理器停用 Lite 1.2，再完全退出 Zotero。为整个 Lite 目录保留一份离线备份。只复制 SQLite 文件会漏掉图片。不要移动或替换 `zotero.sqlite`。
 2. 在本项目根目录运行以下命令。示例适用于 macOS 默认数据目录和 Python 3.10 及以上版本。备份目录已存在时命令会停止。
@@ -73,7 +79,7 @@ Lite 设置的「Agent → Codex → 高级 → 仅在 Zotero 中保存 Codex �
 
 ## 同步上游
 
-在本项目根目录运行。脚本按两个上游快照之间的差异更新工作区，不创建提交或合并上游分支。第一次在另一份仓库运行时可能需要先取回旧快照。
+在本项目根目录运行。脚本按两个上游快照之间的差异更新工作区，不创建提交或合并上游分支。Lite 维护自己的 README 和版本号，脚本会保留这两项，依赖版本仍按上游差异更新。第一次在另一份仓库运行时可能需要先取回旧快照。
 
 ```sh
 upstream=https://github.com/yilewang/llm-for-zotero.git
