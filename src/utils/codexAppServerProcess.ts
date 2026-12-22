@@ -494,6 +494,7 @@ export class CodexAppServerProcess {
    */
   private readonly heldThreads = new Set<string>();
 
+  /** Track this client's subscriptions for archive and temporary thread cleanup. */
   private noteThreadOwnership(
     method: string,
     params: unknown,
@@ -506,7 +507,7 @@ export class CodexAppServerProcess {
     ) {
       const threadId = extractCodexAppServerThreadId(result);
       if (threadId) this.heldThreads.add(threadId);
-    } else if (method === "thread/archive") {
+    } else if (method === "thread/archive" || method === "thread/unsubscribe") {
       const threadId = (params as { threadId?: unknown } | undefined)?.threadId;
       if (typeof threadId === "string") this.heldThreads.delete(threadId);
     }

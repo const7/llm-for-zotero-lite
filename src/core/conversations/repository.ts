@@ -1685,6 +1685,7 @@ export const conversationRepository = {
     });
   },
 
+  /** Copy the transcript locally and fork the provider only for saved Codex sessions. */
   async forkConversation(
     params: ForkConversationParams,
   ): Promise<ForkConversationResult | null> {
@@ -1743,7 +1744,11 @@ export const conversationRepository = {
       // that inherits the source header would stay bound to the source scope.
       let forkedCodexThreadId: string | null = null;
       let forkedCodexPermissionRecord: string | undefined;
-      if (params.system === "codex" && sourceProviderSessionId) {
+      if (
+        params.system === "codex" &&
+        sourceProviderSessionId &&
+        codexAppServerForkService.canForkThread()
+      ) {
         const discardForkEntry = async () => {
           await conversationRepository
             .deleteCatalogEntry({

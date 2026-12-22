@@ -46,6 +46,14 @@
 - 阅读文献需要查询原生条目。保存笔记、修改标签等明确的文献操作仍由 Zotero 执行。插件同步独立使用 WebDAV，默认关闭。同步、重试、修复和清理均不修改 Zotero 集合、条目、附件或同步状态。
 - 本版不会扫描、清理或导入原版写入 `zotero.sqlite` 的历史。转换工具只支持 Lite 1.2 数据。
 
+## Codex 对话记录
+
+Lite 设置的「Agent → Codex → 高级 → 仅在 Zotero 中保存 Codex 对话」默认开启。每台设备可单独设置。Lite 沿用所选 Codex CLI 和主目录，继续使用其中的登录状态、技能和 MCP 配置。开关不改变模型请求、工具权限或 Lite 的 WebDAV 同步设置。
+
+- 开启后，新消息在 Codex 临时线程中处理，聊天保存在 Lite 私库中，不加入本机 Codex 的会话列表。Codex 未确认临时模式时，Lite 会停止发送并提示更新。
+- 重启 Zotero 或 Codex 后，打开原来的 Lite 聊天即可继续。下一次发送时，Lite 使用上游的历史加载逻辑恢复可用的问答。长对话仍受上下文限制，进程中运行的任务、临时工具状态和原 PDF 的访问授权不会随消息一起恢复。
+- 开启前已出现在 Codex 的记录会保留。开启后在 Lite 续聊或创建分支时，不会向原线程追加消息。关闭后继续聊天会使用上游的持久会话模式，之前在 Lite 中保存的消息也可能随上下文进入 Codex 历史。
+
 ## 跨设备同步
 
 **默认关闭。** 关闭时 Lite 不会探测 WebDAV。以前原版或 Lite 的文库同步开关不会自动开启新传输，也不会迁移或删除旧的原生同步集合和附件。启用前请确认本地历史、文件与其他设备上的数据是你想要合并的内容。
@@ -94,7 +102,7 @@ uv run --with pytest python -m pytest -q test/lite
 npm run typecheck
 npm run test:property
 npm run test:sync
-npm run test:workflow -- test-workflows/liteStorage.workflow.test.ts test-workflows/liteWebDav.workflow.test.ts
+npm run test:workflow -- test-workflows/liteStorage.workflow.test.ts test-workflows/liteWebDav.workflow.test.ts test-workflows/codexRetry.workflow.test.ts
 npm run build
 ```
 

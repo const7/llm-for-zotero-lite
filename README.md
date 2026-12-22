@@ -1,4 +1,4 @@
-> **LLM for Zotero Lite** · 本版采用独立 SQLite 存储。跨设备同步和 MinerU 同步默认关闭，开启后使用单独的 WebDAV 目录。安装前请阅读 [Lite 安装、1.2 历史转换与上游同步](LITE.md)。下方为原版说明，其中的发行包链接指向原版。
+> **LLM for Zotero Lite** · 本版采用独立 SQLite 存储。Codex 对话默认只保存在 Lite 历史中，重启后可以续聊，详见 [Codex 对话记录](LITE.md#codex-对话记录)。跨设备同步和 MinerU 同步默认关闭，开启后使用单独的 WebDAV 目录。安装前请阅读 [Lite 安装、1.2 历史转换与上游同步](LITE.md)。下方为原版说明，其中的发行包链接指向原版。
 
 <p align="center">
   <img src="./assets/label.png" alt="LLM for Zotero logo: a brain icon merged with the Zotero shield" width="512" />

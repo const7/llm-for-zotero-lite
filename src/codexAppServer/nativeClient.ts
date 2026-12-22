@@ -7,6 +7,15 @@ import { createAbortController } from "../utils/apiHelpers";
 import { readNativeQuestions } from "./nativeQuestions";
 import { JsonRpcResponseError } from "../utils/stdioJsonRpcConnection";
 import { t } from "../utils/i18n";
+import {
+  assertTemporaryThread,
+  forgetLocalCodexThread,
+  keepLocalCodexThread,
+  localCodexBindingDigest,
+  localCodexThreadId,
+  releaseTemporaryThread,
+  takeLocalCodexThread,
+} from "./liteThreads";
 import type {
   ChatMessage,
   MessageContent,
@@ -75,6 +84,7 @@ import {
 } from "./store";
 import {
   getCodexNativeSkillModePref,
+  isCodexLocalHistoryOnly,
   isCodexZoteroMcpToolsEnabled,
   readCodexPermissionStatePref,
 } from "./prefs";
@@ -2096,6 +2106,7 @@ async function loadStoredProviderSession(params: {
   };
 }
 
+/** Detach only the expected provider thread, without changing the local transcript. */
 async function clearStoredProviderSession(params: {
   conversationKey: number;
   expectedProviderSessionId?: string;
@@ -2107,9 +2118,7 @@ async function clearStoredProviderSession(params: {
     return;
   }
   if (params.hooks?.loadProviderSessionId) {
-    throw new Error(
-      "Codex cannot clear the prior provider session after a raw-PDF turn.",
-    );
+    throw new Error("Codex cannot detach the previous saved thread.");
   }
   // The turn's own instance: a chat cleared and reused meanwhile keeps its
   // new session. Under the lock, as every change of the chat's session.
@@ -2190,6 +2199,7 @@ async function persistProviderSessionId(params: {
   });
 }
 
+/** Start a thread and require confirmation before using ephemeral storage. */
 async function startNativeThread(params: {
   proc: CodexAppServerProcess;
   model: string;
@@ -2240,6 +2250,14 @@ async function startNativeThread(params: {
     );
   }
   const threadId = extractCodexAppServerThreadId(threadResult);
+  if (params.ephemeral) {
+    try {
+      assertTemporaryThread(threadResult);
+    } catch (error) {
+      if (threadId) releaseTemporaryThread(params.proc, threadId);
+      throw error;
+    }
+  }
   if (!threadId) {
     throw new Error("Codex app-server did not return a thread ID");
   }
@@ -3167,6 +3185,7 @@ export async function compactCodexAppServerThread(params: {
   }
 }
 
+/** Compact only a thread belonging to this conversation's current storage mode. */
 export async function compactCodexAppServerConversation(params: {
   conversationKey: number;
   codexPath?: string;
@@ -3175,11 +3194,9 @@ export async function compactCodexAppServerConversation(params: {
   signal?: AbortSignal;
   timeoutMs?: number;
 }): Promise<void> {
-  const storedSession = await loadResumableProviderSession({
-    conversationKey: params.conversationKey,
-    hooks: params.hooks,
-  });
-  const threadId = storedSession.threadId;
+  const threadId = isCodexLocalHistoryOnly()
+    ? localCodexThreadId(params.conversationKey)
+    : (await loadResumableProviderSession(params)).threadId;
   if (!threadId) {
     throw new Error(NO_CODEX_APP_SERVER_THREAD_TO_COMPACT_MESSAGE);
   }
@@ -3320,6 +3337,7 @@ type CodexAppServerNativeTurnInput = {
   ) => unknown | Promise<unknown>;
 };
 
+/** Send one serialized turn, retaining a temporary thread only after successful settlement. */
 async function runRegisteredCodexAppServerNativeTurn(
   input: CodexAppServerNativeTurnInput,
 ): Promise<CodexNativeTurnResult> {
@@ -3385,16 +3403,25 @@ async function runRegisteredCodexAppServerNativeTurn(
         conversationKey: params.scope.conversationKey,
         hooks: params.hooks,
       });
-      const storedThreadId = storedSession.threadId;
+      const localHistory = isCodexLocalHistoryOnly();
+      const conversationKey = params.scope.conversationKey;
+      // Saved IDs must never be resumed or archived by a private turn
+      const storedThreadId = localHistory ? "" : storedSession.threadId;
       const currentTurnHasLocalPdfs = Boolean(
         params.skillContext?.localDocuments?.length,
       );
+      const temporary = localHistory || currentTurnHasLocalPdfs;
+      if (!localHistory || currentTurnHasLocalPdfs)
+        forgetLocalCodexThread(conversationKey);
+      let temporaryId: string | undefined;
       const permissionExecution = await resolveCodexPermissionExecution({
         proc,
         cwd: codexNativeRuntimeCwd,
         fresh: true,
         hasExistingThread: Boolean(storedThreadId) && !currentTurnHasLocalPdfs,
-        appliedState: storedSession.appliedPermissionState,
+        appliedState: localHistory
+          ? undefined
+          : storedSession.appliedPermissionState,
       });
       const assertApprovalTurnStillLive = () => {
         if (params.signal?.aborted) throw createNativeClientAbortError();
@@ -3507,10 +3534,8 @@ async function runRegisteredCodexAppServerNativeTurn(
       scopedMcpScope.requestInteraction = params.onHostInteraction;
       scopedMcpScope.publishHostEvent = publishHost;
       scopedMcpScope.signal = params.signal;
-      // Raw-PDF turns always run on a fresh ephemeral thread, so they keep a
-      // single-turn token. Persistent threads are resumed with the scope header
-      // Codex captured when the thread was created, so they need a token that
-      // stays stable for the whole conversation.
+      // Raw PDFs keep a single-turn token. All reusable threads bind their
+      // scope header at creation and need a conversation-stable token.
       const persistentScopeToken = currentTurnHasLocalPdfs
         ? ""
         : resolveConversationScopeToken({
@@ -3891,7 +3916,7 @@ async function runRegisteredCodexAppServerNativeTurn(
             unregisterMcpToolActivity();
             await Promise.all(Array.from(pendingMcpActivity));
           }
-          const historyVerified = currentTurnHasLocalPdfs
+          const historyVerified = temporary
             ? undefined
             : await verifyCodexAppServerThreadHistoryIfDue({
                 proc,
@@ -3924,7 +3949,9 @@ async function runRegisteredCodexAppServerNativeTurn(
               profileSignature,
               conversationKey: params.scope.conversationKey,
               instanceID: scopeWithProfile.instanceID,
-              threadId: storedThreadId,
+              threadId: localHistory
+                ? localCodexThreadId(conversationKey) || ""
+                : storedThreadId,
             });
         if (unavailableExplicitPdfSkillIds.length) {
           throw new Error(
@@ -4089,6 +4116,7 @@ async function runRegisteredCodexAppServerNativeTurn(
         // The MCP reload is process-wide, so the reload and the thread/resume
         // that binds it run as one step, never interleaved with another
         // conversation's setup on the same process.
+        /** Keep upstream resume and replacement exclusively for saved sessions. */
         const resolvePersistentThread = (forceReplacement = false) =>
           proc.runThreadSetupExclusive(async () => {
             // Loaded native threads retain their discovered MCP catalog.
@@ -4116,46 +4144,76 @@ async function runRegisteredCodexAppServerNativeTurn(
               forceReplacement,
             });
           });
-        let thread: NativeThreadResolution = rawPdfMode
-          ? await (async () => {
-              // Do not start an ephemeral provider thread after Clear has
-              // already invalidated this turn.  The post-start check below
-              // remains necessary for the race between this preflight and
-              // the provider response.
-              assertTurnStillLive();
-              return {
-                ...(await proc.runThreadSetupExclusive(() =>
-                  startNativeThread({
-                    proc,
-                    model: params.model,
-                    developerInstructions:
-                      developerPreparedTurn.developerInstructions,
-                    config: threadConfig,
-                    cwd: codexNativeRuntimeCwd,
-                    ephemeral: true,
-                    permissionExecution,
-                  }),
-                )),
-                resumed: false,
-              };
-            })()
-          : await resolvePersistentThread(
-              permissionExecution.requiresProviderThreadReplacement ||
-                mcpWriteApprovalStale,
-            );
-        if (rawPdfMode) {
-          try {
-            assertTurnStillLive();
-          } catch (error) {
-            await ensureCodexThreadCleanup({
-              proc,
-              scope: scopeWithProfile,
-              threadId: thread.threadId,
-            });
-            throw error;
-          }
+        // In-memory threads cannot rebind their configuration through resume
+        const localBinding =
+          localHistory && !rawPdfMode
+            ? {
+                proc,
+                conversationKey,
+                instanceID: scopeWithProfile.instanceID,
+                generation: expectedGeneration,
+                bindings: await localCodexBindingDigest(
+                  profileSignature,
+                  params.model,
+                  codexNativeRuntimeCwd,
+                  permissionExecution.thread,
+                  boundMcpWriteApproval,
+                  threadConfig,
+                  codexNativeSkillMode,
+                  skillInstructionBlock,
+                  extractSystemText(messagesForNativeTurn),
+                ),
+              }
+            : undefined;
+        assertTurnStillLive();
+        if (localHistory !== isCodexLocalHistoryOnly())
+          throw new Error(t("Codex history setting changed. Send again."));
+        if (localHistory && storedSession.threadId) {
+          await clearStoredProviderSession({
+            conversationKey,
+            expectedProviderSessionId: storedSession.threadId,
+            instanceID: scopeWithProfile.instanceID,
+            hooks: params.hooks,
+          });
         }
-        if (!rawPdfMode && !thread.resumed) {
+        let thread: NativeThreadResolution;
+        if (temporary) {
+          thread = await proc.runThreadSetupExclusive(async () => {
+            const active = localBinding
+              ? await takeLocalCodexThread(localBinding, missingStoredThread)
+              : undefined;
+            if (active) {
+              temporaryId = active;
+              // An in-memory continuation can't rebind developer instructions.
+              // Use the existing per-turn context path instead.
+              return {
+                threadId: active,
+                resumed: true,
+                developerInstructionsAccepted: false,
+              };
+            }
+            assertTurnStillLive();
+            const fresh = await startNativeThread({
+              proc,
+              model: params.model,
+              developerInstructions:
+                developerPreparedTurn.developerInstructions,
+              config: threadConfig,
+              cwd: codexNativeRuntimeCwd,
+              ephemeral: true,
+              permissionExecution,
+            });
+            temporaryId = fresh.threadId;
+            return { ...fresh, resumed: false };
+          });
+          assertTurnStillLive();
+        } else {
+          thread = await resolvePersistentThread(
+            permissionExecution.requiresProviderThreadReplacement ||
+              mcpWriteApprovalStale,
+          );
+        }
+        if (!temporary && !thread.resumed) {
           await setNativeThreadName({
             proc,
             threadId: thread.threadId,
@@ -4163,7 +4221,7 @@ async function runRegisteredCodexAppServerNativeTurn(
           });
         }
         if (
-          !rawPdfMode &&
+          !temporary &&
           thread.resumed &&
           permissionExecution.settingsUpdate
         ) {
@@ -4390,11 +4448,21 @@ async function runRegisteredCodexAppServerNativeTurn(
           });
         }
         await params.eventJournal.finish(settlement.status, result.text);
+        if (
+          temporaryId &&
+          localBinding &&
+          !params.signal?.aborted &&
+          isCodexLocalHistoryOnly()
+        ) {
+          keepLocalCodexThread({ ...localBinding, threadId: temporaryId });
+          temporaryId = undefined;
+        }
         return { ...result, agentRunId: params.eventJournal.runId };
       } catch (error) {
         scopedMcp?.clear();
         throw error;
       } finally {
+        if (temporaryId) releaseTemporaryThread(proc, temporaryId);
         unregisterGuardianReviews();
         // The scope registration only lives for the turn. The next turn resolves
         // the same conversation-stable token and registers its own scope under

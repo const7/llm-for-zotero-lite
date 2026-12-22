@@ -53,9 +53,12 @@ export type FakeCodexAppServer = {
 
 const USER_AGENT = "codex_cli_rs/0.164.0 (Mac OS 15.0.0; arm64) workflow-test";
 
+/** Script turns and thread lifetimes across simulated app-server processes. */
 export function createFakeCodexAppServer(script: {
   /** The answers of successive turns; the last repeats. */
   answers: string[];
+  /** Simulate an older server ignoring an ephemeral thread request. */
+  ignoreEphemeral?: boolean;
   /** The default remains a missing thread. Script recoverable failures separately. */
   resume?: (
     | "timeout"
@@ -69,6 +72,7 @@ export function createFakeCodexAppServer(script: {
   const requests: FakeCodexRequest[] = [];
   // Each live thread and the child (app-server process) that writes it.
   const writers = new Map<string, FakeStdioProcess>();
+  const temporary = new Set<string>();
   let threads = 0;
   let turns = 0;
   let launches = 0;
@@ -85,6 +89,7 @@ export function createFakeCodexAppServer(script: {
   const answerFor = (index: number) =>
     script.answers[Math.min(index, script.answers.length - 1)] || "";
 
+  /** Answer a JSON-RPC request on its originating child. */
   const reply = (
     child: FakeStdioProcess,
     message: Record<string, unknown>,
@@ -109,13 +114,39 @@ export function createFakeCodexAppServer(script: {
           return;
         }
         threads += 1;
-        writers.set(`fake-thread-${threads}`, child);
+        const threadId = `fake-thread-${threads}`;
+        writers.set(threadId, child);
+        if (params.ephemeral === true && !script.ignoreEphemeral)
+          temporary.add(threadId);
         respond({
-          thread: { id: `fake-thread-${threads}`, path: null },
+          thread: {
+            id: threadId,
+            path: null,
+            ephemeral: temporary.has(threadId),
+          },
           model: String(params.model || "gpt-fake"),
         });
         return;
       }
+      case "thread/read": {
+        const threadId = String(params.threadId || "");
+        if (writers.get(threadId) !== child)
+          return fail("thread not found: " + threadId);
+        respond({
+          thread: {
+            id: threadId,
+            ephemeral: temporary.has(threadId),
+            path: null,
+            status: { type: "idle" },
+          },
+        });
+        return;
+      }
+      case "thread/unsubscribe":
+        writers.delete(String(params.threadId));
+        temporary.delete(String(params.threadId));
+        respond({ status: "unsubscribed" });
+        return;
       case "thread/resume": {
         const threadId = String(params.threadId || "");
         switch (resumes.shift()) {

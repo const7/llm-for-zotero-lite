@@ -1438,6 +1438,15 @@ const zhCN: Record<string, string> = {
   Advanced: "高级",
   "Codex CLI path": "Codex CLI 路径",
   "Leave blank to search your PATH.": "留空则从 PATH 中查找。",
+  "Keep Codex chat history in Zotero only": "仅在 Zotero 中保存 Codex 对话",
+  "New turns use temporary Codex threads. Lite restores the conversation from saved messages after restart. Existing Codex history stays unchanged. Turning this off can send earlier messages to a saved Codex thread.":
+    "新消息使用临时线程，重启后由 Lite 根据已保存的消息恢复对话。已有 Codex 记录保持不变。关闭后继续聊天，之前的消息也可能进入 Codex 历史。",
+  "Codex history setting changed. Send again.":
+    "Codex 历史记录设置已更改，请重新发送。",
+  "Codex could not verify the previous turn. Try again.":
+    "Codex 无法确认上一轮的状态，请重试。",
+  "Codex did not confirm a temporary thread. Update Codex before sending.":
+    "Codex 未确认使用临时线程。请更新 Codex 后再发送。",
   "Codex home folder": "Codex 主目录",
   "Optional absolute path to a Codex home folder":
     "可选，Codex 主目录的绝对路径",
